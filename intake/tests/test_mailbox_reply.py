@@ -29,13 +29,13 @@ from sandcorp_kit.core.outbox import RETRY_MINUTES
 from sandcorp_kit.mailbox.fake_server import Control, FakeServer
 from sandcorp_kit.mailbox.models import MailConnection
 from sandcorp_kit.mailbox.outbound import use_network
-from sandcorp_kit.mailbox.testing import FakeProviders
+from sandcorp_kit.mailbox.testing import RECORDED, FakeProviders
 
 from accounts.testing import Seat, seat
 from connector import replies
 from connector.models import Write
 from intake.models import FlowDef, FlowSettings, MailHead, Message
-from intake.tests.mailbox_kit import ASK, HELP, INBOX, PAGE, RECORDED, SALES
+from intake.tests.mailbox_kit import ASK, HELP, INBOX, PAGE, SALES, go
 from intake.tests.test_mailbox_in import CUSTOMER, KEY, T0, _flow, _heads, _linked, _poll, _put
 from mailgate.models import FakeSent
 from mailgate.reply import CUT_REASON, LOST
@@ -61,15 +61,16 @@ def admin(db: None) -> Seat:
 
 
 def _ready(
-    who: Seat, fakes: FakeProviders, *, forward: bool = False
-) -> tuple[MailConnection, Message]:
+    who: Seat, fakes: FakeProviders, *, forward: bool = False,
+    headers: tuple[tuple[str, str], ...] = (),
+) -> tuple[MailConnection, Message]:  # fmt: skip
     """받기·보내기 둘 다 연결 메일함인 업무에 건 하나. `forward` 면 그 건을 전달로 받은 건으로
     (전달 웹훅 머리처럼 References 가 있다)."""
     line = _linked(who, fakes)
     _flow(who, line)
     with with_tenant(who.tenant):
         FlowSettings.objects.filter(flow=KEY).update(reply_route="customer")
-    _put(fakes, message_id="<q1@example.com>")
+    _put(fakes, message_id="<q1@example.com>", headers=headers)
     assert _poll(who).cases == 1
     head = _heads(who)[0]
     with with_tenant(who.tenant):
@@ -116,7 +117,7 @@ def _tick(minutes: float) -> None:
 
 def test_scenario_6_same_connection_replies_in_same_thread(admin: Seat, server: FakeServer) -> None:
     fakes = server.fakes
-    line, m = _ready(admin, fakes)
+    line, m = _ready(admin, fakes, headers=(("References", "<q0@example.com>"),))
     received = fakes.folders[HELP][ASK].mails[0]
     _confirm(admin, m)
     write = _write(admin)
@@ -132,8 +133,7 @@ def test_scenario_6_same_connection_replies_in_same_thread(admin: Seat, server: 
     mime = _mime(fakes)
     assert mime["From"].addresses[0].addr_spec == HELP.mail and mime["To"] == CUSTOMER
     assert mime["In-Reply-To"] == "<q1@example.com>"
-    # 키트 받기 머리에 References 가 없다(kit#357) — 받은 메일의 Message-ID 만 잇는다.
-    assert mime["References"] == "<q1@example.com>"
+    assert mime["References"] == "<q0@example.com> <q1@example.com>"  # 받은 References + Message-ID
     assert mime["X-AX-Reply"] == str(write.pk)
     assert mime.get_content().strip() == ANSWER
 
@@ -191,6 +191,23 @@ def test_scenarios_10_11_reconnect_needed_retries_then_resumes(
         MailConnection.objects.filter(pk=line.pk).update(status="connected", access_token="")
     _tick(RETRY_MINUTES[1])
     _work()
+    write = _write(admin)
+    assert (write.status, write.reply.reason) == ("sent", "") and len(fakes.sent) == 1
+
+
+def test_reconnect_success_sends_waiting_reply_right_away(admin: Seat, server: FakeServer) -> None:
+    fakes = server.fakes
+    line, m = _ready(admin, fakes)
+    _confirm(admin, m)
+    fakes.tamper.update(send_status=403, graph_code="ErrorAccessDenied")  # 동의 철회
+    _work()
+    assert _write(admin).reply.reason == LOST and _row(_write(admin)).due_at > clock().now()
+    fakes.tamper.clear()
+
+    body = go(admin, fakes, {"action": "reconnect", "id": line.pk})  # 화면에서 다시 연결
+    assert f"<strong>다시 연결됨: {HELP.mail}</strong>" in body
+    assert _row(_write(admin)).due_at == clock().now()
+    _work()  # 시각을 당기지 않는다 — 다음 재시도(최대 720분)를 기다리지 않는다
     write = _write(admin)
     assert (write.status, write.reply.reason) == ("sent", "") and len(fakes.sent) == 1
 

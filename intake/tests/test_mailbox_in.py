@@ -21,14 +21,15 @@ from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.jobs import registry
 from sandcorp_kit.mailbox.models import MailConnection
 from sandcorp_kit.mailbox.outbound import use_network
-from sandcorp_kit.mailbox.testing import FakeProviders
+from sandcorp_kit.mailbox.provider import MessageHead
+from sandcorp_kit.mailbox.testing import RECORDED, FakeProviders
 
 from accounts.testing import Seat, seat
 from connector.models import ReplyMail, Write
 from intake import mail_in, mail_settings, mailbox_in, mailbox_link
 from intake.mailbox_in import Polled
 from intake.models import FlowDef, FlowSettings, MailHead, Message
-from intake.tests.mailbox_kit import ASK, HELP, INBOX, PAGE, RECORDED, SALES
+from intake.tests.mailbox_kit import ASK, HELP, INBOX, PAGE, SALES
 from mailgate import inbound
 from mailgate.models import BlockedAddress, FilteredMail
 from mailgate.service import InboundMail
@@ -159,6 +160,41 @@ def test_scenario_5_chosen_folder_mail_is_a_case_others_not_read(
     assert _poll(admin).cases == 0  # 시작점을 썼다 — 같은 메일을 다시 받지 않는다
     _put(fakes, message_id="<q1@example.com>")  # 같은 Message-ID, 다른 공급자 id
     assert (_poll(admin).duplicate, len(_heads(admin))) == (1, 1)
+
+
+def test_delivered_to_counts_and_our_reply_marker_is_a_loop(
+    admin: Seat, fakes: FakeProviders
+) -> None:
+    line = _linked(admin, fakes)
+    _flow(admin, line)
+    delivered = _put(
+        fakes, to=("team@example.com",), sender_name="김고객",
+        headers=(("Delivered-To", HELP.mail), ("References", "<q0@example.com>")),
+    )  # fmt: skip
+    marked = _put(fakes, sender="partner@example.com", headers=(("X-AX-Reply", "17"),))
+    nowhere = _put(fakes, to=("team@example.com",), headers=(("Delivered-To", "x@example.com"),))
+
+    done = _poll(admin)
+
+    assert (done.cases, done.skipped, done.filtered) == (1, 1, 1)
+    [head] = _heads(admin)
+    assert (head.provider_id, head.sender_name, head.references) == (
+        delivered, "김고객", "<q0@example.com>",
+    )  # fmt: skip
+    assert _filtered(admin) == [Reason.LOOP]  # 우리 답장 표시 머리
+    assert _read(fakes) == {delivered} and marked and nowhere
+
+
+def test_truncated_headers_use_what_is_there() -> None:
+    head = MessageHead(
+        id="p1", message_id="<q1@example.com>", conversation_id="c", sender=CUSTOMER,
+        to=(HELP.mail,), in_reply_to="<q0@example.com>", received_at=T0,
+        headers=(("Received", "a"), ("Received", "b")), headers_truncated=True,
+    )  # fmt: skip
+    got = mailbox_in._mail(head)
+    assert got.header("Message-ID") == "<q1@example.com>"
+    assert got.header("In-Reply-To") == "<q0@example.com>" and got.header("References") == ""
+    assert [k for k, _ in got.headers] == ["Received", "Received", "Message-ID", "In-Reply-To"]
 
 
 def test_same_provider_message_is_one_case_even_when_cursor_not_acked(

@@ -5,19 +5,16 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from pathlib import Path
 from urllib.parse import urlsplit
 
-from django.conf import settings
 from sandcorp_kit.core.clock import FixedClock, clock, use_clock
 from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.mailbox.models import MailConnection
 from sandcorp_kit.mailbox.outbound import use_network
-from sandcorp_kit.mailbox.testing import Account, FakeProviders
+from sandcorp_kit.mailbox.testing import RECORDED, Account, FakeProviders
 
 from accounts.testing import Seat
 
-RECORDED = Path(settings.BASE_DIR) / "tests" / "spec_vectors" / "mailbox" / "recorded"
 HELP = Account("87d349ed-44d7-43e1-9a83-5f2406dee5bd", "help@hanbit.example.com")
 SALES = Account("5e1c0a52-0000-4000-8000-000000000002", "sales@hanbit.example.com")
 CS = Account("110169484474386276334", "cs@hanbit.example.com")  # Google(`sub`·`email`)
@@ -31,9 +28,9 @@ INBOX, ASK, SENT = "AAMk-inbox", "AAMk-ask", "AAMk-sent"
 def providers() -> Iterator[FakeProviders]:
     fakes = FakeProviders(RECORDED, {"help": HELP, "sales": SALES, "cs": CS})
     with use_clock(FixedClock()), use_network(fakes.network):
-        fakes.put_folder("help", INBOX, "Inbox")
+        fakes.put_folder("help", INBOX, "Inbox", kind="inbox")
         fakes.put_folder("help", ASK, "문의")
-        fakes.put_folder("help", SENT, "Sent Items")
+        fakes.put_folder("help", SENT, "Sent Items", kind="sentitems")
         yield fakes
 
 

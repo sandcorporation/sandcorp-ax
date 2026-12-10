@@ -31,7 +31,6 @@ from sandcorp_kit.mailbox.provider import MessageHead
 from connector import replies
 from intake import flows
 from intake.mail_in import Via, context, dedupe_key, receive_mail
-from intake.mailbox_link import SKIP_FOLDERS
 from intake.models import FlowSettings, MailboxPoll, MailHead
 from mailgate import inbound
 from mailgate.service import InboundMail
@@ -68,9 +67,7 @@ def _targets() -> dict[str, list[FlowSettings]]:
     rows = FlowSettings.objects.filter(
         enabled=True, mail_route=MailHead.Route.MAILBOX
     ).exclude(mailbox_id="").exclude(mailbox_folder_id="")  # fmt: skip
-    for row in rows.order_by("flow"):
-        if row.mailbox_folder_name.strip().lower() in SKIP_FOLDERS:
-            continue  # 보낸·임시·정크·지운 편지함은 받는 곳이 아니다
+    for row in rows.order_by("flow"):  # 보낸·임시·정크·지운 편지함은 고를 때 종류로 막았다
         found.setdefault(row.mailbox_id, []).append(row)
     return found
 
@@ -155,8 +152,9 @@ def _poll_folder(
 
 
 def _addressed(head: MessageHead, inquiry: str) -> bool:
-    """건 기준 — 문의 주소가 To·Cc 에 있다(`Delivered-To` 는 키트 머리에 없다, kit#357)."""
-    return address(inquiry) in {address(a) for a in (*head.to, *head.cc)}
+    """건 기준 — 문의 주소가 To·Cc·`Delivered-To` 에 있다."""
+    delivered = (v for k, v in head.headers if k.lower() == "delivered-to")
+    return address(inquiry) in {address(a) for a in (*head.to, *head.cc, *delivered)}
 
 
 def _seen(line: MailConnection, head: MessageHead) -> bool:
@@ -168,13 +166,19 @@ def _seen(line: MailConnection, head: MessageHead) -> bool:
 
 
 def _mail(head: MessageHead, subject: str = "", text: str = "") -> InboundMail:
-    headers = [("Message-ID", head.message_id)]
-    if head.in_reply_to:
+    """키트 머리 → 받은 메일. 머리(`headers`)는 원문 그대로 — `References`·`Auto-Submitted`·
+    우리 답장 표시(`X-AX-Reply`)도 거름·이음에 쓴다. 키트가 64KB 에서 잘랐으면(`headers_truncated`)
+    있는 것만. 머리가 비어도 `Message-ID`·`In-Reply-To` 는 키트 칸에서 채운다."""
+    headers = list(head.headers)
+    names = {k.lower() for k, _ in headers}
+    if "message-id" not in names:
+        headers.append(("Message-ID", head.message_id))
+    if head.in_reply_to and "in-reply-to" not in names:
         headers.append(("In-Reply-To", head.in_reply_to))
     return InboundMail(
         message_id=head.message_id,
         sender=head.sender,
-        sender_name="",
+        sender_name=head.sender_name,
         to=(*head.to, *head.cc),
         subject=subject,
         date=head.received_at,

@@ -18,7 +18,7 @@ from sandcorp_kit.core.context import current_tenant
 from sandcorp_kit.mailbox.models import MailConnection
 
 from intake import mailbox_link
-from intake.mailbox_link import Connection, Folder
+from intake.mailbox_link import Connection, Folder, Folders
 from intake.models import FlowDef, FlowSettings
 from mailgate import inbound
 from mailgate import service as mail
@@ -118,10 +118,10 @@ class MailPanel:
         return bool(c and c.provider == "microsoft" and not c.can_read)
 
     @property
-    def folders(self) -> list[Folder]:
+    def folders(self) -> Folders:
         c = self.chosen
         if not (c and c.provider == "microsoft" and c.can_read):
-            return []
+            return Folders()
         return mailbox_link.folders(c.id)
 
     @property
