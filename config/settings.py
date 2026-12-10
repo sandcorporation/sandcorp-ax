@@ -212,6 +212,8 @@ SANDCORP_KIT: dict[str, Any] = {
         "SIGNING_SECRET": env.text("SLACK_SIGNING_SECRET"),
         "REDIRECT_URI": env.text("SLACK_REDIRECT_URI"),
         "RETURN_URL": "/slack/back/",
+        # 단추 유효기간(게시 시각 기준). 명세의 「2시간」은 카드 알림 재시도를 버리는 시간이다.
+        "STALE_AFTER": "30d",
     },
     "SLOTS": {"storage.backend": _STORAGE_BACKEND, "slack.api": "http"},
     "ADAPTERS": {

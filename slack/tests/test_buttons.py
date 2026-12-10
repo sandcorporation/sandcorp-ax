@@ -169,6 +169,15 @@ def test_confirm_button_confirms_like_web(a: Seat) -> None:
     assert _said() == []
 
 
+def test_confirm_button_works_hours_after_posting(a: Seat) -> None:
+    first, _ = _cards_up(a)
+    assert _press(a, first, "confirm", at=180) == 200  # 게시 3시간 뒤
+    assert _state(a, first) == Message.State.CONFIRMED
+    card = _card(a, first)
+    assert _lines(card)[-2] == "확인됨 · 김직원 · 04-14 12:00"
+    assert _said() == []
+
+
 def test_confirm_with_blank_tells_fill_on_web(a: Seat) -> None:
     first, _ = _cards_up(a)
     with with_tenant(a.tenant):  # 카드를 그린 뒤에 빈 칸이 생겼다
