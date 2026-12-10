@@ -86,7 +86,7 @@ def test_scenario_2_inquiry_then_on_with_copy(admin: Seat) -> None:
     r = _post(admin, "mail_switch", on="1")
     assert r.status_code == 303 and _settings(admin).enabled is True
     body = admin.client.get(admin.url(PAGE)).content.decode()
-    assert 'data-say="견적 문의 켰습니다"' in body
+    assert '<span class="sc-savebar-text" id="ax-toast-text">견적 문의 켰습니다</span>' in body
     assert '<span class="sc-badge sc-badge--success">켜짐</span>' in body
     assert '<dt>Reply-To</dt><dd class="ax-mono">help@example.com</dd>' in body
 

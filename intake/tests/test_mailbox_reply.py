@@ -181,7 +181,11 @@ def test_scenarios_10_11_reconnect_needed_retries_then_resumes(
     write = _write(admin)
     assert line.status == "needs_reconnect" and not fakes.sent
     assert (write.status, write.reply.reason, write.reply.rejected) == ("waiting", LOST, False)
-    assert f"받는 이 {CUSTOMER} · {LOST}" in _page(admin)
+    page = _page(admin)
+    assert f"받는 이 {CUSTOMER} · {LOST}" in page
+    # 아직 나가지 않은 줄은 「보낼 계정」, 나간 줄만 「보낸 계정」(#170)
+    assert f'보낼 계정 <span class="ax-mono">{HELP.mail} · Outlook</span>' in page
+    assert "보낸 계정" not in page
 
     _tick(RETRY_MINUTES[0])
     _work()  # 아직 끊김 — 공급자를 부르지 않고 다시 대기
@@ -193,6 +197,9 @@ def test_scenarios_10_11_reconnect_needed_retries_then_resumes(
     _work()
     write = _write(admin)
     assert (write.status, write.reply.reason) == ("sent", "") and len(fakes.sent) == 1
+    page = _page(admin)
+    assert f'보낸 계정 <span class="ax-mono">{HELP.mail} · Outlook</span>' in page
+    assert "보낼 계정" not in page
 
 
 def test_reconnect_success_sends_waiting_reply_right_away(admin: Seat, server: FakeServer) -> None:

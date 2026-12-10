@@ -313,6 +313,36 @@ def test_scenario_12_gap_refills_seven_days_and_warns(admin: Seat, fakes: FakePr
     assert "8일 끊겨 일부 메일을 못 받았을 수 있습니다" in body
 
 
+def test_gap_days_match_broken_card_days_before_and_after_reconnect(
+    admin: Seat, fakes: FakeProviders
+) -> None:
+    """같은 끊김의 날 수는 다시 연결 전(카드 「…부터(N일 지남)」)과 뒤(「N일 끊겨」)가 같은
+    시작점(끊긴 때)·같은 셈(내림)이다 — 마지막 받기부터 올려 세면 하루가 더 생긴다(#169)."""
+    line = _linked(admin, fakes)
+    _flow(admin, line)
+    _poll(admin)  # 마지막 받기 성공 T0
+    _tick(2 * 3600)
+    line.refresh_from_db()
+    token = line.refresh_token
+    fakes.refresh.pop(token)  # 공급자가 갱신 토큰을 거부한다 → 다시 연결 필요
+    _poll(admin)
+    line.refresh_from_db()
+    assert line.status == "needs_reconnect"
+    _tick(8 * 86400 + 22 * 3600)  # 끊긴 때부터 8일 22시간, 마지막 받기부터 9일
+    body = admin.client.get(admin.url(PAGE)).content.decode()
+    assert '부터(<span class="ax-mono">8</span>일 지남)' in body
+
+    fakes.refresh[token] = fakes.accounts["help"]
+    with with_tenant(admin.tenant):  # 같은 계정으로 다시 연결
+        MailConnection.objects.filter(pk=line.pk).update(
+            status="connected", reason="", reason_at=None
+        )
+    fakes.expire_delta("help", ASK)  # 끊긴 사이 시작점이 만료됐다
+    _poll(admin)
+    body = admin.client.get(admin.url(PAGE)).content.decode()
+    assert "<strong>8일 끊겨 일부 메일을 못 받았을 수 있습니다</strong>" in body
+
+
 def test_other_tenant_connection_mail_stays_in_its_tenant(
     admin: Seat, fakes: FakeProviders
 ) -> None:

@@ -8,17 +8,21 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
-// 처리 결과 알림: 쪽을 다 그린 뒤 live 영역에 넣어야 화면 낭독기가 읽는다.
+// 동작 뒤 초점 — 모든 화면이 같은 법: 화면이 정한 자리(data-focus — 누른 단추·다음 초안·
+// 그 칸 제목·오류 칸)로 옮긴다. 결과 알림(data-toast)이 있으면 그 자리의 설명으로 붙여 초점과 함께
+// 읽히게 하고, 정한 자리가 없거나 초점을 못 받으면 알림 자체로 옮긴다.
 document.addEventListener("DOMContentLoaded", () => {
-  const live = document.querySelector("[data-say]");
-  if (live && live.dataset.say) {
-    requestAnimationFrame(() => {
-      live.textContent = live.dataset.say;
-    });
+  const spot = document.querySelector("[data-focus]");
+  const toast = document.querySelector("[data-toast]");
+  const told = spot && spot.getAttribute("aria-describedby");
+  if (spot && toast) spot.setAttribute("aria-describedby", [toast.getAttribute("aria-labelledby"), told].filter(Boolean).join(" "));
+  if (spot) spot.focus();
+  if (!toast || (spot && document.activeElement === spot)) return;
+  if (spot) {
+    if (told) spot.setAttribute("aria-describedby", told);
+    else spot.removeAttribute("aria-describedby");
   }
-  // 나누기·확인·버리기 뒤엔 다음 초안(없으면 목록)으로 초점을 옮긴다.
-  const next = document.querySelector("[data-focus]");
-  if (next) next.focus();
+  toast.focus();
 });
 
 // 처리를 바꾸면 그 처리에만 쓰는 칸(data-kinds)을 바로 보이거나 숨긴다.
@@ -133,4 +137,32 @@ document.addEventListener("change", (event) => {
 });
 document.addEventListener("DOMContentLoaded", () => {
   for (const box of document.querySelectorAll("[data-route]")) if (box.closest("form")) showRouteFields(box.closest("form"));
+});
+
+// 연결 칸을 바꾸면 그 연결의 범위 글·폴더 칸(후보·받기 권한 단추)을 바로 다시 그린다.
+// 연결마다의 칸은 화면이 `.mb-inlet` 안 JSON 으로 싣는다 — 저장 오류 뒤에도 새로고침 없이 고른다.
+document.addEventListener("change", (event) => {
+  const select = event.target;
+  if (!(select instanceof HTMLSelectElement) || select.name !== "mailbox" || !select.form) return;
+  const box = select.form.querySelector(".mb-inlet");
+  const scope = document.getElementById(select.getAttribute("aria-describedby"));
+  const data = box && JSON.parse(box.querySelector('script[type="application/json"]').textContent);
+  const view = data && data[select.value];
+  if (scope && scope.classList.contains("sc-field-hint") && data) scope.textContent = view ? view.scope : "";
+  if (!view) return;
+  box.querySelector('[data-inlet="read"]').hidden = !view.needs_read;
+  box.querySelector('[data-inlet="pick"]').hidden = view.needs_read;
+  const folder = box.querySelector('select[name="folder"]');
+  const picked = folder.value || folder.dataset.picked;
+  folder.replaceChildren(
+    new Option(view.folders.length ? "고르세요" : view.empty, ""),
+    ...view.folders.map(([id, name]) => new Option(name, id, false, id === picked)),
+  );
+  folder.disabled = !view.folders.length;
+  folder.removeAttribute("aria-invalid");
+  const note = document.getElementById(folder.getAttribute("aria-describedby"));
+  note.className = "sc-field-hint";
+  note.removeAttribute("role");
+  note.textContent = view.hint;
+  box.querySelector("[data-truncated]").hidden = !view.truncated;
 });

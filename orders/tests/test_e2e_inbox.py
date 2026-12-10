@@ -70,7 +70,8 @@ def test_keyboard_only_paste_and_confirm_at_390px(
     page.keyboard.press("Tab")
     expect(page.get_by_role("button", name="건별로 나누기")).to_be_focused()
     page.keyboard.press("Enter")
-    expect(page.locator("[aria-live=polite]")).to_have_text("2건으로 나눴습니다.")
+    # 결과 알림은 초점 받은 자리(첫 초안 제목)의 설명으로 읽힌다(#172)
+    expect(page.locator(":focus")).to_have_accessible_description("2건으로 나눴습니다.")
 
     draft = page.get_by_role("form", name="초안")
     expect(page.get_by_role("heading", level=2, name="1번선우길")).to_be_focused()
@@ -108,7 +109,9 @@ def test_keyboard_only_hold_drop_restore(page: Page, live_server: LiveServer, st
     _press(page, draft.get_by_role("button", name="버리기"))
     expect(queue.get_by_role("link", name=re.compile("^1번 선우길"))).to_have_count(0)
     expect(page.get_by_role("heading", level=2, name="2번반영순")).to_be_focused()
-    expect(page.locator("[aria-live=polite]")).to_contain_text("버렸습니다.")
+    expect(page.get_by_role("heading", level=2, name="2번반영순")).to_have_accessible_description(
+        re.compile("버렸습니다.")
+    )
 
     _press(page, queue.get_by_text("버림 1"))
     restore = queue.get_by_role("list", name="버린 건").get_by_role(
@@ -214,7 +217,8 @@ def test_keyboard_only_round_and_print_at_390px(
     page.keyboard.insert_text("김 기사")
     _no_side_scroll(page)
     page.keyboard.press("Enter")  # 기사 칸에서 Enter 는 저장(출력 아님)
-    expect(page.locator("[aria-live=polite]")).to_have_text("회차·기사를 저장했습니다.")
+    # 초점 자리를 정하지 않은 화면은 결과 알림 자체로(#172)
+    expect(page.get_by_role("status", name="회차·기사를 저장했습니다.")).to_be_focused()
     _press(
         page, page.get_by_role("navigation", name="배차 회차").get_by_role("link", name="오후 1")
     )

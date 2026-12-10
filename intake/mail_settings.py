@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
+from functools import cached_property
 
 from django.conf import settings as conf
 from django.core.exceptions import ValidationError
@@ -44,6 +45,44 @@ class FilteredRow:
 class RouteChoice:
     value: str
     label: str
+
+
+@dataclass(frozen=True, slots=True)
+class InletView:
+    """연결 하나를 골랐을 때의 폴더 칸 — 연결 칸을 바꾸면 스크립트가 이것으로 바로 다시 그린다."""
+
+    scope: str  # 연결 칸 설명(범위)
+    needs_read: bool  # [받기 권한 더하기]
+    folders: Folders
+    empty: str  # 후보가 없을 때 칸 글
+    hint: str
+
+    def data(self) -> dict[str, object]:
+        return asdict(self) | {
+            "folders": [[f.id, f.name] for f in self.folders],
+            "truncated": self.folders.truncated,
+        }
+
+
+FOLDER_HINT = "보낸·임시·정크·지운 편지함은 고를 수 없습니다"
+BROKEN_HINT = "받기 멈춤 · 다시 연결하면 이 폴더에서 다시 받습니다"
+
+
+def inlet_view(saved: FlowSettings, c: Connection | None) -> InletView:
+    scope = ("보내기 · 받기" if c.can_read else "보내기") if c else ""
+    if c is None:
+        return InletView(scope, False, Folders(), "연결을 먼저 고르세요", FOLDER_HINT)
+    if c.state != "connected":
+        found = folder_choices(saved, c)
+        return InletView(
+            scope, False, found, "다시 연결한 뒤 고를 수 있습니다",
+            BROKEN_HINT if found else FOLDER_HINT,
+        )  # fmt: skip
+    if c.provider != "microsoft":
+        return InletView(scope, False, Folders(), "연결을 먼저 고르세요", FOLDER_HINT)
+    if not c.can_read:
+        return InletView(scope, True, Folders(), "", FOLDER_HINT)
+    return InletView(scope, False, mailbox_link.folders(c.id), "연결을 먼저 고르세요", FOLDER_HINT)
 
 
 # 메일 칸 폼 이름을 화면에 그리는 순서로(오류 초점은 이 중 첫 칸).
@@ -130,11 +169,29 @@ class MailPanel:
     def outlet_block(self) -> str:
         return "" if self.reply_route == "customer" or self.connections else NO_CONNECTION
 
+    @cached_property
+    def inlet_views(self) -> dict[str, InletView]:
+        """연결마다 폴더 칸(골라 두지 않음은 `""`). 저장 오류 뒤 연결만 바꿔도 그 연결의 폴더 후보·
+        범위가 바로 보이게 화면에 모두 싣는다(#168)."""
+        if not self.offers_inlet:
+            return {}
+        views = {c.id: inlet_view(self.settings, c) for c in self.connections}
+        return {"": inlet_view(self.settings, None)} | views
+
+    @property
+    def inlet(self) -> InletView:
+        """고른 연결의 폴더 칸."""
+        c = self.chosen
+        return self.inlet_views.get(c.id if c else "") or inlet_view(self.settings, c)
+
+    @property
+    def inlet_data(self) -> dict[str, dict[str, object]]:
+        return {k: v.data() for k, v in self.inlet_views.items()}
+
     @property
     def needs_read(self) -> bool:
         """받기 `mailbox` 를 고른 Outlook 연결이 보내기만 허락받았나 — [받기 권한 더하기]."""
-        c = self.chosen
-        return bool(c and c.provider == "microsoft" and not c.can_read)
+        return self.inlet.needs_read
 
     @property
     def broken(self) -> bool:
@@ -144,12 +201,7 @@ class MailPanel:
 
     @property
     def folders(self) -> Folders:
-        c = self.chosen
-        if c and self.broken:
-            return folder_choices(self.settings, c)
-        if not (c and c.provider == "microsoft" and c.can_read):
-            return Folders()
-        return mailbox_link.folders(c.id)
+        return self.inlet.folders
 
     @property
     def sent_account(self) -> str:
