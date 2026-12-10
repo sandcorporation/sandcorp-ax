@@ -153,7 +153,7 @@ def _invited_membership(a: Seat) -> tuple[Invite, Client, Membership]:
 def test_invited_member_cannot_be_blocked_and_blocked_cannot_accept(
     two_tenants: tuple[Seat, Seat],
 ) -> None:
-    """초대 중인 사람은 막기·되살리기 대상이 아니다(초대 취소 길). 막힌 사람은 초대로 못 들어온다."""
+    """초대 중인 사람은 막기·되살리기 대상이 아니다(초대 취소 길). 막힌 사람은 초대로 못 든다."""
     a, _ = two_tenants
     invite, client, membership = _invited_membership(a)
     for action in ("block", "restore"):
