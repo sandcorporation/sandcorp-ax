@@ -194,6 +194,10 @@ def test_keyboard_only_round_and_print_at_390px(
     pick = page.get_by_role("combobox", name=re.compile(r"^박말순 석회고토.* 회차$"))
     expect(pick).to_have_value("오전")
     _no_side_scroll(page)
+    # 390px 에서도 회차 값(글자 칸 = 폭 - 화살표 자리 42px)과 품목이 읽힌다(#52)
+    assert pick.evaluate("e => e.getBoundingClientRect().width") - 42 >= 40
+    item = page.get_by_role("cell", name="석회고토 20kg 4포")
+    assert item.evaluate("e => e.scrollWidth <= e.clientWidth && e.clientWidth >= 80")
     pick.focus()
     page.keyboard.press("ArrowDown")
     expect(pick).to_have_value("오후")
