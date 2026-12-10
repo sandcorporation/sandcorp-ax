@@ -60,6 +60,7 @@ def case_of(message: Message) -> slack_card.Case:
         ok_label=flow.ok_label(card),
         kind=flow.kind_label(card),
         sender=flow.sender(card),
+        delivery=flow.delivery(card),
     )
 
 

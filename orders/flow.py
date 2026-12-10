@@ -374,6 +374,10 @@ class OrderFlow(flows.Flow):
                 return found.name
         return ""
 
+    def delivery(self, card: flows.Card) -> str | None:
+        draft = _draft(card)
+        return None if draft.kind == "inquiry" else parser.md(draft.delivery_date)
+
     def summary(self, card: flows.Card) -> str:
         return " · ".join(self.items(card)) or self.kinds.get(_draft(card).kind, "")
 

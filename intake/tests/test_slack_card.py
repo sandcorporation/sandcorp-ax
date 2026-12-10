@@ -194,3 +194,19 @@ def test_blocks_are_slack_section_and_actions() -> None:
         "value": "01ABC",
         "text": {"type": "plain_text", "text": "보류"},
     }
+
+
+@pytest.mark.parametrize(
+    ("delivery", "line"), [("4/17", "배송일 4/17"), ("", "배송일 미정")]
+)
+def test_delivery_line_under_items(delivery: str, line: str) -> None:
+    """배송일이 있으면 그 날짜, 없으면 「배송일 미정」(#164). 갱신 카드도 같은 줄."""
+    case = replace(CASE, delivery=delivery)
+    assert sc.case_card(case).lines[3] == line
+    held = sc.press(case, "hold", by="배성호", at=DECIDED).card
+    assert held.lines[3] == line
+    assert sc.already_card(replace(case, state="confirmed")).lines[3] == line
+
+
+def test_no_delivery_line_for_flows_without_dates() -> None:
+    assert not any(ln.startswith("배송일") for ln in sc.case_card(CASE).lines)
