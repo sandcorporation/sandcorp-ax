@@ -45,7 +45,9 @@ def test_invite_mail_then_login_joins_only_that_tenant(two_tenants: tuple[Seat, 
     assert [t.slug for t in members.active_tenants(user)] == ["alpha"]
     assert client.get(a.url()).status_code == 200
     assert client.get(b.url()).status_code == 403
-    assert client.get(a.url("members/")).status_code == 403  # 직원은 초대 못 함
+    assert client.get(a.url("members/")).status_code == 200  # 설정은 읽는다
+    invite_again = {"email": "x@example.test", "role": "staff"}
+    assert client.post(a.url("members/"), invite_again).status_code == 403  # 직원은 초대 못 함
 
 
 def test_member_already_in_cannot_be_invited_again(two_tenants: tuple[Seat, Seat]) -> None:

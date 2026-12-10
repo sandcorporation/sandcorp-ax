@@ -7,7 +7,9 @@
 - 원문 → 초안: `drafts`
 - 후보 찾기: `cards`(확인함에 그릴 값)·`ai_ask`·`ai_found`
 - 어댑터 쓰기 내용과 원래 줄 찾기: `write_sheet`·`write_rows`·`sheets`·`on_snapshot`
-- 출력(선택): `tabs` 에 흐름의 화면을 걸고 `intake.printing` 을 쓴다
+- 출력물(선택): `output` 에 흐름의 화면을 걸고 `intake.printing` 을 쓴다
+- 확인 필요 보기(선택): `review` 에 흐름이 모을 것을 보이는 화면을 걸고 `review_count` 로 센다
+- 화면에 그릴 말: `noun`·`pipe`·`summary`·`flags`·`alerts`·`evidence`·`ok_label`
 """
 
 from __future__ import annotations
@@ -24,19 +26,36 @@ from intake.models import FlowSettings, Message
 
 @dataclass(frozen=True)
 class Field:
-    """초안 칸 하나(AI가 하지 않는 일을 고를 때도 쓴다)."""
+    """초안 칸 하나(AI가 하지 않는 일을 고를 때도 쓴다). `long` 이면 여러 줄 칸."""
 
     name: str
+    label: str
+    long: bool = False
+
+
+@dataclass(frozen=True)
+class Slot:
+    """흐름이 틀의 자리(출력물·확인 필요 보기)에 꽂는 화면: URL 이름, 표시 이름."""
+
+    url: str
     label: str
 
 
 @dataclass(frozen=True)
-class Tab:
-    """흐름이 확인함 탭 줄에 더하는 화면: URL 이름, 표시 이름, 탭 키."""
+class Flag:
+    """확인함 줄에 붙는 표시. `tone` 은 neutral·info·warning·danger·ai."""
 
-    url: str
-    label: str
-    key: str
+    text: str
+    tone: str = "neutral"
+
+
+@dataclass(frozen=True)
+class Alert:
+    """초안 위 경고 한 줄. `tone` 은 info·warning·danger."""
+
+    title: str
+    body: str
+    tone: str = "warning"
 
 
 @dataclass
@@ -93,9 +112,15 @@ class Flow:
     kinds: Mapping[str, str] = {}
     fields: Sequence[Field] = ()
     card_template: str = "intake/_card.html"  # 칸마다 글 상자 하나
+    batch_prefix: str = "B"  # 묶음 이름 앞자리(B-1210-03)
+    noun: str = "글"  # 「확인할 글이 없습니다」의 글
+    source_label: str = "받은 글"  # 원문 머리
+    pipe: str = ""  # 들어오는 곳 → 쓰는 곳(사이드 메뉴)
+    kind_tones: Mapping[str, str] = {}  # 건 종류 → 배지 tone(없으면 neutral)
+    output: Slot | None = None  # 출력물 화면
+    review: Slot | None = None  # 확인 필요 보기 화면
     # 「확인」 뒤에 붙는 흐름의 단추들. 「확인」 앞에 두면 Enter 가 그 단추를 누른다.
     card_actions_template: str = ""
-    tabs: Sequence[Tab] = ()
     sheets: Mapping[str, str] = {}
     write_sheet: str = ""
 
@@ -123,8 +148,8 @@ class Flow:
         """사람이 고친 값으로 확인. 빈 칸이면 `Missing`. `message.draft` 를 고쳐 둔다."""
         raise NotImplementedError
 
-    def summary(self, message: Message) -> str:
-        """목록에 한 줄로 보일 요약. 무슨 건인지(누구·무엇)가 앞에 온다."""
+    def headline(self, message: Message) -> str:
+        """초안 없이 원문만으로 한 줄(버린 건 목록 등). 무슨 건인지(누구·무엇)가 앞에 온다."""
         return message.text
 
     def rework(self, message: Message, post: QueryDict, action: str) -> bool:
@@ -137,6 +162,31 @@ class Flow:
 
     def on_snapshot(self, sheet: str, rows: list[dict[str, Any]]) -> None:
         """어댑터가 읽어 온 시트(id 가 겹치지 않는 줄)를 흐름 기준 자료로."""
+
+    def review_count(self) -> int | None:
+        """확인 필요 보기에 모인 수(메뉴 옆 숫자)."""
+        return None
+
+    def summary(self, card: Card) -> str:
+        """확인함 줄·쓰기 상태 줄의 한 줄 요약."""
+        draft = card.draft if isinstance(card.draft, Mapping) else {}
+        return " · ".join(str(draft.get(f.name) or "") for f in self.fields if draft.get(f.name))
+
+    def flags(self, card: Card) -> list[Flag]:
+        draft = card.draft if isinstance(card.draft, Mapping) else {}
+        return [Flag("넘길 일", "info")] if draft.get("handoffs") else []
+
+    def alerts(self, card: Card) -> list[Alert]:
+        draft = card.draft if isinstance(card.draft, Mapping) else {}
+        return [Alert("확인하세요.", str(w)) for w in draft.get("warnings") or []]
+
+    def evidence(self, card: Card) -> list[str]:
+        """원문에서 강조할 구절(초안 값의 근거)."""
+        draft = card.draft if isinstance(card.draft, Mapping) else {}
+        return [str(draft[f.name]) for f in self.fields if draft.get(f.name)]
+
+    def ok_label(self, card: Card) -> str:
+        return "확인"
 
     def ai_ask(self, message: Message, skip: Iterable[str]) -> AiAsk | None:
         return None

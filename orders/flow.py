@@ -45,7 +45,7 @@ def edits(post: QueryDict) -> services.Edits:
     count = min(int(post.get("lines", "0") or 0), MAX_LINES)
     return services.Edits(
         kind=kind if kind in parser.KIND_LABEL else "other",  # type: ignore[arg-type]
-        customer=post.get("customer") or None,
+        customer=post.get("customer_other") or post.get("customer") or None,
         lines=[
             services.LineEdit(
                 code=post.get(f"code-{i}") or None,
@@ -91,6 +91,23 @@ def cells(line: OrderLine) -> dict[str, Any]:
     }
 
 
+OK_LABEL = {
+    "change": "원래 주문에 적용",
+    "cancel": "원래 주문 취소",
+    "inquiry": "주문 아님",
+    "other": "주문 아님",
+}
+
+
+def _draft(card: flows.Card) -> parser.Draft:
+    d = card.draft
+    return d if isinstance(d, parser.Draft) else parser.draft_from_dict(d)
+
+
+def qty_text(qty: parser.Number) -> str:
+    return f"{qty:g}" if isinstance(qty, float) else str(qty)
+
+
 LINK_KINDS = ("change", "cancel", "inquiry")
 
 
@@ -121,11 +138,13 @@ class OrderFlow(flows.Flow):
         flows.Field("qty", "수량"),
     )
     card_template = "orders/_card.html"
+    noun = "주문"
+    source_label = "카톡 글"
+    pipe = "카톡 글 → 주문장부"
+    kind_tones = {"change": "warning", "cancel": "warning"}  # noqa: RUF012
+    output = flows.Slot("orders:dispatch", "배차표")
+    review = flows.Slot("orders:prices", "단가 확인 필요")
     card_actions_template = "orders/_card_actions.html"
-    tabs = (
-        flows.Tab("orders:prices", "단가 확인", "prices"),
-        flows.Tab("orders:dispatch", "배차", "dispatch"),
-    )
     sheets = {"customers": "거래처", "products": "품목", services.SHEET: "주문장부"}  # noqa: RUF012
     write_sheet = services.SHEET
 
@@ -146,6 +165,13 @@ class OrderFlow(flows.Flow):
             else:
                 card = flows.Card(message, services.current_draft(message))
             draft: parser.Draft = card.draft
+            card.extra["ref"] = ref
+            card.extra["line_miss"] = {
+                i: {f.split(".", 1)[1] for f in card.missing if f.startswith(f"line{i}.")}
+                for i in range(len(draft.lines))
+            }
+            customers = [*(card.message.ai or {}).get("customer", []), *draft.customer.candidates]
+            card.extra["customer_options"] = list(dict.fromkeys(customers))
             card.extra["picker"] = _link_picker(ref, draft, rows)
             card.extra["duplicates"] = {
                 d.line: d.rows for d in parser.find_duplicates(ref, draft, rows)
@@ -178,7 +204,7 @@ class OrderFlow(flows.Flow):
         except parser.MissingFields as e:
             raise flows.Missing([{"field": m["field"], "msg": m["msg"]} for m in e.missing]) from e
 
-    def summary(self, message: Message) -> str:
+    def headline(self, message: Message) -> str:
         """「보낸 사람 · 본문」 — 원문의 날짜 줄·[이름] [시각] 머리는 뺀다."""
         draft = message.draft or {}
         body = str(draft.get("text") or "").replace("\n", " ") or message.text
@@ -207,6 +233,49 @@ class OrderFlow(flows.Flow):
     def on_snapshot(self, sheet: str, rows: list[dict[str, Any]]) -> None:
         if sheet in ("customers", "products"):
             reference.replace_part(sheet, rows)
+
+    def review_count(self) -> int:
+        return sum(1 for r in services.ledger_rows() if parser.needs_price(r))
+
+    def summary(self, card: flows.Card) -> str:
+        draft = _draft(card)
+        if draft.kind == "inquiry":
+            return "배송 문의"
+        ref = card.extra.get("ref") or reference.current()
+        parts = []
+        for line in draft.lines:
+            product = ref.product(line.code)
+            name = product.name if product else line.raw
+            qty = f" {qty_text(line.qty)}{line.unit or ''}" if line.qty is not None else ""
+            parts.append(f"{name}{qty}")
+        return " · ".join(parts) or self.kinds.get(draft.kind, "")
+
+    def flags(self, card: flows.Card) -> list[flows.Flag]:
+        draft = _draft(card)
+        out = []
+        if len(draft.customer.candidates) > 1:
+            out.append(flows.Flag("동명 거래처", "warning"))
+        if card.message.ai:
+            out.append(flows.Flag("AI 후보", "ai"))
+        if draft.dup_warn or any(card.extra.get("duplicates", {}).values()):
+            out.append(flows.Flag("중복 의심", "danger"))
+        if any(line.conversion for line in draft.lines):
+            out.append(flows.Flag("환산", "info"))
+        if draft.handoffs:
+            out.append(flows.Flag("넘길 일", "info"))
+        return out
+
+    def alerts(self, card: flows.Card) -> list[flows.Alert]:
+        draft = _draft(card)
+        out = [flows.Alert("중복 등록 의심.", w, "danger") for w in draft.dup_warn]
+        out += [flows.Alert("확인하세요.", w, "warning") for w in draft.warnings]
+        return out
+
+    def evidence(self, card: flows.Card) -> list[str]:
+        return [line.raw for line in _draft(card).lines if line.raw]
+
+    def ok_label(self, card: flows.Card) -> str:
+        return OK_LABEL.get(_draft(card).kind, "확인")
 
     def ai_ask(self, message: Message, skip: Iterable[str]) -> flows.AiAsk | None:
         return ai.ask(parser.draft_from_dict(message.draft), skip)

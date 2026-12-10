@@ -17,7 +17,11 @@ def test_split_message_summary_starts_with_who_and_what(
         a.client.post(a.url(f"m/{first.id}/"), _form(first))
         a.client.post(a.url(f"m/{second.id}/"), {"action": "skip"})
 
-    page = a.client.get(a.url()).content.decode()
-    assert "선우길 · 상토 삼십포" in page  # 처리한 건 목록
-    assert "2026년 4월 14일" not in page.split("선우길 · 상토 삼십포")[0].rsplit("<li>", 1)[-1]
-    assert f"{second.draft['sender']} · {second.draft['text']}"[:40] in page  # 버림 목록
+    with use_clock(FixedClock(T0)):
+        writes = a.client.get(a.url("writes/")).content.decode()  # 처리한 건 목록
+    done = writes.split('ax-wrow-who">', 1)[1].split("</li>", 1)[0]
+    assert done.startswith("선우길</span>") and "상토" in done and "2026년" not in done
+
+    page = a.client.get(a.url()).content.decode()  # 버림 목록
+    dropped = page.split('aria-label="버린 건">', 1)[1].split("</li>", 1)[0]
+    assert f'ax-struck">{second.draft["sender"]}</span> · ' in dropped and "2026년" not in dropped

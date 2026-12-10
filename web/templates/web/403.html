@@ -1,6 +1,11 @@
 {% extends "web/base.html" %}
 {% block title %}권한이 없습니다 · AX{% endblock %}
 {% block main %}
-<h1>권한이 없습니다</h1>
+<section class="sc-panel" role="alert" aria-labelledby="err-h">
+<div class="sc-panel-section" style="gap: var(--space-3); align-items: flex-start">
+<h1 id="err-h" class="sc-page-head-title sc-tone-danger">권한이 없습니다</h1>
 <p>이 화면을 열 권한이 없습니다.</p>
+<a class="sc-btn sc-btn--sm" href="/">첫 화면으로</a>
+</div>
+</section>
 {% endblock %}

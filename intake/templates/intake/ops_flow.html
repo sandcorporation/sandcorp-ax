@@ -1,13 +1,13 @@
-{% extends "web/base.html" %}
+{% extends "web/plain.html" %}
 {% block title %}{{ tenant.name }} 흐름 · AX{% endblock %}
 {% block main %}
-<h1>{{ tenant.name }} 흐름</h1>
-<form method="post" class="stack" aria-label="흐름 설정">
+<div class="sc-page-head"><div><h1 class="sc-page-head-title">{{ tenant.name }} 흐름</h1></div></div>
+<form method="post" class="sc-panel ax-form" aria-label="흐름 설정">
 {% csrf_token %}
-{{ form.as_div }}
-<button type="submit">저장</button>
+{% include "web/_form.html" %}
+<button type="submit" class="sc-btn">저장</button>
 </form>
-<dl>
+<dl class="ax-kv">
 <dt>월 AI 한도</dt><dd>{{ limit_usd|floatformat:2 }} USD</dd>
 </dl>
 {% endblock %}

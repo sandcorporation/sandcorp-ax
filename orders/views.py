@@ -13,8 +13,9 @@ from django.utils import timezone
 from sandcorp_kit.core.clock import now
 
 from accounts.access import member_page
+from connector import snapshots
+from intake import shell
 from intake.models import Printout
-from intake.views import tab_context
 from orders import dispatch
 from orders import prices as order_prices
 
@@ -35,7 +36,7 @@ def prices(request: HttpRequest, slug: str) -> HttpResponse:
                 return HttpResponseRedirect(
                     reverse("orders:prices", kwargs={"slug": slug}), status=303
                 )
-    context = tab_context(request, order_prices.items()) | {"error": error}
+    context = shell.context(request, "review") | {"items": order_prices.items(), "error": error}
     return render(request, "orders/prices.html", context, status=status)
 
 
@@ -70,13 +71,26 @@ def dispatch_board(request: HttpRequest, slug: str) -> HttpResponse:
         except dispatch.NothingToLoad as empty:
             dispatch.choose(day, choices, request.user)  # 고른 회차는 남긴다
             back = reverse("orders:dispatch", kwargs={"slug": slug})
-            query = urlencode({"day": day.isoformat(), "empty": str(empty)})
+            query = urlencode({"day": day.isoformat(), "round": str(empty), "empty": str(empty)})
             return HttpResponseRedirect(f"{back}?{query}", status=303)
         back = reverse("orders:dispatch", kwargs={"slug": slug})
-        return HttpResponseRedirect(f"{back}?day={day.isoformat()}", status=303)
-    context = tab_context(request, None) | {
-        "board": dispatch.board(day),
+        shell.notify(request, "회차를 저장했습니다.")
+        query = f"day={day.isoformat()}&round={request.POST.get('round', '')}"
+        return HttpResponseRedirect(f"{back}?{query}", status=303)
+    board = dispatch.board(day)
+    keys = [*dispatch.ROUNDS, dispatch.UNSET]
+    picked = request.GET.get("round")
+    if picked not in keys:
+        picked = next((r for r in keys if board.of(r)), dispatch.ROUNDS[0])
+    chips = [(r, r or "미정", len(board.of(r))) for r in keys if r or board.of(r)]
+    context = shell.context(request, "output") | {
+        "board": board,
         "rounds": dispatch.ROUNDS,
+        "chips": chips,
+        "picked": picked,
+        "lines": board.of(picked),
+        "printouts": [p for p in board.printouts if p.group == picked],
+        "copy": snapshots.last_read(),
         "empty": request.GET.get("empty") if request.GET.get("empty") in dispatch.ROUNDS else "",
     }
     return render(request, "orders/dispatch.html", context)
@@ -85,5 +99,9 @@ def dispatch_board(request: HttpRequest, slug: str) -> HttpResponse:
 @member_page("intake.paste")
 def printout(request: HttpRequest, slug: str, printout_id: int) -> HttpResponse:
     p = get_object_or_404(Printout, pk=printout_id, flow=dispatch.FLOW)
-    context = tab_context(request, p.rows) | {"printout": p, "earlier": dispatch.earlier(p)}
+    context = shell.context(request, "output", title="배차표 출력") | {
+        "items": p.rows,
+        "printout": p,
+        "earlier": dispatch.earlier(p),
+    }
     return render(request, "orders/printout.html", context)

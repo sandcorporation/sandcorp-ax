@@ -1,5 +1,5 @@
 """틀이 주문에 묶여 있지 않은지: 시험에서만 쓰는 둘째 흐름(견적 요청 접수, 칸 둘, 출력 없음)으로
-붙여넣기 → 확인함 → 확인 → 쓰기 상태 → 원장을 돈다.
+붙여넣기 → 확인함 → 확인 → 쓰기 상태 → 원장을 돈다. 화면 틀(메뉴·칸)도 같은 틀로 그려진다.
 """
 
 from collections.abc import Iterator, Sequence
@@ -28,7 +28,8 @@ class QuoteFlow(flows.Flow):
     key = "quotes"
     label = "견적 요청 접수"
     kinds = {"quote": "견적"}  # noqa: RUF012
-    fields = (flows.Field("who", "요청한 곳"), flows.Field("what", "견적 품목"))
+    fields = (flows.Field("who", "요청한 곳"), flows.Field("what", "견적 품목", long=True))
+    noun = "요청"
     sheets = {"quotes": "견적장부"}  # noqa: RUF012
     write_sheet = "quotes"
 
@@ -75,8 +76,13 @@ def test_quote_flow_runs_through_the_frame(quotes: Seat, two_tenants: tuple[Seat
     assert m.paste.flow == "quotes"
 
     inbox = a.client.get(a.url()).content.decode()
-    assert 'name="who" value="한빛상사"' in inbox and "견적 품목" in inbox
-    assert "배차" not in inbox and "단가 확인" not in inbox  # 주문 흐름 탭이 없다
+    assert 'name="who" value="한빛상사"' in inbox
+    assert f'<textarea id="{m.id}-what" name="what"' in inbox  # 긴 칸은 여러 줄
+    nav = inbox[inbox.index('aria-label="주요 메뉴"') : inbox.index("</nav>")]
+    for label in ("확인함", "쓰기 상태", "넘길 일", "설정"):  # 틀의 자리
+        assert f'<span class="sc-sidenav-label">{label}</span>' in nav
+    assert "배차표" not in inbox and "단가 확인 필요" not in inbox  # 출력물·확인 필요 보기 없음
+    assert "견적 요청 접수 흐름" in inbox
 
     r = a.client.post(a.url(f"m/{m.id}/"), {"action": "confirm", "who": "한빛상사", "what": ""})
     assert r.status_code == 400 and "빈 칸: 견적 품목" in r.content.decode()
@@ -98,6 +104,9 @@ def test_quote_flow_runs_through_the_frame(quotes: Seat, two_tenants: tuple[Seat
         assert actions == ["pasted", "confirmed", "write_done"]
         confirmed = LedgerEntry.objects.get(action="confirmed")
         assert confirmed.data["who"] == "한빛상사" and confirmed.data["writes"] == [m.id]
-    assert "엑셀 완료" in a.client.get(a.url()).content.decode()
+    with use_clock(FixedClock(T0 + timedelta(minutes=2))):  # 완료는 그날 것만 보인다
+        writes = a.client.get(a.url("writes/")).content.decode()
+    assert 'ax-dot">완료</span>' in writes and "견적장부" in writes
+    assert "확인할 요청이 없습니다" in a.client.get(a.url()).content.decode()
     with with_tenant(b.tenant):
         assert not Message.objects.exists() and FlowSettings.current().flow != "quotes"

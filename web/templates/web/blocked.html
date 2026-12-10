@@ -1,7 +1,11 @@
 {% extends "web/base.html" %}
 {% block title %}{{ blocked.title }} · AX{% endblock %}
 {% block main %}
-<h1>{{ blocked.title }}</h1>
+<section class="sc-panel" aria-labelledby="blk-h">
+<div class="sc-panel-section" style="gap: var(--space-3); align-items: flex-start">
+<h1 id="blk-h" class="sc-page-head-title">{{ blocked.title }}</h1>
 <p data-blocked="{{ code }}">{{ blocked.reason }}</p>
-<p><a href="{{ href }}">{{ blocked.action }}</a></p>
+<a class="sc-btn sc-btn--sm" href="{{ href }}">{{ blocked.action }}</a>
+</div>
+</section>
 {% endblock %}

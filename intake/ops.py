@@ -13,7 +13,7 @@ from sandcorp_kit.core.models import Tenant
 from sandcorp_kit.usage.limits import effective
 
 from accounts.access import operator_page
-from intake import flows
+from intake import flows, report
 from intake.models import FlowSettings
 
 
@@ -35,6 +35,9 @@ class FlowForm(forms.Form):
         self.fields["ai_skip"].choices = skip  # type: ignore[attr-defined]
 
 
+NOT_AI = "AI가 하지 않는 일"
+
+
 def flow_summary() -> list[tuple[str, str]]:
     """지금 테넌트의 흐름·한도 값 — 고객사 관리자에게는 읽기 전용으로 보인다."""
     flow = FlowSettings.current()
@@ -44,8 +47,9 @@ def flow_summary() -> list[tuple[str, str]]:
         ("접수 흐름", chosen.label),
         ("흐름", "켜짐" if flow.enabled else "꺼짐"),
         ("AI 후보", "켜짐" if flow.ai_enabled else "꺼짐"),
-        ("AI가 하지 않는 일", ", ".join(skip) or "없음"),
+        (NOT_AI, ", ".join(skip) or "없음"),
         ("월 AI 한도", f"{_limit_usd():.2f} USD"),
+        ("이번 달 AI 비용", f"{report.ai_cost(report.month_of(None)):.2f} USD"),
     ]
 
 

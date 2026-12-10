@@ -1,6 +1,0 @@
-<span>{{ tenant.name }}</span>
-<a href="{% url 'intake:inbox' slug=tenant.slug %}"{% if tab == "inbox" %} aria-current="page"{% endif %}>확인함</a>
-<a href="{% url 'intake:handoffs' slug=tenant.slug %}"{% if tab == "handoffs" %} aria-current="page"{% endif %}>넘길 일</a>
-{% for t in flow_tabs %}<a href="{% url t.url slug=tenant.slug %}"{% if tab == t.key %} aria-current="page"{% endif %}>{{ t.label }}</a>
-{% endfor %}{% if can_manage %}<a href="{% url 'intake:report' slug=tenant.slug %}"{% if tab == "report" %} aria-current="page"{% endif %}>보고서</a>
-<a href="{% url 'accounts:members' slug=tenant.slug %}">직원</a>{% endif %}

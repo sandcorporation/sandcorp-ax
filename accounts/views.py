@@ -4,16 +4,17 @@ from django import forms
 from django.conf import settings
 from django.contrib.auth.models import User
 from django.contrib.auth.views import redirect_to_login
+from django.core.exceptions import PermissionDenied
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
-from sandcorp_kit.core.context import current_tenant
 from sandcorp_kit.core.models import Tenant
 
 from accounts import members, tenancy
 from accounts.access import member_page, operator_page
 from accounts.models import Invite
-from intake.ops import flow_summary
+from intake import shell
+from intake.ops import NOT_AI, flow_summary
 
 
 def home(request: HttpRequest) -> HttpResponse:
@@ -87,8 +88,14 @@ class InviteForm(forms.Form):
     )
 
 
-@member_page("member.manage")
+ADMIN_ROLES = ("관리자", "owner", "소유자")
+
+
+@member_page("intake.paste")
 def tenant_members(request: HttpRequest, slug: str) -> HttpResponse:
+    """설정: 직원(누구나 보고, 초대는 관리자만)과 흐름 값(읽기 전용)."""
+    if request.method == "POST" and not shell.can(request, "member.manage"):
+        raise PermissionDenied
     if request.method == "POST" and request.POST.get("action") == "resend":
         made = members.open_invite(request.POST.get("email", ""))
         if made is None:
@@ -108,10 +115,13 @@ def tenant_members(request: HttpRequest, slug: str) -> HttpResponse:
         else:
             members.send_invite(made, request.build_absolute_uri("/"))
             return HttpResponseRedirect(request.path, status=303)
-    context = {
-        "tenant": current_tenant(),
+    rows = members.roster()
+    summary = flow_summary()
+    context = shell.context(request, "settings") | {
         "form": form,
-        "rows": members.roster(),
-        "flow": flow_summary(),
+        "rows": rows,
+        "admins": [email for email, role, _, _ in rows if role in ADMIN_ROLES],
+        "flow": [(k, v) for k, v in summary if k != NOT_AI],
+        "not_ai": [x for k, v in summary if k == NOT_AI for x in v.split(", ") if v != "없음"],
     }
     return render(request, "accounts/members.html", context, status=400 if form.errors else 200)

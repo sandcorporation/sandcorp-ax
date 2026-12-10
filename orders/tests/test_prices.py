@@ -43,7 +43,7 @@ def test_excel_row_shows_values_and_takes_a_price(two_tenants: tuple[Seat, Seat]
     assert a.client.post(a.url("prices/"), {"id": "XL1", "price": "만원"}).status_code == 400
     assert a.client.post(a.url("prices/"), {"id": "XL1", "price": "12,000"}).status_code == 303
     page = a.client.get(a.url("prices/")).content.decode()
-    assert '단가 12000원 <span class="muted">엑셀로 보내는 중' in page
+    assert '단가 12000원 <span class="ax-muted">엑셀로 보내는 중' in page
 
     with use_clock(FixedClock(T0 + timedelta(minutes=1))):
         assert helper.tick() == 1

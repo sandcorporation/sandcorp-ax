@@ -1,22 +1,21 @@
-{% extends "web/base.html" %}
-{% block title %}보고서 · {{ tenant.name }} · AX{% endblock %}
-{% block nav %}{% include "intake/_tabs.html" with tab="report" %}{% endblock %}
-{% block head %}
-<style>
-.month { display:flex; flex-wrap:wrap; gap:.5rem; align-items:flex-end; margin:0 0 1rem; }
-.month label { margin:0; }
-.month input { width:auto; }
-dl { display:grid; grid-template-columns:auto 1fr; gap:.5rem 1rem; margin:0 0 1rem; }
-dd { margin:0; font-weight:600; font-variant-numeric:tabular-nums; }
-dd small { font-weight:400; color:var(--muted); }
-</style>
-{% endblock %}
+{% extends "web/app.html" %}
+{% load intake_tags %}
 {% block main %}
-<h1>보고서</h1>
-<form method="get" class="month" aria-label="달">
-<div><label for="month">달</label><input type="month" id="month" name="month" value="{{ r.month|date:'Y-m' }}"></div>
-<button type="submit" class="plain">보기</button>
+<section class="ax-view" aria-labelledby="r-h">
+<div class="sc-page-head">
+<div><h1 id="r-h" class="sc-page-head-title">보고서</h1><p class="sc-page-head-sub ax-mono">{{ r.month|date:"Y-m" }}</p></div>
+<div class="sc-page-head-actions"><a class="sc-btn sc-btn--secondary sc-btn--sm" href="{% url 'intake:report_pdf' slug=tenant.slug %}?month={{ r.month|date:'Y-m' }}">PDF 받기</a></div>
+</div>
+<form method="get" class="ax-day" aria-label="달">
+<div class="sc-field"><label class="sc-field-label" for="month">달</label><input type="month" id="month" name="month" class="sc-input" value="{{ r.month|date:'Y-m' }}"></div>
+<button type="submit" class="sc-btn sc-btn--secondary sc-btn--sm">보기</button>
 </form>
-{% include "intake/_report_numbers.html" %}
-<p><a href="{% url 'intake:report_pdf' slug=tenant.slug %}?month={{ r.month|date:'Y-m' }}">PDF 받기</a></p>
+<dl class="sc-stat" aria-label="{{ r.month|date:'Y-m' }} 숫자">
+<div class="sc-stat-item"><dt class="sc-stat-label">처리 건수</dt><dd class="sc-stat-value">{{ r.confirmed }}건</dd></div>
+<div class="sc-stat-item"><dt class="sc-stat-label">버림</dt><dd class="sc-stat-value">{{ r.skipped }}건</dd></div>
+<div class="sc-stat-item"><dt class="sc-stat-label">건당 확인 시간</dt><dd class="sc-stat-value">{{ r.seconds|seconds }}</dd></div>
+<div class="sc-stat-item"><dt class="sc-stat-label">쓰기 실패·불일치</dt><dd class="sc-stat-value">{{ r.failed }}건 · {{ r.mismatch }}건</dd></div>
+<div class="sc-stat-item"><dt class="sc-stat-label">AI 비용</dt><dd class="sc-stat-value">${{ r.ai_cost_usd|floatformat:2 }} <small>{{ r.ai_runs }}회</small></dd></div>
+</dl>
+</section>
 {% endblock %}

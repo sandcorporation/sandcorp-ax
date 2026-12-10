@@ -1,0 +1,7 @@
+{% load ax %}{% for f in form %}{% with k=f|kind %}{% if k == "check" %}
+<label class="ax-check" for="{{ f.auto_id }}">{{ f }}<span>{{ f.label }}</span></label>
+{% elif k == "many" %}
+<fieldset class="ax-box"><legend class="sc-field-label">{{ f.label }}</legend>{% for o in f %}<label class="ax-opt" for="{{ o.id_for_label }}">{{ o.tag }}<span class="ax-opt-l">{{ o.choice_label }}</span></label>{% endfor %}</fieldset>
+{% else %}
+<div class="sc-field"><label class="sc-field-label" for="{{ f.auto_id }}">{{ f.label }}</label>{{ f|sc }}{% if f.help_text %}<span class="sc-field-hint">{{ f.help_text }}</span>{% endif %}</div>
+{% endif %}{% if f.errors %}<p id="{{ f.auto_id }}-e" role="alert" class="sc-field-error">{{ f.errors|join:" " }}</p>{% endif %}{% endwith %}{% endfor %}

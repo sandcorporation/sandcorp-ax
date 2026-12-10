@@ -39,7 +39,7 @@ def month_of(raw: str | None) -> date:
         return timezone.localdate(now()).replace(day=1)
 
 
-def _bounds(month: date) -> tuple[datetime, datetime]:
+def bounds(month: date) -> tuple[datetime, datetime]:
     nxt = date(month.year + month.month // 12, month.month % 12 + 1, 1)
     tz = timezone.get_current_timezone()
     return datetime.combine(month, time(), tz), datetime.combine(nxt, time(), tz)
@@ -52,8 +52,15 @@ def _cost(raw: object) -> Decimal:
         return Decimal(0)
 
 
+def ai_cost(month: date) -> Decimal:
+    """그달 AI 후보 비용(USD)."""
+    start, end = bounds(month)
+    ai = LedgerEntry.objects.filter(at__gte=start, at__lt=end, action=A.AI_SUGGESTED)
+    return sum((_cost(d.get("cost_usd")) for d in ai.values_list("data", flat=True)), Decimal(0))
+
+
 def build(month: date) -> Report:
-    start, end = _bounds(month)
+    start, end = bounds(month)
     entries = LedgerEntry.objects.filter(at__gte=start, at__lt=end)
 
     def count(action: str) -> int:
@@ -69,7 +76,7 @@ def build(month: date) -> Report:
         failed=count(A.WRITE_FAILED),
         mismatch=count(A.WRITE_MISMATCH),
         ai_runs=len(ai),
-        ai_cost_usd=sum((_cost(d.get("cost_usd")) for d in ai), Decimal(0)),
+        ai_cost_usd=ai_cost(month),
     )
 
 

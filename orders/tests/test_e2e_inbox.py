@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 import pytest
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Locator, Page, expect
 from pytest_django.live_server_helper import LiveServer
 from sandcorp_kit.core.context import with_tenant
 
@@ -28,109 +28,125 @@ def staff(transactional_db: None) -> Seat:
 
 
 def _no_side_scroll(page: Page) -> None:
+    page.wait_for_load_state("load")  # 스타일이 붙기 전에 재지 않는다
     wide = page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
-    assert wide <= 0, f"가로 스크롤 {wide}px"
+    culprit = page.evaluate(
+        """[...document.querySelectorAll('body *')]
+        .filter((e) => e.getBoundingClientRect().right > window.innerWidth + 1)
+        .slice(-3)
+        .map((e) => e.tagName + '.' + e.className + ' ' + e.getBoundingClientRect().right)"""
+    )
+    assert wide <= 0, f"가로 스크롤 {wide}px {culprit}"
+
+
+def _login(page: Page, live_server: LiveServer, who: Seat) -> None:
+    page.context.add_cookies(
+        [{"name": "sessionid", "value": who.client.cookies["sessionid"].value,
+          "url": live_server.url}]
+    )  # fmt: skip
+    page.set_viewport_size({"width": 390, "height": 844})
+
+
+def _press(page: Page, target: Locator, key: str = "Enter") -> None:
+    target.focus()
+    page.keyboard.press(key)
 
 
 def test_keyboard_only_paste_and_confirm_at_390px(
     page: Page, live_server: LiveServer, staff: Seat
 ) -> None:
-    page.context.add_cookies(
-        [{"name": "sessionid", "value": staff.client.cookies["sessionid"].value,
-          "url": live_server.url}]
-    )  # fmt: skip
-    page.set_viewport_size({"width": 390, "height": 844})
+    _login(page, live_server, staff)
     page.goto(staff.url())
     _no_side_scroll(page)
 
-    expect(page.get_by_role("button", name="올리기")).to_be_focused()
-    page.keyboard.press("Shift+Tab")
-    expect(page.get_by_role("textbox", name="받은 글")).to_be_focused()
+    assert page.evaluate("document.activeElement === document.body")  # 첫 초점을 빼앗지 않는다
+    page.keyboard.press("Tab")
+    expect(page.get_by_role("link", name="본문으로 건너뛰기")).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(page.get_by_role("main")).to_be_focused()
+
+    page.get_by_role("textbox", name="받은 글 붙여넣기").focus()
     page.keyboard.insert_text(BATCH)
     page.keyboard.press("Tab")
+    expect(page.get_by_role("button", name="건별로 나누기")).to_be_focused()
     page.keyboard.press("Enter")
+    expect(page.locator("[aria-live=polite]")).to_have_text("2건으로 나눴습니다.")
 
-    first = page.get_by_role("article", name="선우길 · 새 주문")
-    expect(first.get_by_role("blockquote")).to_have_accessible_name("원문")
-    expect(first.get_by_role("form", name="초안")).to_be_visible()
-    expect(first.get_by_role("combobox", name="거래처")).to_have_value("C007")
-    expect(first.get_by_role("combobox", name="품목")).to_have_value("M05")
-    expect(first.get_by_role("textbox", name="수량")).to_have_value("30")
+    draft = page.get_by_role("form", name="초안")
+    expect(page.get_by_role("heading", level=2, name="1번선우길")).to_be_visible()
+    expect(page.get_by_role("figure", name="원문")).to_contain_text("상토 삼십포")
+    expect(draft.get_by_role("combobox", name="거래처")).to_have_value("C007")
+    expect(draft.get_by_role("combobox", name="품목")).to_have_value("M05")
+    expect(draft.get_by_role("textbox", name="수량")).to_have_value("30")
     _no_side_scroll(page)
 
-    expect(first.get_by_role("button", name="확인")).to_be_focused()
-    page.keyboard.press("Enter")
-    second = page.get_by_role("article", name="반영순 · 새 주문")
-    expect(second.get_by_role("button", name="확인")).to_be_focused()
-    page.keyboard.press("Enter")
+    _press(page, draft.get_by_role("button", name="확인", exact=True))
+    expect(page.get_by_role("heading", level=2, name="2번반영순")).to_be_visible()
+    _press(page, draft.get_by_role("button", name="확인", exact=True))
+    expect(page.get_by_role("heading", level=2, name="확인할 주문이 없습니다")).to_be_visible()
 
-    expect(page.get_by_text("확인할 글이 없습니다.")).to_be_visible()
-    expect(page.get_by_role("listitem").filter(has_text="진딧물약 세병").first).to_be_visible()
+    _press(page, page.get_by_role("link", name=re.compile("^쓰기 상태")))
+    writes = page.get_by_role("list", name="쓰기").get_by_role("listitem")
+    expect(writes).to_have_count(2)
+    expect(writes.first).to_contain_text("대기")
     _no_side_scroll(page)
 
 
 def test_keyboard_only_hold_drop_restore(page: Page, live_server: LiveServer, staff: Seat) -> None:
-    page.context.add_cookies(
-        [{"name": "sessionid", "value": staff.client.cookies["sessionid"].value,
-          "url": live_server.url}]
-    )  # fmt: skip
     staff.client.post(staff.url(), {"text": BATCH})
-    page.set_viewport_size({"width": 390, "height": 844})
+    _login(page, live_server, staff)
     page.goto(staff.url())
 
-    first = page.get_by_role("article", name="선우길 · 새 주문")
-    expect(first.get_by_role("button", name="확인")).to_be_focused()
-    page.keyboard.press("Tab")
-    expect(first.get_by_role("button", name="보류")).to_be_focused()
-    page.keyboard.press("Enter")
-    expect(first.get_by_text("보류", exact=True)).to_be_visible()
+    draft = page.get_by_role("form", name="초안")
+    _press(page, draft.get_by_role("button", name="보류"))
+    queue = page.get_by_role("navigation", name="확인 전·보류 건")
+    expect(queue.get_by_role("link", name="1번 선우길, 보류")).to_be_visible()
+    expect(page.get_by_role("heading", level=2, name="2번반영순")).to_be_visible()
 
-    expect(first.get_by_role("button", name="확인")).to_be_focused()
-    page.keyboard.press("Tab")
-    expect(first.get_by_role("button", name="버리기")).to_be_focused()
-    page.keyboard.press("Enter")
-    expect(page.get_by_role("article", name="선우길 · 새 주문")).to_have_count(0)
+    _press(page, queue.get_by_role("link", name="1번 선우길, 보류"))
+    expect(page.get_by_role("heading", level=2, name="1번선우길")).to_be_visible()
+    _press(page, draft.get_by_role("button", name="버리기"))
+    expect(queue.get_by_role("link", name=re.compile("^1번 선우길"))).to_have_count(0)
+    expect(page.locator("[aria-live=polite]")).to_contain_text("버렸습니다.")
 
-    batch = page.get_by_role("region", name="묶음").first
-    batch.get_by_text("버림 1").focus()
-    page.keyboard.press("Enter")
-    dropped = batch.get_by_role("list", name="버린 건")
-    restore = dropped.get_by_role("button", name="선우길 되살리기")
+    _press(page, queue.get_by_text("버림 1"))
+    restore = queue.get_by_role("list", name="버린 건").get_by_role(
+        "button", name="1번 선우길 되살리기"
+    )
     page.keyboard.press("Tab")
     expect(restore).to_be_focused()
     page.keyboard.press("Enter")
-    expect(page.get_by_role("article", name="선우길 · 새 주문")).to_be_visible()
+    expect(page.get_by_role("heading", level=2, name="1번선우길")).to_be_visible()
     _no_side_scroll(page)
 
 
 def test_keyboard_only_manual_excel_close(page: Page, live_server: LiveServer, staff: Seat) -> None:
     assert staff.client.post(staff.url(), {"text": BATCH}).status_code == 303
-    page.context.add_cookies(
-        [{"name": "sessionid", "value": staff.client.cookies["sessionid"].value,
-          "url": live_server.url}]
-    )  # fmt: skip
-    page.set_viewport_size({"width": 390, "height": 844})
+    _login(page, live_server, staff)
     page.goto(staff.url())
-    first = page.get_by_role("article", name="선우길 · 새 주문")
-    expect(first.get_by_role("button", name="확인")).to_be_focused()
-    page.keyboard.press("Enter")
+    _press(
+        page, page.get_by_role("form", name="초안").get_by_role("button", name="확인", exact=True)
+    )
 
-    open_writes = page.get_by_role("list", name="엑셀에 안 들어간 건")
-    item = open_writes.get_by_role("listitem").filter(has_text="상토 삼십포")
-    expect(item).to_contain_text("엑셀 대기")
-    opener = item.get_by_text("엑셀에 직접 넣음 · 되돌릴 수 없음")  # 누르기 전에 보이는 경고
-    expect(opener).to_be_visible()
-    sure = item.get_by_role("button", name="선우길 엑셀에 직접 넣음 확인")
-    expect(sure).to_be_hidden()  # 한 번 눌러서는 닫히지 않는다 — 확인 단계
-    opener.focus()
-    page.keyboard.press("Enter")
-    expect(sure).to_have_accessible_description(re.compile("되돌릴|다시 보낼 수 없습니다"))
-    page.keyboard.press("Tab")
+    _press(page, page.get_by_role("link", name=re.compile("^쓰기 상태")))
+    item = page.get_by_role("list", name="쓰기").get_by_role("listitem").filter(has_text="선우길")
+    expect(item).to_contain_text("대기")
+    opener = item.get_by_role("link", name="선우길 엑셀에 직접 넣음으로 닫기")
+    sure = page.get_by_role("button", name="선우길 닫기")
+    expect(sure).to_have_count(0)  # 한 번 눌러서는 닫히지 않는다 — 확인 단계
+
+    _press(page, opener)
+    ask = page.get_by_role("alertdialog")
+    expect(ask).to_contain_text("되돌릴 수 없고")
+    expect(sure).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(page.get_by_role("alertdialog")).to_have_count(0)
+
+    _press(page, opener)
     expect(sure).to_be_focused()
     page.keyboard.press("Enter")
-    done = page.get_by_role("listitem").filter(has_text="상토 삼십포")
-    expect(done).to_contain_text("엑셀 직접 넣음")
-    expect(open_writes).to_have_count(0)
+    expect(item).to_contain_text("닫힘")
+    expect(item.get_by_role("link")).to_have_count(0)
     _no_side_scroll(page)
 
 
@@ -166,23 +182,23 @@ def test_keyboard_only_round_and_print_at_390px(
     }
     with with_tenant(staff.tenant):
         snapshots.receive("orders", "h", [{"row": 2, "id": "XL1", "values": row}])
-    page.context.add_cookies(
-        [{"name": "sessionid", "value": staff.client.cookies["sessionid"].value,
-          "url": live_server.url}]
-    )  # fmt: skip
-    page.set_viewport_size({"width": 390, "height": 844})
+    _login(page, live_server, staff)
     page.goto(staff.url("dispatch/?day=2026-04-15"))
-    expect(page.get_by_role("link", name="배차")).to_have_attribute("aria-current", "page")
+    expect(page.get_by_role("link", name="배차표")).to_have_attribute("aria-current", "page")
     pick = page.get_by_role("combobox", name=re.compile(r"^박말순 석회고토.* 회차$"))
     expect(pick).to_have_value("오전")
     _no_side_scroll(page)
     pick.focus()
     page.keyboard.press("ArrowDown")
     expect(pick).to_have_value("오후")
-    page.get_by_role("button", name="오후 배차표 출력").focus()
-    page.keyboard.press("Enter")
+    _press(page, page.get_by_role("button", name="회차 저장"))
+    expect(page.locator("[aria-live=polite]")).to_have_text("회차를 저장했습니다.")
+    _press(
+        page, page.get_by_role("navigation", name="배차 회차").get_by_role("link", name="오후 1")
+    )
+    _press(page, page.get_by_role("button", name="오후 배차표 출력"))
     expect(page.get_by_role("heading", level=1, name="4/15 오후 배차표")).to_be_visible()
-    expect(page.get_by_role("list", name="배차 주문")).to_contain_text("박말순")
+    expect(page.get_by_role("table")).to_contain_text("박말순")
     _no_side_scroll(page)
 
 
@@ -215,13 +231,10 @@ def test_switching_to_change_shows_existing_orders(
     with with_tenant(staff.tenant):
         snapshots.receive("orders", "h", [{"row": 2, "id": "XL1", "values": row}])
     staff.client.post(staff.url(), {"text": "[박말순] [오전 9:00] 석회고토 세포"})
-    page.context.add_cookies(
-        [{"name": "sessionid", "value": staff.client.cookies["sessionid"].value,
-          "url": live_server.url}]
-    )  # fmt: skip
+    _login(page, live_server, staff)
     page.goto(staff.url())
-    card = page.get_by_role("article", name="박말순 · 새 주문")
-    existing = card.get_by_role("group", name="기존 주문")
+    card = page.get_by_role("form", name="초안")
+    existing = card.get_by_role("group", name=re.compile("^기존 주문"))
     expect(existing).to_be_hidden()
     card.get_by_role("combobox", name="처리").select_option("change")
     expect(existing.get_by_role("checkbox", name=re.compile("박말순 · 석회고토"))).to_be_visible()

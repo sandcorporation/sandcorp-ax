@@ -128,7 +128,7 @@ def hold(message_id: str, by: AbstractBaseUser) -> None:
         message=message,
         to=Handoff.HELD,
         customer=str(message.draft.get("sender") or ""),
-        text=flows.of(message).summary(message),
+        text=flows.of(message).headline(message),
         reason="확인함에서 보류",
     )
 

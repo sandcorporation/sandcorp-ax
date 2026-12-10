@@ -35,7 +35,7 @@ def test_add_a_line_then_confirm_both(two_tenants: tuple[Seat, Seat]) -> None:
     assert [(x["code"], x["qty"]) for x in m.draft["lines"]] == [(first, 25), (None, None)]
     assert m.state == "pending"
     page = a.client.get(a.url()).content.decode()
-    assert "<legend>2줄</legend>" in page and "1줄 빼기" in page
+    assert 'aria-label="품목 2"' in page and "1줄 빼기" in page
 
     form = _form(m, **{"code-1": "F04", "qty-1": "3", "unit-1": "포"})
     with use_clock(FixedClock(T0)):
