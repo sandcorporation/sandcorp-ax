@@ -104,6 +104,9 @@ class AiAsk:
     wanted: list[str]
 
 
+NO_SENDER = "보낸 사람 없음"
+
+
 class Flow:
     """흐름의 기본값. 흐름은 이것을 이어받아 필요한 자리만 채운다."""
 
@@ -166,6 +169,11 @@ class Flow:
     def review_count(self) -> int | None:
         """확인 필요 보기에 모인 수(메뉴 옆 숫자)."""
         return None
+
+    def title(self, card: Card) -> str:
+        """확인함 줄·쓰기 상태 줄의 제목(누구 건인가)."""
+        draft = card.message.draft if isinstance(card.message.draft, Mapping) else {}
+        return str(draft.get("sender") or NO_SENDER)
 
     def summary(self, card: Card) -> str:
         """확인함 줄·쓰기 상태 줄의 한 줄 요약."""

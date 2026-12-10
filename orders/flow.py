@@ -247,6 +247,20 @@ class OrderFlow(flows.Flow):
     def review_count(self) -> int:
         return sum(1 for r in services.ledger_rows() if parser.needs_price(r))
 
+    def title(self, card: flows.Card) -> str:
+        """확인한 주문은 그 거래처, 확인 전은 거래처 후보(파서·AI) 첫째, 없으면 보낸 사람."""
+        draft = _draft(card)
+        ai = (
+            (card.message.ai or {}).get("customer", []) if isinstance(card.message.ai, dict) else []
+        )
+        code = draft.customer.code or next(iter([*draft.customer.candidates, *ai]), None)
+        if code:
+            ref = card.extra.setdefault("ref", reference.current())
+            found = ref.customer(code)
+            if found is not None:
+                return found.name
+        return super().title(card)
+
     def summary(self, card: flows.Card) -> str:
         draft = _draft(card)
         if draft.kind == "inquiry":

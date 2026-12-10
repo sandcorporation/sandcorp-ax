@@ -185,3 +185,25 @@ def test_three_texts_pasted_at_once_become_three_drafts(two_tenants: tuple[Seat,
     drafts = [m.draft for m in _messages(a)]
     assert len(drafts) == 3
     assert [d["customer"]["code"] is not None for d in drafts] == [True, True, True]
+
+
+def test_row_title_is_customer_then_candidate_then_sender(two_tenants: tuple[Seat, Seat]) -> None:
+    a, _ = two_tenants
+    _load(a)
+    with use_clock(FixedClock(T0)):
+        a.client.post(a.url(), {"text": "상토 삼십포 보내주세요"})
+    (m,) = _messages(a)
+    assert 'aria-label="1번 보낸 사람 없음' in a.client.get(a.url()).content.decode()
+
+    with with_tenant(a.tenant):
+        m.ai = {"customer": ["C006"]}
+        m.save(update_fields=["ai"])
+    assert 'aria-label="1번 편옥자' in a.client.get(a.url()).content.decode()  # AI 후보
+
+    with use_clock(FixedClock(T0 + timedelta(seconds=20))):
+        r = a.client.post(
+            a.url(f"m/{m.id}/"), _form(m, customer="C001", delivery_date="2026-04-15")
+        )
+    assert r.status_code == 303
+    writes = a.client.get(a.url("writes/")).content.decode()
+    assert "박말순" in writes and "보낸 사람 없음" not in writes and "편옥자" not in writes
