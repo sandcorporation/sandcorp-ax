@@ -38,9 +38,11 @@ def test_keyboard_disconnect_at_390px(page: Page, live_server: LiveServer, admin
     page.set_viewport_size({"width": 390, "height": 844})
     consent = "https://login.example.test/adminconsent?client_id=x"
     session = admin.client.session  # 키트 콜백에서 돌아온 결과
-    session[mailbox_link.OUTCOME_KEY] = asdict(
-        Outcome("failed", failure="admin_consent_required", consent_url=consent)
-    )
+    session[mailbox_link.OUTCOME_KEY] = {  # 테넌트 slug → 결과(키트 콜백 `back` 이 남기는 모양)
+        admin.tenant.slug: asdict(
+            Outcome("failed", failure="admin_consent_required", consent_url=consent)
+        )
+    }
     session.save()
     page.goto(admin.url("settings/mailbox/"))
     expect(page.get_by_role("heading", name="연결 2")).to_be_focused()
