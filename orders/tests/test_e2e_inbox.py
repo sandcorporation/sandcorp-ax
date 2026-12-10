@@ -1,0 +1,67 @@
+"""확인함 e2e: 키보드만으로 붙여넣기 → Enter 확인, 390px 가로 스크롤 없음, 낭독기 이름."""
+
+import json
+from pathlib import Path
+
+import pytest
+from playwright.sync_api import Page, expect
+from pytest_django.live_server_helper import LiveServer
+from sandcorp_kit.core.context import with_tenant
+
+from accounts.testing import Seat, seat
+from orders import reference
+
+pytestmark = [pytest.mark.e2e, pytest.mark.timeout(3, func_only=True)]
+
+DATA = Path(__file__).parent / "data" / "reference.json"
+BATCH = "[선우길] [오전 5:50] 상토 삼십포\n[반영순] [오전 7:02] 진딧물약 세병 오늘 꼭"
+
+
+@pytest.fixture
+def staff(transactional_db: None) -> Seat:
+    s = seat("alpha", role="staff")
+    with with_tenant(s.tenant):
+        reference.replace(json.loads(DATA.read_text()))
+    return s
+
+
+def _no_side_scroll(page: Page) -> None:
+    wide = page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
+    assert wide <= 0, f"가로 스크롤 {wide}px"
+
+
+def test_keyboard_only_paste_and_confirm_at_390px(
+    page: Page, live_server: LiveServer, staff: Seat
+) -> None:
+    page.context.add_cookies(
+        [{"name": "sessionid", "value": staff.client.cookies["sessionid"].value,
+          "url": live_server.url}]
+    )  # fmt: skip
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(staff.url())
+    _no_side_scroll(page)
+
+    expect(page.get_by_role("button", name="올리기")).to_be_focused()
+    page.keyboard.press("Shift+Tab")
+    expect(page.get_by_role("textbox", name="받은 글")).to_be_focused()
+    page.keyboard.insert_text(BATCH)
+    page.keyboard.press("Tab")
+    page.keyboard.press("Enter")
+
+    first = page.get_by_role("article", name="선우길 · 새 주문")
+    expect(first.get_by_role("blockquote")).to_have_accessible_name("원문")
+    expect(first.get_by_role("form", name="초안")).to_be_visible()
+    expect(first.get_by_role("combobox", name="거래처")).to_have_value("C007")
+    expect(first.get_by_role("combobox", name="품목")).to_have_value("M05")
+    expect(first.get_by_role("textbox", name="수량")).to_have_value("30")
+    _no_side_scroll(page)
+
+    expect(first.get_by_role("button", name="확인")).to_be_focused()
+    page.keyboard.press("Enter")
+    second = page.get_by_role("article", name="반영순 · 새 주문")
+    expect(second.get_by_role("button", name="확인")).to_be_focused()
+    page.keyboard.press("Enter")
+
+    expect(page.get_by_text("확인할 글이 없습니다.")).to_be_visible()
+    expect(page.get_by_role("listitem").filter(has_text="진딧물약 세병")).to_be_visible()
+    _no_side_scroll(page)

@@ -29,7 +29,7 @@ def _april() -> dict[str, Any]:
 
 def fresh() -> State:
     lines = [
-        SheetLine(id=f"S{i + 1:02d}", source="4월 대장", **row)
+        SheetLine(id=f"S{i + 1:02d}", source="4월 장부", **row)
         for i, row in enumerate(_april()["sheet"])
     ]
     return State(ledger=P.sheet_rows(ref(), lines))
@@ -56,7 +56,7 @@ def ids(d: Draft) -> list[str]:
 
 
 def separate(d: Draft, ledger: list[Row]) -> Draft:
-    """대장 중복 경고에서 「따로 넣기」."""
+    """장부 중복 경고에서 「따로 넣기」."""
     for x in P.find_duplicates(ref(), d, ledger):
         d.lines[x.line].dup_ok = [r.id for r in x.rows]
     return d
@@ -71,7 +71,7 @@ def validate(d: Draft, ledger: list[Row] | None = None) -> list[P.Missing]:
 
 
 def no_new_row(before: State, after: State) -> None:
-    assert len(after.ledger) == len(before.ledger), "대장 줄 수가 늘었음"
+    assert len(after.ledger) == len(before.ledger), "장부 줄 수가 늘었음"
 
 
 def row(st: State, row_id: str) -> Row:
@@ -381,7 +381,7 @@ def test_정해진_환산은_막지_않음() -> None:
     assert validate(d, []) == []
 
 
-# ── 대장 중복 ───────────────────────────────────────────────────────────────────────────
+# ── 장부 중복 ───────────────────────────────────────────────────────────────────────────
 
 
 def test_01_지난_주문과_겹치면_막히고_따로_넣기_뒤_확인() -> None:
@@ -399,7 +399,7 @@ def test_01_지난_주문과_겹치면_막히고_따로_넣기_뒤_확인() -> N
     assert len(confirm(d, st).state.ledger) == len(st.ledger) + 1
 
 
-def test_06_상토_지주대가_대장과_겹침() -> None:
+def test_06_상토_지주대가_장부과_겹침() -> None:
     st = fresh()
     d = draft_of("06", st)
     found = P.find_duplicates(ref(), d, st.ledger)
@@ -465,7 +465,7 @@ def test_중복_경고에_누가_언제() -> None:
     o = P.find_duplicates(ref(), d, st.ledger)[0].rows[0].origin
     assert "4/20 09:00" in o and "전화" in o and "입력 한" in o
     s = P.find_duplicates(ref(), draft_of("11"), fresh().ledger)[0].rows[0].origin
-    assert "4/15 · 4월 대장 · 입력 한" in s
+    assert "4/15 · 4월 장부 · 입력 한" in s
 
 
 def test_정기_반복과_더_갖다줘는_멈추지_않음() -> None:

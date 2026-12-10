@@ -1,17 +1,99 @@
 """직원 확인함 화면과 API(`/t/<slug>/…`)."""
 
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
 from django import forms
-from django.http import HttpRequest, HttpResponse, HttpResponseRedirect, JsonResponse
-from django.shortcuts import render
+from django.http import (
+    HttpRequest,
+    HttpResponse,
+    HttpResponseRedirect,
+    JsonResponse,
+    QueryDict,
+)
+from django.shortcuts import get_object_or_404, render
+from django.urls import reverse
 from sandcorp_kit.core.context import current_tenant
 
 from accounts.access import member_api, member_page
-from orders import services
-from orders.models import Paste
+from orders import parser, reference, services
+from orders.models import Message, Paste
 
 
 class PasteForm(forms.Form):
     text = forms.CharField(label="받은 글", widget=forms.Textarea(attrs={"rows": 6}), strip=True)
+
+
+@dataclass
+class Card:
+    """확인 전 한 건을 그리는 데 쓰는 값."""
+
+    message: Message
+    draft: parser.Draft
+    duplicates: dict[int, list[parser.DupRow]] = field(default_factory=dict)
+    errors: list[str] = field(default_factory=list)
+    missing: set[str] = field(default_factory=set)
+
+
+def _number(raw: str) -> parser.Number | None:
+    try:
+        return parser.number(raw) if raw.strip() else None
+    except ValueError:
+        return None
+
+
+def _edits(post: QueryDict) -> services.Edits:
+    kind = post.get("kind", "other")
+    count = int(post.get("lines", "0") or 0)
+    return services.Edits(
+        kind=kind if kind in parser.KIND_LABEL else "other",  # type: ignore[arg-type]
+        customer=post.get("customer") or None,
+        lines=[
+            services.LineEdit(
+                code=post.get(f"code-{i}") or None,
+                qty=_number(post.get(f"qty-{i}", "")),
+                unit=post.get(f"unit-{i}", "").strip() or None,
+            )
+            for i in range(min(count, 20))
+        ],
+        delivery_date=post.get("delivery_date", ""),
+        note=post.get("note", "").strip(),
+        selected_links=post.getlist("link"),
+        dup_ok={i: post.getlist(f"dup-{i}") for i in range(min(count, 20))},
+    )
+
+
+def _cards(ref: parser.Reference, failed: Card | None = None) -> list[Card]:
+    rows = services.ledger_rows()
+    cards = []
+    for message in Message.objects.filter(state=Message.State.PENDING).select_related("paste"):
+        if failed and failed.message.pk == message.pk:
+            card = failed
+        else:
+            card = Card(message, services.current_draft(message))
+        card.duplicates = {d.line: d.rows for d in parser.find_duplicates(ref, card.draft, rows)}
+        cards.append(card)
+    return cards
+
+
+def _page(
+    request: HttpRequest, form: PasteForm, failed: Card | None = None, status: int = 200
+) -> HttpResponse:
+    ref = reference.current()
+    context = {
+        "tenant": current_tenant(),
+        "form": form,
+        "cards": _cards(ref, failed),
+        "failed": failed,
+        "ref": ref,
+        "kinds": parser.KIND_LABEL,
+        "decided": Message.objects.exclude(state=Message.State.PENDING).order_by("-decided_at")[
+            :20
+        ],
+        "median": services.median_seconds_per_message(),
+    }
+    return render(request, "orders/inbox.html", context, status=status)
 
 
 @member_page("orders.paste")
@@ -21,9 +103,33 @@ def inbox(request: HttpRequest, slug: str) -> HttpResponse:
         assert request.user.is_authenticated
         services.receive_paste(form.cleaned_data["text"], request.user)
         return HttpResponseRedirect(request.path, status=303)
-    pastes = Paste.objects.all()[:20]
-    context = {"tenant": current_tenant(), "form": form, "pastes": pastes}
-    return render(request, "orders/inbox.html", context)
+    return _page(request, form, status=400 if request.method == "POST" else 200)
+
+
+@member_page("orders.confirm")
+def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
+    message = get_object_or_404(Message, pk=message_id)
+    back = reverse("orders:inbox", kwargs={"slug": slug})
+    if request.method != "POST":
+        return HttpResponseRedirect(back)
+    assert request.user.is_authenticated
+    try:
+        if request.POST.get("action") == "skip":
+            services.skip(message.pk, request.user)
+        else:
+            services.confirm(message.pk, _edits(request.POST), request.user)
+    except services.AlreadyDecided:
+        return HttpResponseRedirect(back, status=303)
+    except parser.MissingFields as e:
+        draft = services.apply_edits(services.current_draft(message), _edits(request.POST))
+        card = Card(
+            message,
+            draft,
+            errors=[m["msg"] for m in e.missing],
+            missing={m["field"] for m in e.missing},
+        )
+        return _page(request, PasteForm(), failed=card, status=400)
+    return HttpResponseRedirect(back, status=303)
 
 
 @member_api("orders.read")
@@ -31,5 +137,21 @@ def api_pastes(request: HttpRequest, slug: str) -> HttpResponse:
     items = [
         {"id": p.id, "text": p.text, "pasted_at": p.pasted_at.isoformat()}
         for p in Paste.objects.all()[:100]
+    ]
+    return JsonResponse({"items": items})
+
+
+@member_api("orders.read")
+def api_messages(request: HttpRequest, slug: str) -> HttpResponse:
+    items = [
+        {
+            "id": m.id,
+            "paste": m.paste_id,
+            "text": m.text,
+            "state": m.state,
+            "kind": m.draft.get("kind"),
+            "decided_at": m.decided_at.isoformat() if m.decided_at else None,
+        }
+        for m in Message.objects.all()[:200]
     ]
     return JsonResponse({"items": items})

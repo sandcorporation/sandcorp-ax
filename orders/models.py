@@ -29,6 +29,69 @@ class Paste(TenantScoped):
         return self.id
 
 
+class Message(TenantScoped):
+    """붙여넣은 묶음 속 한 건과 그 확인 단계(앱 단계 상태)."""
+
+    class State(models.TextChoices):
+        PENDING = "pending", "확인 전"
+        CONFIRMED = "confirmed", "확인함"
+        SKIPPED = "skipped", "넘김"
+
+    id = models.CharField(primary_key=True, max_length=26, default=new_ulid, editable=False)
+    paste = models.ForeignKey(Paste, on_delete=models.PROTECT, related_name="messages")
+    position = models.PositiveIntegerField()
+    text = models.TextField()
+    state = models.CharField(max_length=16, choices=State.choices, default=State.PENDING)
+    draft = models.JSONField(default=dict)
+    decided_at = models.DateTimeField(null=True, blank=True)
+    decided_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
+
+    class Meta:
+        ordering = ("paste__pasted_at", "position")
+        constraints = [  # noqa: RUF012 — Django Meta
+            models.UniqueConstraint(fields=["paste", "position"], name="orders_message_position")
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.paste_id}#{self.position}"
+
+
+class OrderLine(TenantScoped):
+    """확인한 주문의 품목 줄 하나. id 는 주문운영 쪽 엑셀 원장 id 칸에 쓰는 값이다."""
+
+    class Status(models.TextChoices):
+        ACTIVE = "정상", "정상"
+        CANCELLED = "취소", "취소"
+
+    id = models.CharField(primary_key=True, max_length=26, default=new_ulid, editable=False)
+    message = models.ForeignKey(Message, on_delete=models.PROTECT, related_name="order_lines")
+    received_on = models.DateField()
+    at = models.CharField(max_length=16, blank=True)
+    source = models.CharField(max_length=16)
+    by = models.CharField(max_length=100, blank=True)
+    customer_code = models.CharField(max_length=32)
+    customer_name = models.CharField(max_length=100)
+    item_raw = models.CharField(max_length=500, blank=True)
+    code = models.CharField(max_length=32)
+    qty = models.DecimalField(max_digits=12, decimal_places=3)
+    unit = models.CharField(max_length=16)
+    price = models.PositiveIntegerField(null=True, blank=True)
+    delivery_on = models.DateField(null=True, blank=True)
+    status = models.CharField(max_length=8, choices=Status.choices, default=Status.ACTIVE)
+    note = models.CharField(max_length=500, blank=True)
+    asked = models.CharField(max_length=1000, blank=True)
+    printed = models.BooleanField(default=False)
+    alert = models.CharField(max_length=200, blank=True)
+
+    class Meta:
+        ordering = ("received_on", "id")
+
+    def __str__(self) -> str:
+        return self.id
+
+
 class LedgerEntry(TenantScoped):
     """원장 한 줄: 언제 누가 무엇을 했나."""
 
@@ -46,6 +109,9 @@ class LedgerEntry(TenantScoped):
     )
     paste = models.ForeignKey(
         Paste, null=True, blank=True, on_delete=models.PROTECT, related_name="+"
+    )
+    message = models.ForeignKey(
+        Message, null=True, blank=True, on_delete=models.PROTECT, related_name="+"
     )
     data = models.JSONField(default=dict, blank=True)
 

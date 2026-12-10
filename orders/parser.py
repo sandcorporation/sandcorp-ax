@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date, timedelta
 from typing import Any, Literal, TypedDict
 
@@ -30,6 +30,11 @@ type Number = int | float
 def _n(value: Number) -> Number:
     """정수로 떨어지는 값은 int 로(시제품의 JS 수와 같은 글자로 보이게)."""
     return int(value) if float(value).is_integer() else value
+
+
+def number(value: object) -> Number:
+    """Decimal·문자열 수 → 해석기 수(정수면 int)."""
+    return _n(_num(value))
 
 
 def _num(value: object) -> float:
@@ -117,7 +122,7 @@ class Reference:
         return sorted(found, key=lambda a: -len(a.word))
 
 
-# ── 초안·대장 자료 ────────────────────────────────────────────────────────────────────────
+# ── 초안·장부 자료 ────────────────────────────────────────────────────────────────────────
 
 
 @dataclass
@@ -148,7 +153,7 @@ class Line:
 
 @dataclass
 class Row:
-    """대장(주문운영 쪽 엑셀 + 아직 안 쓰인 확인 주문) 한 줄."""
+    """장부(주문운영 쪽 엑셀 + 아직 안 쓰인 확인 주문) 한 줄."""
 
     id: str
     received_at: str
@@ -596,7 +601,7 @@ def decide_kind(text: str, qtys: list[Qty], items: list[str]) -> tuple[Kind, str
     return "other", "주문 내용을 찾지 못함"
 
 
-# ── 대장 ─────────────────────────────────────────────────────────────────────────────────
+# ── 장부 ─────────────────────────────────────────────────────────────────────────────────
 
 
 @dataclass(frozen=True)
@@ -612,7 +617,7 @@ class SheetLine:
     price: Number | None
     shipped: bool
     note: str
-    source: str = "대장"
+    source: str = "장부"
 
 
 def sheet_rows(ref: Reference, lines: Iterable[SheetLine]) -> list[Row]:
@@ -712,7 +717,7 @@ def refresh_links(ref: Reference, draft: Draft, ledger: Sequence[Row]) -> Draft:
     draft.links = [Link(r.id, row_summary(ref, r), r.code, r.by) for r in picked]
     if not draft.links:
         draft.link_note = (
-            "이 거래처의 대장 주문이 없음"
+            "이 거래처의 장부 주문이 없음"
             if draft.kind == "inquiry"
             else "연결할 미출고 주문이 없음"
         )
@@ -749,7 +754,7 @@ def past_orders(ref: Reference, draft: Draft, ledger: Sequence[Row]) -> list[Pas
     return out
 
 
-# ── 같은 주문이 대장에 이미 있나 ──────────────────────────────────────────────────────────
+# ── 같은 주문이 장부에 이미 있나 ──────────────────────────────────────────────────────────
 
 
 def _day_diff(a: str, b: str) -> int:
@@ -1033,7 +1038,7 @@ def set_kind(ref: Reference, draft: Draft, kind: Kind, ledger: Sequence[Row]) ->
 
 
 def validate(ref: Reference, draft: Draft, ledger: Sequence[Row] | None = None) -> list[Missing]:
-    """빈 칸. `ledger` 를 주면 대장 중복까지 본다(화면·확인은 늘 준다)."""
+    """빈 칸. `ledger` 를 주면 장부 중복까지 본다(화면·확인은 늘 준다)."""
     miss: list[Missing] = []
     if draft.kind != "other" and not draft.customer.code:
         miss.append({"field": "customer", "msg": "거래처"})
@@ -1058,7 +1063,7 @@ def validate(ref: Reference, draft: Draft, ledger: Sequence[Row] | None = None) 
                     miss.append(
                         {
                             "field": f"line{dup.line}.dup",
-                            "msg": f"{dup.line + 1}줄 대장에 같은 주문",
+                            "msg": f"{dup.line + 1}줄 장부에 같은 주문",
                         }
                     )
     if draft.kind == "cancel" and not draft.selected_links:
@@ -1079,7 +1084,7 @@ def validate(ref: Reference, draft: Draft, ledger: Sequence[Row] | None = None) 
     return miss
 
 
-# ── 확인: 대장·넘길 일에 반영(새 상태를 돌려준다) ────────────────────────────────────────
+# ── 확인: 장부·넘길 일에 반영(새 상태를 돌려준다) ────────────────────────────────────────
 
 
 @dataclass(frozen=True)
@@ -1161,7 +1166,7 @@ def confirm(ref: Reference, draft: Draft, state: State, *, by: str = "한") -> C
             )
             ledger.append(row)
             added.append(row)
-            done.append(f"대장 추가: {row_summary(ref, row)}")
+            done.append(f"장부 추가: {row_summary(ref, row)}")
     elif draft.kind == "cancel":
         for row_id in draft.selected_links:
             row = find(row_id)
@@ -1295,3 +1300,24 @@ def reference_from_dict(data: Mapping[str, Any]) -> Reference:
             for v in data.get("vague", [])
         ),
     )
+
+
+# ── 초안 저장(JSON) ──────────────────────────────────────────────────────────────────────
+
+
+def draft_to_dict(draft: Draft) -> dict[str, Any]:
+    data = asdict(draft)
+    data["unit_memory"] = {k: asdict(v) for k, v in draft.unit_memory.items()}
+    return data
+
+
+def draft_from_dict(data: Mapping[str, Any]) -> Draft:
+    d = dict(data)
+    d["customer"] = CustomerPick(**d["customer"])
+    d["lines"] = [Line(**x) for x in d.get("lines", [])]
+    d["past_orders"] = [PastOrder(**x) for x in d.get("past_orders", [])]
+    d["links"] = [Link(**x) for x in d.get("links", [])]
+    d["consult"] = Consult(**d.get("consult", {}))
+    d["handoffs"] = [Handoff(**x) for x in d.get("handoffs", [])]
+    d["unit_memory"] = {k: UnitMemo(**v) for k, v in d.get("unit_memory", {}).items()}
+    return Draft(**d)
