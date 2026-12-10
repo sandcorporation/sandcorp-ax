@@ -29,7 +29,7 @@ def _load(seat: Seat) -> None:
 
 def _messages(seat: Seat) -> list[Message]:
     with with_tenant(seat.tenant):
-        return list(Message.objects.order_by("position"))
+        return list(Message.objects.order_by("paste__pasted_at", "position"))
 
 
 def _form(m: Message, **extra: str) -> dict[str, str | list[str]]:

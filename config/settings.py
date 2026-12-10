@@ -26,6 +26,7 @@ INSTALLED_APPS = [
     "sandcorp_kit.auth",
     "sandcorp_kit.usage",
     "sandcorp_kit.storage",
+    "sandcorp_kit.ai",
     "web",
     "accounts",
     "orders",
@@ -128,6 +129,10 @@ _STORAGE_OPTIONS = (
     else {"ROOT": env.text("STORAGE_LOCAL_ROOT", str(BASE_DIR / "var" / "storage"))}
 )
 
+# AI 후보 모델과 단가(USD/100만 토큰).
+_AI_MODEL = env.text("AI_MODEL", "claude-haiku-5-5")
+_AI_PRICE = {"input": "0.10", "output": "0.50", "cached": "0.01"}
+
 SANDCORP_KIT: dict[str, Any] = {
     # 고객사마다 테넌트.
     "TENANCY": "multi",
@@ -152,12 +157,20 @@ SANDCORP_KIT: dict[str, Any] = {
         "STATUS_FILE": env.text("BACKUP_STATUS_FILE"),
         "DESTINATION": env.text("BACKUP_DESTINATION"),
     },
+    # 파서가 비운 칸의 후보(orders.ai). 월 한도는 키트 규칙 `ai.monthly.cost`(테넌트별 값).
+    "AI": {"ROUTES": {"orders.fill": [f"anthropic:{_AI_MODEL}"]}, "MAX_TOKENS": 1024},
+    "USAGE": {"PRICES": {f"anthropic:{_AI_MODEL}": _AI_PRICE}},
     "SLOTS": {"storage.backend": _STORAGE_BACKEND},
     "ADAPTERS": {
         "storage.backend": {
             _STORAGE_BACKEND: {
                 "default": {"ID": f"ax-{_STORAGE_BACKEND}", "OPTIONS": _STORAGE_OPTIONS}
             }
-        }
+        },
+        "ai.provider": {
+            "anthropic": {
+                "default": {"ID": "ax-anthropic", "OPTIONS": {"API_KEY": env.text("AI_API_KEY")}}
+            }
+        },
     },
 }

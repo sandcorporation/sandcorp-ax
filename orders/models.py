@@ -43,6 +43,9 @@ class Message(TenantScoped):
     text = models.TextField()
     state = models.CharField(max_length=16, choices=State.choices, default=State.PENDING)
     draft = models.JSONField(default=dict)
+    # AI 후보 — 파서가 비운 칸만.
+    # {"customer": [코드], "lines": {"<줄>": {"code": [코드], "qty": 수}}}
+    ai = models.JSONField(default=dict, blank=True)
     decided_at = models.DateTimeField(null=True, blank=True)
     decided_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
@@ -178,3 +181,28 @@ class VagueWord(TenantScoped):
 
     def __str__(self) -> str:
         return self.pattern
+
+
+class FlowSettings(TenantScoped):
+    """테넌트의 흐름 설정(관리 화면에서 바꾼다). 없으면 기본값."""
+
+    class Field(models.TextChoices):
+        CUSTOMER = "customer", "거래처"
+        ITEM = "item", "품목"
+        QTY = "qty", "수량"
+
+    ai_enabled = models.BooleanField(default=True)
+    # AI가 하지 않는 일 — 후보를 내지 않는 칸(Field 값 목록).
+    ai_skip = models.JSONField(default=list, blank=True)
+
+    class Meta:
+        constraints = [  # noqa: RUF012 — Django Meta
+            models.UniqueConstraint(fields=["tenant"], name="orders_flow_settings_tenant")
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.tenant_id} 흐름 설정"
+
+    @classmethod
+    def current(cls) -> FlowSettings:
+        return cls.objects.first() or cls()

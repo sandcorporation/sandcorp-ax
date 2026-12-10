@@ -10,8 +10,10 @@ register = template.Library()
 
 
 @register.filter
-def get(mapping: dict[Any, Any], key: Any) -> Any:
-    return mapping.get(key)
+def get(mapping: dict[Any, Any] | None, key: Any) -> Any:
+    if not mapping:
+        return None
+    return mapping.get(key, mapping.get(str(key)))
 
 
 @register.filter

@@ -35,6 +35,8 @@ SANDCORP_KIT = {
     # 저장소 바인딩 없음 → 시험에서는 메모리 fake.
     "SLOTS": {},
     "ADAPTERS": {},
+    "AI": {**SANDCORP_KIT["AI"], "ROUTES": {"orders.fill": ["fake:test-model"]}},
+    "USAGE": {"PRICES": {"fake:test-model": {"input": "1", "output": "1", "cached": "1"}}},
 }
 
 # 시험의 live_server 가 문자열 값을 요구한다.

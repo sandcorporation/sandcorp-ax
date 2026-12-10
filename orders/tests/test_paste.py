@@ -20,7 +20,7 @@ def test_paste_lands_in_ledger_with_time(two_tenants: tuple[Seat, Seat]) -> None
     assert response.status_code == 303
     with with_tenant(a.tenant):
         paste = Paste.objects.get()
-        entry = LedgerEntry.objects.get()
+        entry = LedgerEntry.objects.get(action="pasted")
     assert (paste.text, paste.pasted_at, paste.pasted_by_id) == (
         "상토 삼십포\n고추말뚝 오백개",
         AT,

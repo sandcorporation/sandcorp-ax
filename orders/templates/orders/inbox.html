@@ -54,6 +54,7 @@ legend { font-weight:600; }
 <label for="{{ m.id }}-customer">거래처</label>
 <select id="{{ m.id }}-customer" name="customer"{% if "customer" in card.missing %} class="missing" aria-invalid="true"{% endif %}{% if d.customer.reason %} aria-describedby="{{ m.id }}-customer-why"{% endif %}>
 <option value="">—</option>
+{% if m.ai.customer %}<optgroup label="AI 후보">{% for c in m.ai.customer %}<option value="{{ c }}">{{ ref|customer_label:c }}</option>{% endfor %}</optgroup>{% endif %}
 {% if d.customer.candidates %}<optgroup label="후보">{% for c in d.customer.candidates %}<option value="{{ c }}">{{ ref|customer_label:c }}</option>{% endfor %}</optgroup>{% endif %}
 <optgroup label="전체">{% for c in ref.customers %}<option value="{{ c.code }}"{% if c.code == d.customer.code %} selected{% endif %}>{{ c.name }} · {{ c.village }} · {{ c.phone }}</option>{% endfor %}</optgroup>
 </select>
@@ -68,6 +69,7 @@ legend { font-weight:600; }
 <label for="{{ m.id }}-code-{{ forloop.counter0 }}">품목</label>
 <select id="{{ m.id }}-code-{{ forloop.counter0 }}" name="code-{{ forloop.counter0 }}"{% if line.item_reason %} aria-describedby="{{ m.id }}-why-{{ forloop.counter0 }}"{% endif %}>
 <option value="">—</option>
+{% with ai_line=m.ai.lines|get:forloop.counter0 %}{% if ai_line.code %}<optgroup label="AI 후보">{% for c in ai_line.code %}<option value="{{ c }}">{{ ref|product_label:c }}</option>{% endfor %}</optgroup>{% endif %}{% endwith %}
 {% if line.item_cands %}<optgroup label="후보">{% for c in line.item_cands %}<option value="{{ c }}">{{ ref|product_label:c }}</option>{% endfor %}</optgroup>{% endif %}
 {% if d.past_orders %}<optgroup label="지난 주문">{% for o in d.past_orders %}<option value="{{ o.code }}">{{ o.summary }}</option>{% endfor %}</optgroup>{% endif %}
 <optgroup label="전체">{% for p in ref.products %}<option value="{{ p.code }}"{% if p.code == line.code %} selected{% endif %}>{{ p.code }} {{ p.name }} {{ p.spec }}/{{ p.unit }}</option>{% endfor %}</optgroup>
@@ -75,7 +77,8 @@ legend { font-weight:600; }
 {% if line.item_reason %}<div id="{{ m.id }}-why-{{ forloop.counter0 }}" class="muted">{{ line.item_reason }}</div>{% endif %}
 <div class="row2">
 <div><label for="{{ m.id }}-qty-{{ forloop.counter0 }}">수량</label>
-<input id="{{ m.id }}-qty-{{ forloop.counter0 }}" name="qty-{{ forloop.counter0 }}" inputmode="decimal" value="{{ line.qty|default_if_none:'' }}"></div>
+{% with ai_line=m.ai.lines|get:forloop.counter0 %}<input id="{{ m.id }}-qty-{{ forloop.counter0 }}" name="qty-{{ forloop.counter0 }}" inputmode="decimal" value="{{ line.qty|default_if_none:'' }}"{% if ai_line.qty %} list="{{ m.id }}-qty-ai-{{ forloop.counter0 }}" placeholder="AI 후보 {{ ai_line.qty }}"{% endif %}>
+{% if ai_line.qty %}<datalist id="{{ m.id }}-qty-ai-{{ forloop.counter0 }}"><option value="{{ ai_line.qty }}" label="AI 후보"></option></datalist>{% endif %}{% endwith %}</div>
 <div><label for="{{ m.id }}-unit-{{ forloop.counter0 }}">단위</label>
 <input id="{{ m.id }}-unit-{{ forloop.counter0 }}" name="unit-{{ forloop.counter0 }}" value="{{ line.unit|default_if_none:'' }}"></div>
 </div>

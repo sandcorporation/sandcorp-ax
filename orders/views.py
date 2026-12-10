@@ -15,9 +15,10 @@ from django.http import (
 from django.shortcuts import get_object_or_404, render
 from django.urls import reverse
 from sandcorp_kit.core.context import current_tenant
+from sandcorp_kit.perm.check import current_principal
 
 from accounts.access import member_api, member_page
-from orders import parser, reference, services
+from orders import ai, parser, reference, services
 from orders.models import Message, Paste
 
 
@@ -101,7 +102,8 @@ def inbox(request: HttpRequest, slug: str) -> HttpResponse:
     form = PasteForm(request.POST or None)
     if request.method == "POST" and form.is_valid():
         assert request.user.is_authenticated
-        services.receive_paste(form.cleaned_data["text"], request.user)
+        paste = services.receive_paste(form.cleaned_data["text"], request.user)
+        ai.suggest(paste, current_principal(request))
         return HttpResponseRedirect(request.path, status=303)
     return _page(request, form, status=400 if request.method == "POST" else 200)
 
