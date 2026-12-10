@@ -8,9 +8,9 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
-from sandcorp_kit.ai.usage import MONTHLY_COST_RULE
 from django.conf import settings
 from django.test import Client
+from sandcorp_kit.ai.usage import MONTHLY_COST_RULE
 from sandcorp_kit.auth.outbound import use_network
 from sandcorp_kit.core.clock import FixedClock, use_clock
 from sandcorp_kit.core.context import with_tenant
@@ -101,7 +101,8 @@ def test_four_numbers_from_the_ledger(two_tenants: tuple[Seat, Seat]) -> None:
     assert r.seconds == 30  # (60초 − 0) ÷ 2건, 버린 건 빼고
     assert (r.ai_runs, r.ai_cost_usd) == (2, Decimal("0.0325"))
     with with_tenant(b.tenant):
-        assert report.build(APRIL) == report.Report(APRIL, 0, 0, None, 0, 0, 0, Decimal(0), Decimal(36))
+        empty = report.Report(APRIL, 0, 0, None, 0, 0, 0, Decimal(0), Decimal(36))
+        assert report.build(APRIL) == empty  # 한도는 키트 기본 $36
     assert report.month_of("2026-04") == APRIL and report.month_of("엉뚱").day == 1
 
 
@@ -159,9 +160,10 @@ def test_report_shows_spend_with_the_limit(
     _month_of_work(a)
     page = a.client.get(a.url("report/?month=2026-04")).content.decode()
     assert "$0.03" in page and "월 AI 한도</dt>" in page and "$36.00" in page
-    assert "월 AI 한도</dt><dd>$36.00</dd>" in a.client.get(
-        a.url("report.pdf?month=2026-04")
-    ).content.decode()
+    assert (
+        "월 AI 한도</dt><dd>$36.00</dd>"
+        in a.client.get(a.url("report.pdf?month=2026-04")).content.decode()
+    )
 
     with with_tenant(a.tenant):
         set_limit(
