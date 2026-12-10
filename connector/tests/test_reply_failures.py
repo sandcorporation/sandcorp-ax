@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import threading
 import time
@@ -19,6 +20,7 @@ from sandcorp_kit.core.clock import FixedClock, use_clock
 from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.core.errors import Rejected
 from sandcorp_kit.core.models import Outbox
+from sandcorp_kit.jobs import registry, runner
 
 from accounts.testing import Seat, seat
 from connector import replies
@@ -37,6 +39,15 @@ NEW = "new@example.com"
 def _work(at: datetime = T0) -> None:
     with use_clock(FixedClock(at)):
         worker.run_once("test")
+
+
+def _look(at: datetime) -> dict[str, int]:
+    """키트 주기 작업 `connector.look_unknown` 한 회차를 `at` 에 돈다(global)."""
+    with use_clock(FixedClock(at)):
+        run = runner.run_now("connector.look_unknown", "test")
+    assert run.status == "ok", run.error
+    out: dict[str, int] = ast.literal_eval(run.output)
+    return out
 
 
 def _sent(who: Seat, at: datetime = T0) -> Write:
@@ -219,14 +230,15 @@ def test_scenario_9_unknown_is_looked_up_every_10_minutes(
     page = _page(a)
     assert "알 수 없음" in page and "답장 다시 보내기" not in page and "직접 보냄" not in page
 
-    with use_clock(FixedClock(T0 + timedelta(minutes=9))):
-        assert replies.look_unknown("test") == 0
-    _work(T0 + timedelta(minutes=10))  # 서비스도 아직 모른다
+    job = registry.get("connector.look_unknown")
+    assert job is not None and (job.scope, job.cron_text) == ("global", "*/10 * * * *")
+    assert _look(T0 + timedelta(minutes=9)) == {"looked": 0}
+    assert _look(T0 + timedelta(minutes=10)) == {"looked": 1}  # 서비스도 아직 모른다
     write = _write(a)
     assert (write.status, write.reply.looked_at) == ("unknown", T0 + timedelta(minutes=10))
 
     FakeSent.objects.update(state=found)
-    _work(T0 + timedelta(minutes=20))
+    assert _look(T0 + timedelta(minutes=20)) == {"looked": 1}
     assert _write(a).status == state
     assert _rows(write) == [(f"reply:{write.pk}:1", "unknown")]  # Outbox 행은 그대로
 
@@ -369,7 +381,10 @@ def test_review_commands_drive_failure_states(desk: tuple[Seat, Seat]) -> None:
     assert _write(a).status == "unknown"
     assert _cmd("fake_reply", "age") == "age unknown=1\n"
     _cmd("fake_mail", "lookup", "sent", "--to", CUSTOMER)
-    _work()
+    out = StringIO()
+    with use_clock(FixedClock(T0 + timedelta(minutes=1))):  # T0 회차는 워커가 이미 돌았다
+        call_command("kit_jobs", "run", "connector.look_unknown", stdout=out)
+    assert out.getvalue() == "connector.look_unknown ok {'looked': 1}\n"
     assert _write(a).status == "sent"
 
     assert _cmd("fake_mail", "delivery", "bounce").startswith("200 ")

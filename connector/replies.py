@@ -364,10 +364,10 @@ def on_delivery(events: list[mail.DeliveryEvent]) -> None:
                 )
 
 
-def look_unknown(worker_id: str) -> int:
-    """워커 일거리: 알 수 없는 답장을 10분마다 서비스에 묻는다(`Looked`). Outbox 행은 그대로 둔다.
+def look_unknown() -> int:
+    """알 수 없는 답장 한 묶음을 서비스에 묻는다(`Looked`). Outbox 행은 그대로 둔다.
 
-    처리한 답장 수를 돌려준다. 물어볼 때가 된 답장이 없으면 0.
+    주기 작업 `connector.look_unknown`(10분)이 부른다. 처리한 답장 수, 물을 때가 된 답장이 없으면 0.
     """
     rows = list(
         ReplyMail.unscoped(reason="주기 lookup: 알 수 없는 답장")
