@@ -1,0 +1,178 @@
+"""배포 점검: 운영 설정은 환경 변수만으로 `kit_check --deploy` 를 지나야 한다."""
+
+import os
+import re
+import runpy
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+from django.conf import settings
+from django.test import override_settings
+from sandcorp_kit.core import deploy
+
+from config import settings as production_settings
+
+_ROOT: Path = settings.BASE_DIR
+_SETTINGS = _ROOT / "config" / "settings.py"
+_ENV = {
+    "DJANGO_SECRET_KEY": "test-only-" + "abcdefghij" * 5,
+    "DJANGO_ALLOWED_HOSTS": "ax.example.test",
+    "KIT_ENCRYPTION_KEY": "test-only-key-encryption-key",
+    "SECURE_HSTS_SECONDS": "3600",
+    "BACKUP_STATUS_FILE": "/var/lib/example/backup.json",
+    "BACKUP_DESTINATION": "s3://example-bucket/backup",
+}
+_CHECKED = (
+    "DEBUG",
+    "SECRET_KEY",
+    "ALLOWED_HOSTS",
+    "SESSION_COOKIE_SECURE",
+    "CSRF_COOKIE_SECURE",
+    "SECURE_PROXY_SSL_HEADER",
+    "SECURE_HSTS_SECONDS",
+    "SANDCORP_KIT",
+)
+
+
+def test_production_password_hasher_is_not_the_test_one() -> None:
+    """시험용 빠른 해시(MD5)가 운영 설정에 새지 않는다."""
+    hashers = getattr(production_settings, "PASSWORD_HASHERS", None)
+    assert hashers is None or hashers[0] == "django.contrib.auth.hashers.PBKDF2PasswordHasher"
+
+
+def _findings(monkeypatch: pytest.MonkeyPatch, env: dict[str, str]) -> list[str]:
+    for name in _ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("DJANGO_DEBUG", raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    production: dict[str, Any] = runpy.run_path(str(_SETTINGS))
+    values = {name: production[name] for name in _CHECKED if name in production}
+    with override_settings(**values):
+        return [found.name for found in deploy.findings()]
+
+
+def test_production_settings_pass_kit_deploy_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _findings(monkeypatch, _ENV) == []
+    without_backup = {k: v for k, v in _ENV.items() if not k.startswith("BACKUP_")}
+    assert _findings(monkeypatch, without_backup) == ["backup"]
+
+
+def _env_example() -> dict[str, str]:
+    listed = (_ROOT / ".env.example").read_text()
+    return dict(line.split("=", 1) for line in listed.splitlines() if re.match(r"[A-Z]", line))
+
+
+def test_every_setting_and_compose_key_is_listed_in_env_example() -> None:
+    read = set(re.findall(r'env\.(?:text|flag|items)\("([A-Z0-9_]+)"', _SETTINGS.read_text()))
+    compose = set(re.findall(r"\$\{([A-Z0-9_]+)", (_ROOT / "docker-compose.prod.yml").read_text()))
+    keys = _env_example()
+    assert read | compose <= set(keys)
+    assert set(keys.values()) == {""}  # 키 이름만 둔다
+
+
+def test_deploy_checks_after_migrate() -> None:
+    text = (_ROOT / "deploy" / "deploy.sh").read_text()
+    assert text.index("manage.py migrate --noinput") < text.index("manage.py kit_check --deploy")
+
+
+_RUNS = [("", 0, 4), ("migrate", 1, 2), ("up", 2, 4)]
+
+
+@pytest.mark.parametrize(("failing", "code", "calls"), _RUNS)
+def test_deploy_script(tmp_path: Path, failing: str, code: int, calls: int) -> None:
+    log = tmp_path / "calls"
+    docker = tmp_path / "docker"
+    docker.write_text(
+        "#!/bin/sh\n"
+        'echo "${COMPOSE_PROJECT_NAME-unset}|${COMPOSE_FILE-unset}|$*" >>"$CALLS"\n'
+        'case " $* " in *" ${FAILING:-none} "*) exit 17 ;; esac\n'
+    )
+    docker.chmod(0o755)
+    env = {
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "CALLS": str(log),
+        "FAILING": failing,
+        "APP_IMAGE": "registry.example.test/app:abc",
+        "DEPLOY_DIR": str(tmp_path),
+        "COMPOSE_PROJECT_NAME": "from-library",
+        "COMPOSE_FILE": "from-library.yml",
+    }
+    script = _ROOT / "deploy" / "deploy.sh"
+    assert subprocess.run(["bash", str(script)], env=env, check=False).returncode == code
+    lines = log.read_text().splitlines()
+    assert len(lines) == calls
+    prefix = (
+        f"unset|unset|compose -p sandcorp-ax -f {_ROOT}/docker-compose.prod.yml"
+        f" --project-directory {tmp_path} "
+    )
+    assert all(line.startswith(prefix) for line in lines)
+
+
+def _images(name: str, pattern: str) -> list[str]:
+    return re.findall(pattern, (_ROOT / name).read_text(), flags=re.M)
+
+
+def test_outside_images_are_pinned_by_digest() -> None:
+    dockerfile = _images("Dockerfile", r"^(?:FROM|COPY --from=)\s*(\S*[:/]\S*)")
+    compose = _images("compose.yaml", r"^\s*image:\s*(\S+)")
+    ci_db = _images("scripts/ci/db.sh", r"^image=(\S+)")
+    assert (len(dockerfile), len(compose), len(ci_db)) == (3, 1, 1)
+    for image in dockerfile + compose + ci_db:
+        assert re.search(r":[\w.-]+@sha256:[0-9a-f]{64}$", image), image
+    assert compose == ci_db  # 로컬과 CI 의 DB 가 같다
+    buildkit = _images(".github/workflows/release.yml", r"driver-opts: image=(\S+)")
+    assert buildkit
+    for image in buildkit:
+        assert re.search(r":[\w.-]+@sha256:[0-9a-f]{64}$", image), image
+
+
+def test_template_cache_is_saved_under_the_looked_up_key() -> None:
+    """저장 때 키를 다시 계산하면 migrate 의 부산물이 섞여 PR 검사가 캐시를 못 찾는다."""
+    workflow = (_ROOT / ".github/workflows/release.yml").read_text()
+    pattern = r"cache/save@\S+(?: #.*)?\s+with:\s+path: \.ci-cache/pgtpl\.sql\s+key: (.+)"
+    saved = re.search(pattern, workflow)
+    assert saved and saved[1] == "${{ steps.pgtpl.outputs.cache-primary-key }}"
+
+
+def test_template_cache_key_is_the_same_in_pr_check_and_release() -> None:
+    pattern = r"key: (pgtpl-\$\{\{ hashFiles\(.+\) \}\})"
+    keys = {
+        name: re.findall(pattern, (_ROOT / ".github/workflows" / name).read_text())
+        for name in ("pr-check.yml", "release.yml")
+    }
+    assert len(keys["release.yml"]) == 1
+    assert keys["pr-check.yml"] and set(keys["pr-check.yml"]) == set(keys["release.yml"])
+
+
+def test_workflows_pin_actions_and_drop_checkout_credentials() -> None:
+    for path in sorted((_ROOT / ".github" / "workflows").glob("*.yml")):
+        text = path.read_text()
+        used = re.findall(r"^\s*(?:- )?uses: (\S+)", text, flags=re.M)
+        for ref in used:
+            assert ref.startswith("./") or re.search(r"@[0-9a-f]{40}$", ref), f"{path.name}: {ref}"
+        checkouts = sum(ref.startswith("actions/checkout@") for ref in used)
+        assert text.count("persist-credentials: false") == checkouts, path.name
+
+
+def _permissions(text: str) -> set[str]:
+    """`permissions:` 아래 `<이름>: write` 들."""
+    return set(re.findall(r"^\s+([a-z-]+): write$", text, flags=re.M))
+
+
+def test_release_grants_what_pr_check_asks() -> None:
+    """부르는 쪽(release 의 check 잡) 상한이 pr-check 잡들이 요청하는 쓰기 권한을 다 품는다."""
+    workflows = _ROOT / ".github" / "workflows"
+    asked = _permissions((workflows / "pr-check.yml").read_text())
+    release = (workflows / "release.yml").read_text()
+    check = re.search(r"^  check:\n((?:    .*\n|\n)+)", release, flags=re.M)
+    assert check
+    assert asked <= _permissions(check[1])
+
+
+def test_pr_check_runs_only_for_main() -> None:
+    """staging 으로 가는 PR 에는 PR 검사가 돌지 않는다."""
+    text = (_ROOT / ".github/workflows/pr-check.yml").read_text()
+    assert re.search(r"^  pull_request:\n    branches: \[main\]$", text, flags=re.M)

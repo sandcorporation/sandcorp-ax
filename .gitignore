@@ -1,0 +1,12 @@
+.env
+.venv/
+__pycache__/
+.mypy_cache/
+.ruff_cache/
+var/
+node_modules/
+*.junit.xml
+.pr-body.md
+test-results/
+junit.xml
+.ci-cache/

@@ -1,0 +1,45 @@
+"""시험 설정. 값은 모두 가짜다."""
+
+import os
+
+from config.settings import *
+
+DEBUG = False
+SECRET_KEY = "test-only-secret-key-not-used-anywhere-else-0123456789"
+ALLOWED_HOSTS = ["testserver", "localhost", "127.0.0.1"]
+SESSION_COOKIE_SECURE = False
+CSRF_COOKIE_SECURE = False
+# 시험에서만 가벼운 해시. 운영 설정이 그대로인지는 web/tests/test_settings.py 가 지킨다.
+PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
+
+TEST_ISSUER = "https://idp.example.test"
+
+SANDCORP_KIT = {
+    **SANDCORP_KIT,
+    "TESTING": True,
+    "AUTH": {
+        **SANDCORP_KIT["AUTH"],
+        "KEY_ENCRYPTION_KEY": "test-only-key-encryption-key",
+        "PROVIDERS": {
+            "sandcorp": {
+                "type": "oidc",
+                "issuer": TEST_ISSUER,
+                "client_id": "test-client",
+                "client_secret": "test-only-client-secret",
+                "scope": "openid",
+                "id_token_alg": "EdDSA",
+            }
+        },
+    },
+    "OUTBOUND": {"ALLOW": []},
+    # 저장소 바인딩 없음 → 시험에서는 메모리 fake.
+    "SLOTS": {},
+    "ADAPTERS": {},
+}
+
+# 시험의 live_server 가 문자열 값을 요구한다.
+STATIC_URL = "/static/"
+
+# CI 가 마이그레이션 적용본을 되살려 둔 템플릿 DB 이름. 있으면 시험 DB 를 그것에서 복제한다.
+if template := os.environ.get("TEST_DB_TEMPLATE"):
+    globals()["DATABASES"]["default"]["TEST"] = {"TEMPLATE": template}
