@@ -602,3 +602,18 @@ def test_여러_메시지_붙여넣기는_보낸_사람_시각으로_나눔() ->
     ]
     assert len(ds[0].lines) == 2
     assert P.split_paste("상토 삼십포") == ["상토 삼십포"]
+
+
+def test_시각_없는_이름_머리줄도_사람이_바뀌면_나눔() -> None:
+    raw = (
+        "[반영순] 고추 지주대 3묶음 금요일에 보내주세요\n"
+        "[김영수] 상토 5포 부탁해요\n그리고 비닐 2롤도요\n"
+        "[김영수] [사진]\n"
+        "[선우길] 진딧물약 세병"
+    )
+    parts = P.split_paste(raw)
+    assert len(parts) == 3
+    ds = [parse(p, "", "2026-04-14 09:00", []) for p in parts]
+    assert [d.sender for d in ds] == ["반영순", "김영수", "선우길"]
+    assert not ds[0].text.startswith("[")
+    assert "비닐" in parts[1]
