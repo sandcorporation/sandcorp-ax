@@ -1,6 +1,7 @@
 """건 → Slack 카드 모양(`intake.slack_card`)의 재료. 흐름·원장·쓰기 상태를 읽는다.
 
-- `case_of`: 확인 필요·보류·확인됨·버림 건 카드의 `Case`(거래처·품목 줄·빈 칸 수·누가·언제).
+- `case_of`: 확인 필요·보류·확인됨·버림 건 카드의 `Case`(거래처·품목 줄·빈 칸 수·누가·언제,
+  웹과 같은 확인 단추 글·처리 종류).
   보류는 `decided_by` 가 비어 있어 원장의 마지막 보류 줄에서 읽는다.
 - `write_shape`: 엑셀 쓰기 실패·불일치 카드. 문제가 없던 건·답장 쓰기는 None.
 """
@@ -56,6 +57,8 @@ def case_of(message: Message) -> slack_card.Case:
         missing=len(flow.missing(message)) if message.state in Message.OPEN else 0,
         by=by,
         at=at,
+        ok_label=flow.ok_label(card),
+        kind=flow.kind_label(card),
     )
 
 

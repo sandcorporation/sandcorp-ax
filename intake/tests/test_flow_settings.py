@@ -121,16 +121,22 @@ def test_list_failure_shows_field_error_and_reread(admin: Seat, slack: FakeSlack
     slack.list = None
     body = admin.client.get(admin.url(PAGE)).content.decode()
     assert body.count("채널 목록을 읽지 못했습니다.") == 2
+    assert "data-focus" not in body
     assert ">다시 읽기</button>" in body
     assert "# 주문-접수" in body  # 저장된 채널 이름은 그대로 보인다
     r = admin.client.post(admin.url(PAGE), {"action": "channels", "work": "C1", "admin": ""})
     assert r.status_code == 400
+    admin.client.post(admin.url(PAGE), {"action": "reload"})  # 또 못 읽음 → 고를 칸이 없어 칸 제목
+    body = admin.client.get(admin.url(PAGE)).content.decode()
+    assert 'tabindex="-1" data-focus>Slack</h2>' in body
 
     slack.list = list(CHANNELS)
     r = admin.client.post(admin.url(PAGE), {"action": "reload"})
     assert r.status_code == 303
     body = admin.client.get(admin.url(PAGE)).content.decode()
     assert "채널 목록을 다시 읽었습니다. 앱이 있는 채널 2개" in body
+    assert 'aria-describedby="ch-work-m" data-focus>' in body  # 다시 읽기 뒤 초점은 업무 채널(#120)
+    assert body.count("data-focus") == 1
 
 
 def test_revoked_keeps_channels_and_asks_relink(admin: Seat, slack: FakeSlack) -> None:
@@ -155,6 +161,7 @@ def test_disconnect_revokes_and_clears_channels(admin: Seat, slack: FakeSlack) -
     assert (s.work_channel_id, s.admin_channel_id) == ("", "")
     body = admin.client.get(admin.url(PAGE)).content.decode()
     assert "Slack 연결을 끊었습니다." in body
+    assert 'tabindex="-1" data-focus>Slack</h2>' in body
     assert "연결 안 됨" in body
 
 

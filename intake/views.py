@@ -171,8 +171,8 @@ def _page(
             "alerts": [*flow.alerts(card), *ai_alerts],
             "raw": flow.evidence(card),
             "ok_label": flow.ok_label(card),
-            "kind_tone": flow.kind_tones.get(str(_kind(card)), "neutral"),
-            "kind_label": flow.kinds.get(str(_kind(card)), ""),
+            "kind_tone": flow.kind_tones.get(card.kind, "neutral"),
+            "kind_label": flow.kind_label(card),
             **_mail(flow, card.message),
         }
     return render(request, "intake/inbox.html", context, status=status)
@@ -189,11 +189,6 @@ def _mail(flow: flows.Flow, message: Message) -> dict[str, object]:
         if before is not None:
             previous = f"{shell.flow_url('inbox', flow)}?m={before.pk}"
     return {"mail": head, "previous_url": previous}
-
-
-def _kind(card: flows.Card) -> object:
-    d = card.draft
-    return d.get("kind") if isinstance(d, dict) else getattr(d, "kind", "")
 
 
 NONE_ENABLED = "켜진 업무가 없습니다"
