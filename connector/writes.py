@@ -19,6 +19,7 @@ from intake import flows
 from intake.models import LedgerEntry, Message
 
 W = Write.Status
+OPEN = (W.WAITING, W.FAILED, W.MISMATCH)  # 엑셀에 아직 안 들어간 쓰기 — 손쓸 때까지 확인함에
 
 
 class StillWriting(Conflict):
@@ -130,7 +131,7 @@ def resend(message_id: str, by: AbstractBaseUser) -> Write:
 @transaction.atomic
 def manual(message_id: str, by: AbstractBaseUser) -> Write:
     """「엑셀에 직접 넣음」. 도우미가 쓰기 직전 확인 전이면 일감을 닫고, 쓰는 중이면 기다린다."""
-    write = _open_write(message_id, (W.WAITING, W.FAILED, W.MISMATCH))
+    write = _open_write(message_id, OPEN)
     if write.status == W.WAITING and not jobs.close(write.job_id):
         raise StillWriting("도우미가 쓰는 중입니다. 결과를 기다립니다.")
     write.status, write.updated_at = W.MANUAL, now()

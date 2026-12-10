@@ -15,6 +15,7 @@ from sandcorp_kit.perm.check import Allowed, check, current_principal
 
 from accounts.access import member_api, member_page
 from connector import snapshots, writes
+from connector.models import Write
 from intake import ai, flows, report, services
 from intake.models import FlowSettings, Handoff, Message, Paste
 
@@ -77,6 +78,11 @@ def _page(
         "decided": Message.objects.exclude(state__in=Message.OPEN)
         .select_related("excel_write")
         .order_by("-decided_at")[:20],
+        "open_writes": list(
+            Write.objects.filter(status__in=writes.OPEN)
+            .select_related("message")
+            .order_by("message__decided_at")
+        ),
         "median": services.median_seconds_per_message(),
         "snapshot": snapshots.last_read(),
         "mismatches": snapshots.mismatch_count(),
@@ -117,6 +123,9 @@ def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
     assert request.user.is_authenticated
     try:
         action = request.POST.get("action")
+        if action == "manual" and request.POST.get("sure") != "1":
+            notice = "확인 단계를 거치지 않아 닫지 않았습니다."
+            return _page(request, PasteForm(), status=400, notice=notice)
         if action in STEPS:
             STEPS[action](message.pk, request.user)
         else:

@@ -142,7 +142,9 @@ def test_manual_write_line_is_not_counted_twice(two_tenants: tuple[Seat, Seat]) 
         reference.replace(json.loads(DATA.read_text()))
     m = _say(a, "[선우길] [오전 5:50] 상토 삼십포", timedelta())
     with use_clock(FixedClock(T0 + timedelta(minutes=1))):
-        assert a.client.post(a.url(f"m/{m.id}/"), {"action": "manual"}).status_code == 303
+        assert (
+            a.client.post(a.url(f"m/{m.id}/"), {"action": "manual", "sure": "1"}).status_code == 303
+        )
     with with_tenant(a.tenant):
         line = OrderLine.objects.get()
         hand = {
