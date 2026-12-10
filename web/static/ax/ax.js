@@ -61,3 +61,11 @@ document.addEventListener("change", (event) => {
 document.addEventListener("click", (event) => {
   if (event.target instanceof Element && event.target.closest("[data-print]")) window.print();
 });
+
+// 좁은 화면 메뉴(data-open): 이름·남은 수가 보이는 서랍을 연다.
+document.addEventListener("click", (event) => {
+  const opener = event.target instanceof Element && event.target.closest("[data-open]");
+  if (!opener) return;
+  const drawer = document.getElementById(opener.dataset.open);
+  if (drawer instanceof HTMLDialogElement) drawer.showModal();
+});
