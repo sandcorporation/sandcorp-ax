@@ -96,23 +96,27 @@ def test_blocked_member_is_out_from_next_request_until_restored(
     assert staff.client.get(a.url()).status_code == 200
 
 
+def _refused(seat_: Seat, url: str, data: dict[str, object], notice: str) -> None:
+    """보호 규칙에 걸린 막기·되살리기는 같은 화면 알림으로 — 오류 JSON 원문이 아니다."""
+    r = seat_.client.post(url, data)
+    assert r.status_code == 303 and r["Location"] == url
+    page = seat_.client.get(url)
+    assert page["Content-Type"].startswith("text/html")
+    body = page.content.decode()
+    assert notice in body and "role_protected" not in body
+
+
 def test_self_and_owner_cannot_be_blocked(two_tenants: tuple[Seat, Seat]) -> None:
     a, _ = two_tenants
     admin = seat("alpha", role=Invite.Role.ADMIN)
     own = Membership.objects.get(tenant=a.tenant, user=a.user)
     mine = Membership.objects.get(tenant=a.tenant, user=admin.user)
+    url = a.url("members/")
 
-    assert (
-        a.client.post(a.url("members/"), {"action": "block", "membership": own.pk}).status_code
-        == 403
-    )
-    assert (
-        admin.client.post(a.url("members/"), {"action": "block", "membership": own.pk}).status_code
-        == 403
-    )
-    assert (
-        admin.client.post(a.url("members/"), {"action": "block", "membership": mine.pk}).status_code
-        == 403
+    _refused(a, url, {"action": "block", "membership": own.pk}, "자기 자신은 막을 수 없습니다.")
+    _refused(admin, url, {"action": "block", "membership": own.pk}, "소유자는 막을 수 없습니다.")
+    _refused(
+        admin, url, {"action": "block", "membership": mine.pk}, "자기 자신은 막을 수 없습니다."
     )
     assert set(Membership.objects.filter(tenant=a.tenant).values_list("status", flat=True)) == {
         "active"
@@ -120,6 +124,27 @@ def test_self_and_owner_cannot_be_blocked(two_tenants: tuple[Seat, Seat]) -> Non
     with with_tenant(a.tenant):
         rows = {r.email: r for r in members.roster(a.user.pk)}
     assert not rows[a.user.email].block and rows[admin.user.email].block
+
+
+def test_admin_sees_no_block_or_restore_on_owner_row(two_tenants: tuple[Seat, Seat]) -> None:
+    """관리자 화면의 소유자 줄엔 막기·되살리기 단추가 없다. 소유자 화면엔 있다(#110)."""
+    a, _ = two_tenants
+    admin = seat("alpha", role=Invite.Role.ADMIN)
+    other = seat("alpha", role=Invite.Role.OWNER, email="second@alpha.example.test")
+    url = a.url("members/")
+    page = admin.client.get(url).content.decode()
+    assert f'aria-label="{a.user.email} 막기"' not in page
+    assert f'aria-label="{other.user.email} 막기"' not in page
+    assert f'aria-label="{other.user.email} 막기"' in a.client.get(url).content.decode()
+
+    theirs = Membership.objects.get(tenant=a.tenant, user=other.user)
+    assert a.client.post(url, {"action": "block", "membership": theirs.pk}).status_code == 303
+    page = admin.client.get(url).content.decode()
+    assert f'aria-label="{other.user.email} 되살리기"' not in page
+    _refused(
+        admin, url, {"action": "restore", "membership": theirs.pk}, "소유자는 되살릴 수 없습니다."
+    )
+    assert f'aria-label="{other.user.email} 되살리기"' in a.client.get(url).content.decode()
 
 
 def test_staff_and_other_tenant_admin_cannot_cancel_or_block(

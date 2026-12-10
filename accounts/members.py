@@ -220,6 +220,19 @@ def restore(principal: Principal, membership_id: int) -> Membership:
     return enable_membership(principal, membership_id)
 
 
+def refusal(principal: Principal, membership_id: int, action: str) -> str:
+    """역할 보호 규칙(`RoleProtected`)에 걸린 막기·되살리기를 화면 알림 글로."""
+    target = find_membership(membership_id)
+    if target.pk == principal.membership_id:
+        return "자기 자신은 막을 수 없습니다."
+    owner = RoleAssignment.objects.filter(
+        membership=target, role__tenant=None, role__key=Invite.Role.OWNER
+    ).exists()
+    if owner:
+        return "소유자는 막을 수 없습니다." if action == "block" else "소유자는 되살릴 수 없습니다."
+    return "이 구성원은 막거나 되살릴 수 없습니다."
+
+
 def _not_invited(membership_id: int) -> None:
     """초대 중인 멤버십은 막기·되살리기 대상이 아니다(초대 취소 길로) — 없는 것과 같다(404).
 
@@ -258,12 +271,15 @@ class Row:
     restore: bool = False
 
 
-def _row(m: Membership, role: str, invite: Invite | None, canceled: bool, me: int | None) -> Row:
+def _row(
+    m: Membership, role: str, invite: Invite | None, canceled: bool, me: int | None, guarded: bool
+) -> Row:
+    """`guarded` 는 보는 사람이 건드릴 수 없는 소유자 줄 — 막기·되살리기 단추가 없다."""
     email = m.user.email
     if m.status == Membership.Status.ACTIVE:
-        return Row(email, role, STATUS_LABEL["active"], m.pk, block=m.user_id != me)
+        return Row(email, role, STATUS_LABEL["active"], m.pk, block=m.user_id != me and not guarded)
     if m.status == Membership.Status.DISABLED:
-        return Row(email, role, STATUS_LABEL["disabled"], m.pk, restore=True)
+        return Row(email, role, STATUS_LABEL["disabled"], m.pk, restore=not guarded)
     if invite is None:
         return Row(email, role, CANCELED if canceled else NO_INVITE, m.pk)
     state = EXPIRED if invite.expired else STATUS_LABEL["invited"]
@@ -278,13 +294,20 @@ def roster(me: int | None = None) -> list[Row]:
     """
     tenant = current_tenant()
     rows = Membership.objects.filter(tenant=tenant).select_related("user").order_by("user__email")
-    roles = {
-        a.membership_id: a.role.name
-        for a in RoleAssignment.objects.filter(membership__tenant=tenant).select_related("role")
-    }
+    assigned = RoleAssignment.objects.filter(membership__tenant=tenant).select_related("role")
+    roles = {a.membership_id: a.role.name for a in assigned}
+    owners = {a.membership_id for a in assigned if a.role.key == Invite.Role.OWNER}
+    viewer_owner = any(m.user_id == me and m.pk in owners for m in rows)
     pending = {i.email: i for i in _pending(Invite.objects.all())}
     canceled = set(Invite.objects.filter(canceled_at__isnull=False).values_list("email", flat=True))
     return [
-        _row(m, roles.get(m.pk, ""), pending.get(m.user.email), m.user.email in canceled, me)
+        _row(
+            m,
+            roles.get(m.pk, ""),
+            pending.get(m.user.email),
+            m.user.email in canceled,
+            me,
+            m.pk in owners and not viewer_owner,
+        )
         for m in rows
     ]

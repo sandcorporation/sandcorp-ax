@@ -11,6 +11,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
 from sandcorp_kit.core.models import Membership, Tenant
 from sandcorp_kit.perm.check import check, current_principal
+from sandcorp_kit.perm.roles import RoleProtected
 from sandcorp_kit.usage.errors import LimitConflict
 from sandcorp_kit.usage.limits import MANAGE_SCOPE
 
@@ -151,7 +152,7 @@ def _limit(request: HttpRequest) -> LimitForm | HttpResponse:
 
 
 def _member_action(request: HttpRequest, action: str) -> HttpResponse:
-    """초대 취소·구성원 막기·되살리기. 문맥 테넌트 밖의 대상은 404, 키트 규칙 위반은 403."""
+    """초대 취소·구성원 막기·되살리기. 테넌트 밖 대상은 404, 역할 보호 규칙은 같은 화면 알림."""
     principal = current_principal(request)
     by = request.user if request.user.is_authenticated else None
     if action == "cancel":
@@ -165,9 +166,13 @@ def _member_action(request: HttpRequest, action: str) -> HttpResponse:
         except ValueError:
             raise Http404 from None
         change = members.block if action == "block" else members.restore
-        done = change(principal, membership_id)
-        word = "막았습니다" if action == "block" else "되살렸습니다"
-        request.session[NOTICE] = f"{done.user.email} 을(를) {word}."
+        try:
+            done = change(principal, membership_id)
+        except RoleProtected:
+            request.session[NOTICE] = members.refusal(principal, membership_id, action)
+        else:
+            word = "막았습니다" if action == "block" else "되살렸습니다"
+            request.session[NOTICE] = f"{done.user.email} 을(를) {word}."
     return HttpResponseRedirect(request.path, status=303)
 
 
