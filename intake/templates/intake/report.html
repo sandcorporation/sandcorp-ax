@@ -15,7 +15,8 @@
 <div class="sc-stat-item"><dt class="sc-stat-label">버림</dt><dd class="sc-stat-value">{{ r.skipped }}건</dd></div>
 <div class="sc-stat-item"><dt class="sc-stat-label">건당 확인 시간</dt><dd class="sc-stat-value">{{ r.seconds|seconds }}</dd></div>
 <div class="sc-stat-item"><dt class="sc-stat-label">쓰기 실패·불일치</dt><dd class="sc-stat-value">{{ r.failed }}건 · {{ r.mismatch }}건</dd></div>
-<div class="sc-stat-item"><dt class="sc-stat-label">AI 비용</dt><dd class="sc-stat-value">${{ r.ai_cost_usd|floatformat:2 }} <small>{{ r.ai_runs }}회</small></dd></div>
+<div class="sc-stat-item"><dt class="sc-stat-label">AI 비용</dt><dd class="sc-stat-value">{{ r.ai_cost_usd|usd }} <small>{{ r.ai_runs }}회</small></dd></div>
+<div class="sc-stat-item"><dt class="sc-stat-label">월 AI 한도</dt><dd class="sc-stat-value">{{ r.ai_limit_usd|usd }}</dd></div>
 </dl>
 </section>
 {% endblock %}

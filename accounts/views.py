@@ -16,6 +16,7 @@ from accounts import members, tenancy
 from accounts.access import member_page, operator_page
 from accounts.models import Invite
 from intake import shell
+from intake.money import usd
 from intake.ops import NOT_AI, LimitForm, flow_summary, limit_initial, set_monthly_limit
 
 
@@ -133,7 +134,7 @@ def _limit(request: HttpRequest) -> LimitForm | HttpResponse:
             )
         else:
             request.session[LIMIT_NOTICE] = (
-                f"월 AI 한도를 {form.cleaned_data['usd']:.2f} USD 로 바꿨습니다."
+                f"월 AI 한도를 {usd(form.cleaned_data['usd'])} 로 바꿨습니다."
             )
             return HttpResponseRedirect(request.path, status=303)
     return form

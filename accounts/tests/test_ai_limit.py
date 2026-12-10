@@ -50,7 +50,7 @@ def test_admin_changes_limit_and_next_ai_call_uses_it(
     r = _change(admin, "0", 0)
     assert r.status_code == 303
     assert (
-        "월 AI 한도를 0.00 USD 로 바꿨습니다." in admin.client.get(r["Location"]).content.decode()
+        "월 AI 한도를 $0.00 로 바꿨습니다." in admin.client.get(r["Location"]).content.decode()
     )
     assert _usd(a) == 0
     assert _usd(b) > 0  # 다른 테넌트 값은 그대로

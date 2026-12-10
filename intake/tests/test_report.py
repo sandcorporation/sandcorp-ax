@@ -8,14 +8,16 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
+from sandcorp_kit.ai.usage import MONTHLY_COST_RULE
 from django.conf import settings
 from django.test import Client
 from sandcorp_kit.auth.outbound import use_network
 from sandcorp_kit.core.clock import FixedClock, use_clock
 from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.core.errors import FeatureUnavailable
-from sandcorp_kit.core.ops import system_principal
+from sandcorp_kit.core.ops import system_principal, trusted_entry
 from sandcorp_kit.documents import render
+from sandcorp_kit.usage.limits import set_limit
 
 from accounts.testing import Seat, assert_closed, assert_isolated, seat
 from connector import clients
@@ -99,7 +101,7 @@ def test_four_numbers_from_the_ledger(two_tenants: tuple[Seat, Seat]) -> None:
     assert r.seconds == 30  # (60초 − 0) ÷ 2건, 버린 건 빼고
     assert (r.ai_runs, r.ai_cost_usd) == (2, Decimal("0.0325"))
     with with_tenant(b.tenant):
-        assert report.build(APRIL) == report.Report(APRIL, 0, 0, None, 0, 0, 0, Decimal(0))
+        assert report.build(APRIL) == report.Report(APRIL, 0, 0, None, 0, 0, 0, Decimal(0), Decimal(36))
     assert report.month_of("2026-04") == APRIL and report.month_of("엉뚱").day == 1
 
 
@@ -146,5 +148,29 @@ def test_real_renderer_makes_one_korean_page() -> None:
         render.require_renderer()
     except FeatureUnavailable:
         pytest.skip("WeasyPrint 를 쓸 수 없는 환경")
-    pdf = report.pdf(report.Report(APRIL, 3, 1, 42.0, 0, 1, 2, Decimal("0.5")), "알파 농약사")
+    pdf = report.pdf(report.Report(APRIL, 3, 1, 42.0, 0, 1, 2, Decimal("0.5"), None), "알파 농약사")
     assert pdf.startswith(b"%PDF-")
+
+
+def test_report_shows_spend_with_the_limit(
+    two_tenants: tuple[Seat, Seat], fake_renderer: None
+) -> None:
+    a, _ = two_tenants
+    _month_of_work(a)
+    page = a.client.get(a.url("report/?month=2026-04")).content.decode()
+    assert "$0.03" in page and "월 AI 한도</dt>" in page and "$36.00" in page
+    assert "월 AI 한도</dt><dd>$36.00</dd>" in a.client.get(
+        a.url("report.pdf?month=2026-04")
+    ).content.decode()
+
+    with with_tenant(a.tenant):
+        set_limit(
+            system_principal("test", "cli"),
+            MONTHLY_COST_RULE,
+            limit=36_000_000,
+            enabled=False,
+            reason="시험: 한도 끔",
+            entry=trusted_entry("cli"),
+        )
+    page = a.client.get(a.url("report/?month=2026-04")).content.decode()
+    assert "한도 없음" in page and "$36.00" not in page

@@ -35,5 +35,5 @@ def test_settings_show_this_month_ai_cost_next_to_the_limit(
 ) -> None:
     owner, _ = two_tenants
     page = owner.client.get(owner.url("members/")).content.decode()
-    assert "<dt>이번 달 AI 비용</dt><dd>0.00 USD</dd>" in page
+    assert "<dt>이번 달 AI 비용</dt><dd>$0.00</dd>" in page
     assert page.index("한도") < page.index("이번 달 AI 비용")

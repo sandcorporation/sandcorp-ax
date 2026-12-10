@@ -17,6 +17,7 @@ from sandcorp_kit.usage.models import UsageLimit
 from accounts.access import operator_page
 from intake import flows, report
 from intake.models import FlowSettings
+from intake.money import limit_usd, monthly_limit, usd
 
 
 class FlowForm(forms.Form):
@@ -50,16 +51,12 @@ def flow_summary() -> list[tuple[str, str]]:
         ("흐름", "켜짐" if flow.enabled else "꺼짐"),
         ("AI 후보", "켜짐" if flow.ai_enabled else "꺼짐"),
         (NOT_AI, ", ".join(skip) or "없음"),
-        ("월 AI 한도", f"{_limit_usd():.2f} USD"),
-        ("이번 달 AI 비용", f"{report.ai_cost(report.month_of(None)):.2f} USD"),
+        ("월 AI 한도", usd(monthly_limit())),
+        ("이번 달 AI 비용", usd(report.ai_cost(report.month_of(None)))),
     ]
 
 
-def _limit_usd() -> Decimal:
-    # 고객사 관리자는 설정 화면(LimitForm), 운영자는 kit #331 전까지 관리 명령 set_ai_limit.
-    return Decimal(effective(MONTHLY_COST_RULE).rule.limit) / 1_000_000
-
-
+# 고객사 관리자는 설정 화면(LimitForm), 운영자는 kit #331 전까지 관리 명령 set_ai_limit.
 class LimitForm(forms.Form):
     """설정 화면의 월 AI 한도 바꾸기 — 값은 키트 `set_limit`(스코프 `usage.manage`)이 쓴다."""
 
@@ -73,7 +70,7 @@ class LimitForm(forms.Form):
 def limit_initial() -> dict[str, object]:
     """폼 첫 값 — 지금 한도와 읽은 판(행이 없으면 0)."""
     row = UsageLimit.objects.filter(rule_key=MONTHLY_COST_RULE).only("version").first()
-    return {"usd": _limit_usd(), "version": 0 if row is None else row.version}
+    return {"usd": limit_usd(), "version": 0 if row is None else row.version}
 
 
 def set_monthly_limit(principal: Principal, form: LimitForm) -> None:
@@ -108,5 +105,5 @@ def tenant_flow(request: HttpRequest, slug: str) -> HttpResponse:
             settings.ai_skip = list(form.cleaned_data["ai_skip"])
             settings.save()
             return HttpResponseRedirect(request.path, status=303)
-        context = {"tenant": tenant, "form": form, "limit_usd": _limit_usd()}
+        context = {"tenant": tenant, "form": form, "limit_usd": monthly_limit()}
         return render(request, "intake/ops_flow.html", context)

@@ -45,7 +45,7 @@ def test_keyboard_only_invite_at_390px(page: Page, live_server: LiveServer, owne
     )
     expect(row).to_contain_text("초대됨")
     expect(row).to_contain_text("직원")
-    expect(page.get_by_role("definition").filter(has_text="USD")).to_have_count(
+    expect(page.get_by_role("definition").filter(has_text="$")).to_have_count(
         2
     )  # 한도·이번 달 비용
     _no_side_scroll(page)
@@ -74,6 +74,6 @@ def test_keyboard_only_limit_change_at_390px(
     expect(form.get_by_role("button", name="한도 바꾸기")).to_be_focused()
     page.keyboard.press("Enter")
 
-    expect(page.get_by_role("status")).to_have_text("월 AI 한도를 12.50 USD 로 바꿨습니다.")
-    expect(page.get_by_role("definition").filter(has_text="12.50 USD")).to_have_count(1)
+    expect(page.get_by_role("status")).to_have_text("월 AI 한도를 $12.50 로 바꿨습니다.")
+    expect(page.get_by_role("definition").filter(has_text="$12.50")).to_have_count(1)
     _no_side_scroll(page)
