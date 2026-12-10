@@ -82,7 +82,8 @@ def test_first_login_refused_without_invite_or_verified_email() -> None:
         members.on_first_social_login(_profile("boss@garam.example.test", verified=False)) is None
     )
     assert members.on_first_social_login(_profile("stranger@example.test")) is None
-    assert not User.objects.exists()
+    assert not User.objects.filter(email="stranger@example.test").exists()
+    assert not Membership.objects.filter(status=Membership.Status.ACTIVE).exists()
 
 
 @pytest.mark.django_db
@@ -96,7 +97,8 @@ def test_operator_email_gets_staff_account(settings: object) -> None:
 @pytest.mark.django_db
 def test_home_sends_single_tenant_member_to_its_inbox(client: Client) -> None:
     members.create_tenant(slug="garam", name="가람", admin_email="boss@garam.example.test", by=None)
-    user = User.objects.create(username="boss@garam.example.test", email="boss@garam.example.test")
+    user = members.on_first_social_login(_profile("boss@garam.example.test"))
+    assert user is not None
     client.force_login(user)
     response = client.get("/")
     assert response.status_code == 302 and response["Location"] == "/t/garam/"

@@ -15,11 +15,11 @@ from django.http import (
 from django.shortcuts import get_object_or_404, render
 from django.urls import reverse
 from sandcorp_kit.core.context import current_tenant
-from sandcorp_kit.perm.check import current_principal
+from sandcorp_kit.perm.check import Allowed, check, current_principal
 
 from accounts.access import member_api, member_page
 from orders import ai, parser, reference, services
-from orders.models import Message, Paste
+from orders.models import FlowSettings, Message, Paste
 
 
 class PasteForm(forms.Form):
@@ -84,6 +84,8 @@ def _page(
     ref = reference.current()
     context = {
         "tenant": current_tenant(),
+        "flow": FlowSettings.current(),
+        "can_manage": isinstance(check(current_principal(request), "member.manage"), Allowed),
         "form": form,
         "cards": _cards(ref, failed),
         "failed": failed,
@@ -100,6 +102,8 @@ def _page(
 @member_page("orders.paste")
 def inbox(request: HttpRequest, slug: str) -> HttpResponse:
     form = PasteForm(request.POST or None)
+    if request.method == "POST" and not FlowSettings.current().enabled:
+        return _page(request, PasteForm(), status=409)
     if request.method == "POST" and form.is_valid():
         assert request.user.is_authenticated
         paste = services.receive_paste(form.cleaned_data["text"], request.user)

@@ -10,6 +10,8 @@ from sandcorp_kit.auth.http import social_router
 from sandcorp_kit.core.api import install
 from sandcorp_kit.core.http import health_router
 
+from orders import ops as orders_ops
+
 handler403 = "web.views.forbidden"
 handler404 = "web.views.not_found"
 handler500 = "web.views.server_error"
@@ -25,6 +27,7 @@ urlpatterns: list[URLPattern | URLResolver] = [
     path("", include("web.urls")),
     path("", include("accounts.urls")),
     path("t/<slug:slug>/", include("orders.urls")),
+    path("ops/tenants/<slug:slug>/flow/", orders_ops.tenant_flow, name="ops_flow"),
     # 키트 API 를 뿌리에 붙인다(경로가 `kit/…` 그대로). 앱 URL 뒤에 둔다.
     path("", api.urls),
 ]

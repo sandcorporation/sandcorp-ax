@@ -4,10 +4,13 @@ from django import forms
 from django.contrib.auth.models import User
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from django.shortcuts import redirect, render
+from sandcorp_kit.core.context import current_tenant
 from sandcorp_kit.core.models import Tenant
 
 from accounts import members
-from accounts.access import operator_page
+from accounts.access import member_page, operator_page
+from accounts.models import Invite
+from orders.ops import flow_summary
 
 
 def home(request: HttpRequest) -> HttpResponse:
@@ -42,7 +45,40 @@ def ops_tenants(request: HttpRequest) -> HttpResponse:
             name=form.cleaned_data["name"],
             admin_email=form.cleaned_data["admin_email"],
             by=request.user if request.user.is_authenticated else None,
+            home_url=request.build_absolute_uri("/"),
         )
         return HttpResponseRedirect(request.path, status=303)
     tenants = Tenant.objects.order_by("name")
     return render(request, "accounts/ops_tenants.html", {"form": form, "tenants": tenants})
+
+
+class InviteForm(forms.Form):
+    email = forms.EmailField(label="메일")
+    role = forms.ChoiceField(
+        label="역할",
+        choices=[(Invite.Role.STAFF, "직원"), (Invite.Role.ADMIN, "관리자")],
+    )
+
+
+@member_page("member.manage")
+def tenant_members(request: HttpRequest, slug: str) -> HttpResponse:
+    form = InviteForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        try:
+            made = members.invite(
+                form.cleaned_data["email"],
+                form.cleaned_data["role"],
+                request.user if request.user.is_authenticated else None,
+            )
+        except members.AlreadyMember:
+            form.add_error("email", "이미 들어온 사람입니다.")
+        else:
+            members.send_invite(made, request.build_absolute_uri("/"))
+            return HttpResponseRedirect(request.path, status=303)
+    context = {
+        "tenant": current_tenant(),
+        "form": form,
+        "rows": members.roster(),
+        "flow": flow_summary(),
+    }
+    return render(request, "accounts/members.html", context, status=400 if form.errors else 200)

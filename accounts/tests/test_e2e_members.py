@@ -1,0 +1,43 @@
+"""직원 화면 e2e: 키보드만으로 초대, 390px 가로 스크롤 없음, 낭독기 이름."""
+
+import pytest
+from playwright.sync_api import Page, expect
+from pytest_django.live_server_helper import LiveServer
+
+from accounts.testing import Seat, seat
+
+pytestmark = [pytest.mark.e2e, pytest.mark.timeout(3, func_only=True)]
+
+
+@pytest.fixture
+def owner(transactional_db: None) -> Seat:
+    return seat("alpha")
+
+
+def _no_side_scroll(page: Page) -> None:
+    wide = page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
+    assert wide <= 0, f"가로 스크롤 {wide}px"
+
+
+def test_keyboard_only_invite_at_390px(page: Page, live_server: LiveServer, owner: Seat) -> None:
+    page.context.add_cookies(
+        [{"name": "sessionid", "value": owner.client.cookies["sessionid"].value,
+          "url": live_server.url}]
+    )  # fmt: skip
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(owner.url("members/"))
+    _no_side_scroll(page)
+
+    invite = page.get_by_role("form", name="초대")
+    invite.get_by_role("textbox", name="메일").focus()
+    page.keyboard.insert_text("newbie@alpha.example.test")
+    page.keyboard.press("Tab")
+    expect(invite.get_by_role("combobox", name="역할")).to_be_focused()
+    page.keyboard.press("Tab")
+    expect(invite.get_by_role("button", name="초대 메일 보내기")).to_be_focused()
+    page.keyboard.press("Enter")
+
+    row = page.get_by_role("row", name="newbie@alpha.example.test 직원 초대됨")
+    expect(row).to_be_visible()
+    expect(page.get_by_role("definition").filter(has_text="USD")).to_be_visible()
+    _no_side_scroll(page)

@@ -1,7 +1,7 @@
 {% extends "web/base.html" %}
 {% load orders_tags %}
 {% block title %}확인함 · {{ tenant.name }} · AX{% endblock %}
-{% block nav %}<span>{{ tenant.name }}</span>{% endblock %}
+{% block nav %}<span>{{ tenant.name }}</span>{% if can_manage %} <a href="{% url 'accounts:members' slug=tenant.slug %}">직원</a>{% endif %}{% endblock %}
 {% block head %}
 <style>
 .cards { list-style:none; padding:0; margin:0; }
@@ -23,11 +23,11 @@ legend { font-weight:600; }
 {% endblock %}
 {% block main %}
 <h1>확인함</h1>
-<form method="post" class="stack" aria-label="붙여넣기">
+{% if flow.enabled %}<form method="post" class="stack" aria-label="붙여넣기">
 {% csrf_token %}
 {{ form.as_div }}
 <button type="submit"{% if not cards %} autofocus{% endif %}>올리기</button>
-</form>
+</form>{% else %}<p role="status">흐름이 꺼져 있습니다.</p>{% endif %}
 
 <h2 id="pending-h">확인할 글 <span class="muted">{{ cards|length }}건</span></h2>
 {% if cards %}

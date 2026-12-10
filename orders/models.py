@@ -191,6 +191,7 @@ class FlowSettings(TenantScoped):
         ITEM = "item", "품목"
         QTY = "qty", "수량"
 
+    enabled = models.BooleanField(default=True)
     ai_enabled = models.BooleanField(default=True)
     # AI가 하지 않는 일 — 후보를 내지 않는 칸(Field 값 목록).
     ai_skip = models.JSONField(default=list, blank=True)

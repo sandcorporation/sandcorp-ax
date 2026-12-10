@@ -11,7 +11,7 @@
 {% if tenants %}
 <table>
 <thead><tr><th scope="col">이름</th><th scope="col">주소 이름</th><th scope="col">상태</th></tr></thead>
-<tbody>{% for t in tenants %}<tr><td>{{ t.name }}</td><td>{{ t.slug }}</td><td>{{ t.get_status_display }}</td></tr>{% endfor %}</tbody>
+<tbody>{% for t in tenants %}<tr><td><a href="{% url 'ops_flow' slug=t.slug %}">{{ t.name }}</a></td><td>{{ t.slug }}</td><td>{{ t.get_status_display }}</td></tr>{% endfor %}</tbody>
 </table>
 {% else %}<p>테넌트가 없습니다.</p>{% endif %}
 {% endblock %}
