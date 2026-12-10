@@ -20,10 +20,9 @@ class AlreadyDecided(Exception):
 
 
 @transaction.atomic
-def receive_paste(text: str, by: AbstractBaseUser) -> Paste:
-    """문맥 테넌트의 흐름이 글을 건마다 나눠 초안을 만든다."""
-    flow = flows.current()
-    paste = Paste.objects.create(text=text, pasted_by_id=by.pk, flow=flow.key)
+def receive_paste(text: str, by: AbstractBaseUser, flow: flows.Flow) -> Paste:
+    """그 업무가 글을 건마다 나눠 초안을 만든다. DB 업무면 지금 정의를 묶음에 남긴다."""
+    paste = Paste.objects.create(text=text, pasted_by_id=by.pk, flow=flow.key, spec=dict(flow.spec))
     made = flow.drafts(text, timezone.localdate(paste.pasted_at).isoformat())
     for i, (original, draft) in enumerate(made):
         Message.objects.create(paste=paste, position=i, text=original, draft=draft)

@@ -18,10 +18,9 @@ from axhelper.loop import Helper
 from connector.fake_helper import LocalServer
 from connector.models import Write
 from intake import flows
-from intake.models import FlowSettings, LedgerEntry, Message
+from intake.models import FlowDef, FlowSettings, LedgerEntry, Message
 
 T0 = datetime(2026, 4, 14, 0, 0, tzinfo=UTC)
-QUOTES = SheetMap(tab="견적장부", id_col="A", columns={"who": "B", "what": "C"}, fill_ids=True)
 
 
 class QuoteFlow(flows.Flow):
@@ -58,40 +57,41 @@ class QuoteFlow(flows.Flow):
 @pytest.fixture
 def quotes(two_tenants: tuple[Seat, Seat]) -> Iterator[Seat]:
     flows.register(QuoteFlow())
-    a, _ = two_tenants
-    with with_tenant(a.tenant):
-        settings = FlowSettings.current()
-        settings.flow = "quotes"
-        settings.save()
-    yield a
+    yield two_tenants[0]
     flows.unregister("quotes")
 
 
-def test_quote_flow_runs_through_the_frame(quotes: Seat, two_tenants: tuple[Seat, Seat]) -> None:
-    a, b = two_tenants
+def _frame(a: Seat, b: Seat, who: str, what: str, *, parsed: bool, tab: str) -> None:
+    """견적 요청 업무(`w/quotes/`)로 붙여넣기 → 확인할 건 → 확인 → 쓰기 상태 → 원장."""
     with use_clock(FixedClock(T0)):
-        assert a.client.post(a.url(), {"text": "한빛상사: 관수 호스 200m"}).status_code == 303
+        assert (
+            a.client.post(a.url("w/quotes/"), {"text": "한빛상사: 관수 호스 200m"}).status_code
+            == 303
+        )
     with with_tenant(a.tenant):
         m = Message.objects.get()
     assert m.paste.flow == "quotes"
 
-    inbox = a.client.get(a.url()).content.decode()
-    assert 'name="who" value="한빛상사"' in inbox
-    assert f'<textarea id="{m.id}-what" name="what"' in inbox  # 긴 칸은 여러 줄
+    inbox = a.client.get(a.url("w/quotes/")).content.decode()
+    if parsed:
+        assert f'name="{who}" value="한빛상사"' in inbox
+    assert f'<textarea id="{m.id}-{what}" name="{what}"' in inbox  # 긴 칸은 여러 줄
     nav = inbox[inbox.index('aria-label="주요 메뉴"') : inbox.index("</nav>")]
     for label in ("확인할 건", "쓰기 상태", "넘길 일", "설정"):  # 틀의 자리
         assert f'<span class="sc-sidenav-label">{label}</span>' in nav
     assert "배차표" not in inbox and "단가 확인 필요" not in inbox  # 출력물·확인 필요 보기 없음
     assert "견적 요청 접수 흐름" in inbox
 
-    r = a.client.post(a.url(f"m/{m.id}/"), {"action": "confirm", "who": "한빛상사", "what": ""})
+    r = a.client.post(a.url(f"m/{m.id}/"), {"action": "confirm", who: "한빛상사", what: ""})
     assert r.status_code == 400 and "빈 칸: 견적 품목" in r.content.decode()
     with use_clock(FixedClock(T0 + timedelta(seconds=30))):
-        form = {"action": "confirm", "who": "한빛상사", "what": "관수 호스 200m"}
-        assert a.client.post(a.url(f"m/{m.id}/"), form).status_code == 303
+        form = {"action": "confirm", who: "한빛상사", what: "관수 호스 200m"}
+        r = a.client.post(a.url(f"m/{m.id}/"), form)
+        assert r.status_code == 303 and r["Location"] == a.url("w/quotes/")
 
+    sheet = SheetMap(tab="견적장부", id_col="A", columns={who: "B", what: "C"}, fill_ids=True)
     excel = FakeExcel({"견적장부": {1: {"A": "id", "B": "요청한 곳", "C": "견적 품목"}}})
-    helper = Helper(LocalServer(a.tenant), excel, {"quotes": QUOTES})
+    helper = Helper(LocalServer(a.tenant), excel, {"quotes": sheet})
     with use_clock(FixedClock(T0 + timedelta(minutes=1))):
         helper.send_snapshots()
         assert helper.tick() == 1
@@ -103,10 +103,34 @@ def test_quote_flow_runs_through_the_frame(quotes: Seat, two_tenants: tuple[Seat
         actions = list(LedgerEntry.objects.order_by("at", "pk").values_list("action", flat=True))
         assert actions == ["pasted", "confirmed", "write_done"]
         confirmed = LedgerEntry.objects.get(action="confirmed")
-        assert confirmed.data["who"] == "한빛상사" and confirmed.data["writes"] == [m.id]
+        assert confirmed.data[who] == "한빛상사" and confirmed.data["writes"] == [m.id]
     with use_clock(FixedClock(T0 + timedelta(minutes=2))):  # 완료는 그날 것만 보인다
-        writes = a.client.get(a.url("writes/")).content.decode()
-    assert 'ax-dot">완료</span>' in writes and "견적장부" in writes
-    assert "확인할 요청이 없습니다" in a.client.get(a.url()).content.decode()
+        writes = a.client.get(a.url("w/quotes/writes/")).content.decode()
+    assert 'ax-dot">완료</span>' in writes and tab in writes
+    assert "확인할" in a.client.get(a.url("w/quotes/")).content.decode()
+    assert "없습니다" in a.client.get(a.url("w/quotes/")).content.decode()
     with with_tenant(b.tenant):
-        assert not Message.objects.exists() and FlowSettings.current().flow != "quotes"
+        assert not Message.objects.exists()
+
+
+def test_quote_flow_runs_through_the_frame(quotes: Seat, two_tenants: tuple[Seat, Seat]) -> None:
+    _frame(*two_tenants, "who", "what", parsed=True, tab="견적장부")
+
+
+def test_config_flow_runs_through_the_same_frame(two_tenants: tuple[Seat, Seat]) -> None:
+    """같은 판을 DB 업무 정의(`ConfigFlow`)로: 칸 이름표 f1·f2, 엑셀로 쓴다."""
+    a, b = two_tenants
+    with with_tenant(a.tenant):
+        FlowDef.objects.create(
+            key="quotes",
+            name="견적 요청 접수",
+            source="paste",
+            target="excel",
+            fields=[
+                {"id": "f1", "name": "요청한 곳", "type": "short", "values": []},
+                {"id": "f2", "name": "견적 품목", "type": "long", "values": []},
+            ],
+        )
+        FlowSettings.objects.create(flow="quotes", enabled=True, ai_enabled=False)
+    _frame(a, b, "f1", "f2", parsed=False, tab="견적 요청 접수")
+    assert b.client.get(b.url("w/quotes/")).status_code == 404  # 다른 테넌트 정의는 없다

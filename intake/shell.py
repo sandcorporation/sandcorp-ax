@@ -33,6 +33,7 @@ class NavItem:
     label: str
     href: str
     count: int | None = None
+    current: bool = False
 
 
 @dataclass(frozen=True)
@@ -76,6 +77,30 @@ def ai_limited() -> bool:
     ).exists()
 
 
+def flow_url(name: str, flow: flows.Flow) -> str:
+    """그 업무의 확인할 건(`inbox`)·쓰기 상태(`writes`) 주소 — 문맥 테넌트."""
+    return reverse(f"intake:flow_{name}", kwargs={"slug": current_tenant().slug, "flow": flow.key})
+
+
+def flow_of(request: HttpRequest) -> flows.Flow:
+    """화면이 고른 업무(`request.ax_flow`), 고르지 않았으면 첫 켜진 업무."""
+    chosen = getattr(request, "ax_flow", None)
+    return chosen if isinstance(chosen, flows.Flow) else flows.current()
+
+
+def _flow_picker(flow: flows.Flow) -> NavGroup | None:
+    """업무 고르기: 켜진 업무(지금 업무가 꺼졌어도 함께)가 둘 이상이면."""
+    shown = flows.enabled()
+    if all(f.key != flow.key for f in shown):
+        shown.append(flow)
+    if len(shown) < 2:
+        return None
+    items = [
+        NavItem("flow", f.label, flow_url("inbox", f), current=f.key == flow.key) for f in shown
+    ]
+    return NavGroup("업무", items)
+
+
 def _nav(request: HttpRequest, flow: flows.Flow) -> list[NavGroup]:
     slug = current_tenant().slug
 
@@ -83,6 +108,8 @@ def _nav(request: HttpRequest, flow: flows.Flow) -> list[NavGroup]:
         return reverse(name, kwargs={"slug": slug})
 
     groups: list[NavGroup] = []
+    if can(request, "intake.paste") and (picker := _flow_picker(flow)):
+        groups.append(picker)
     if can(request, "intake.paste"):
         groups.append(
             NavGroup(
@@ -91,14 +118,18 @@ def _nav(request: HttpRequest, flow: flows.Flow) -> list[NavGroup]:
                     NavItem(
                         "inbox",
                         "확인할 건",
-                        url("intake:inbox"),
-                        Message.objects.filter(state__in=Message.OPEN).count(),
+                        flow_url("inbox", flow),
+                        Message.objects.filter(
+                            state__in=Message.OPEN, paste__flow=flow.key
+                        ).count(),
                     ),
                     NavItem(
                         "writes",
                         "쓰기 상태",
-                        url("intake:writes"),
-                        Write.objects.filter(status__in=writes.OPEN).count(),
+                        flow_url("writes", flow),
+                        Write.objects.filter(
+                            status__in=writes.OPEN, message__paste__flow=flow.key
+                        ).count(),
                     ),
                     NavItem("handoffs", "넘길 일", url("intake:handoffs")),
                 ],
@@ -127,7 +158,7 @@ def _nav(request: HttpRequest, flow: flows.Flow) -> list[NavGroup]:
 
 def context(request: HttpRequest, tab: str, title: str = "") -> dict[str, Any]:
     """공통 틀 문맥. `tab` 은 메뉴에서 지금 쪽, `title` 은 경로 끝 이름."""
-    flow = flows.current()
+    flow = flow_of(request)
     nav = _nav(request, flow)
     label = title or next((i.label for g in nav for i in g.items if i.key == tab), "")
     section = "관리" if tab in ADMIN_TABS else flow.label
@@ -142,6 +173,8 @@ def context(request: HttpRequest, tab: str, title: str = "") -> dict[str, Any]:
         "crumb_section": section,
         "nav": nav,
         "flow_def": flow,
+        "inbox_url": flow_url("inbox", flow),
+        "writes_url": flow_url("writes", flow),
         "can_manage": can(request, "member.manage"),
         "me_name": name,
         "me_role": "관리자" if can(request, "member.manage") else "직원",

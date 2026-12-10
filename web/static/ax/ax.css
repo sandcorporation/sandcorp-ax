@@ -200,3 +200,6 @@ a.sc-chip.ax-seg-opt{text-decoration:none}
 .ax-root [hidden] { display: none !important; }
 .ax-inline.ax-price{display:flex;gap:var(--space-2);align-items:center}
 .ax-price .sc-input{width:8rem}
+/* 운영자 업무 정의: 칸 한 줄 — 좁으면 접힌다(390px 가로 스크롤 없음) */
+.ax-frow{display:flex;flex-wrap:wrap;gap:var(--space-3);align-items:end;border:0;border-bottom:1px solid var(--color-line);margin:0 0 var(--space-3);padding:0 0 var(--space-3);min-width:0}
+.ax-frow>.sc-field{flex:1 1 180px;min-width:0}

@@ -1,7 +1,8 @@
 """흐름 꽂개와 등록부.
 
 흐름은 업무 하나(붙여넣은 글 → 초안 → 확인 → 쓰기)다. 확인할 건·원장·쓰기 상태·출력 틀·AI 단계는
-틀이 맡고, 흐름은 아래 자리를 채운다. 흐름은 코드에서 `register` 로 등록한다(설정 화면 없음).
+틀이 맡고, 흐름은 아래 자리를 채운다. 코드 업무는 `register` 로 등록하고, 테넌트의 DB 업무 정의
+(`FlowDef`)는 `ConfigFlow` 하나가 읽는다. 등록부는 (문맥 테넌트, 키)로 찾는다 — `find`.
 
 - 초안 칸 정의와 검사: `fields`·`kinds`·`card_template`, 확인 때 `Missing`
 - 저장된 초안 그대로 확인(Slack): `confirm_form`·`missing`
@@ -22,7 +23,7 @@ from typing import Any
 from django.contrib.auth.base_user import AbstractBaseUser
 from django.http import QueryDict
 
-from intake.models import FlowSettings, Message
+from intake.models import FlowSettings, Message, Paste
 
 
 @dataclass(frozen=True)
@@ -32,6 +33,7 @@ class Field:
     name: str
     label: str
     long: bool = False
+    choices: tuple[str, ...] = ()  # 값 목록 칸이면 고를 값들
 
 
 @dataclass(frozen=True)
@@ -127,6 +129,7 @@ class Flow:
     card_actions_template: str = ""
     sheets: Mapping[str, str] = {}
     write_sheet: str = ""
+    spec: Mapping[str, Any] = {}  # DB 업무 정의(`ConfigFlow`), 코드 업무는 빈 값
 
     def drafts(self, text: str, today: str) -> list[tuple[str, dict[str, Any]]]:
         """붙여넣은 글 → 건마다 (원문, 초안)."""
@@ -224,6 +227,10 @@ class Flow:
         return {}
 
 
+class Unknown(LookupError):
+    """문맥 테넌트에 없는 업무 키 — 화면은 404. 첫 흐름으로 넘어가지 않는다."""
+
+
 _flows: dict[str, Flow] = {}
 
 
@@ -236,23 +243,61 @@ def unregister(key: str) -> None:
     _flows.pop(key, None)
 
 
-def get(key: str) -> Flow:
-    """그 키의 흐름, 없으면(빈 키 등) 등록된 첫 흐름."""
-    return _flows.get(key) or next(iter(_flows.values()))
+def code_keys() -> frozenset[str]:
+    """코드 업무 키 — DB 업무 키로 쓸 수 없다."""
+    return frozenset(_flows)
 
 
-def choices() -> list[tuple[str, str]]:
-    return [(f.key, f.label) for f in _flows.values()]
+def _configured(spec: Mapping[str, Any]) -> Flow:
+    from intake.config_flow import ConfigFlow
+
+    return ConfigFlow(spec)
+
+
+def available() -> list[Flow]:
+    """문맥 테넌트의 업무: 코드 업무(등록 순서) 뒤에 그 테넌트 DB 정의(만든 순서)."""
+    from intake.models import FlowDef
+
+    return [*_flows.values(), *(_configured(d.spec()) for d in FlowDef.objects.all())]
+
+
+def find(key: str) -> Flow:
+    """(문맥 테넌트, 키)의 업무. 없으면 `Unknown` — 다른 테넌트 정의는 보이지 않는다."""
+    from intake.models import FlowDef
+
+    if key in _flows:
+        return _flows[key]
+    found = FlowDef.objects.filter(key=key).first() if key else None
+    if found is None:
+        raise Unknown(key)
+    return _configured(found.spec())
+
+
+def enabled() -> list[Flow]:
+    """켜진 업무(정본 `FlowSettings.enabled`). 줄이 없는 업무는 켜짐."""
+    off = set(FlowSettings.objects.filter(enabled=False).values_list("flow", flat=True))
+    return [f for f in available() if f.key not in off]
 
 
 def current() -> Flow:
-    """문맥 테넌트가 고른 흐름."""
-    return get(FlowSettings.current().flow)
+    """업무를 고르지 않은 화면의 업무: 첫 켜진 업무, 없으면 첫 업무."""
+    return next(iter(enabled()), None) or available()[0]
+
+
+def choices() -> list[tuple[str, str]]:
+    return [(f.key, f.label) for f in available()]
+
+
+def for_paste(paste: Paste) -> Flow:
+    """받은 묶음의 업무. DB 업무는 받을 때의 정의(`Paste.spec`) 그대로 — 고친 정의는 뒤 건부터."""
+    if paste.spec:
+        return _configured(paste.spec)
+    return _flows.get(paste.flow) or next(iter(_flows.values()))
 
 
 def of(message: Message) -> Flow:
-    return get(message.paste.flow)
+    return for_paste(message.paste)
 
 
 def for_sheet(sheet: str) -> list[Flow]:
-    return [f for f in _flows.values() if sheet in f.sheets]
+    return [f for f in available() if sheet in f.sheets]

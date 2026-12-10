@@ -23,6 +23,8 @@ class Paste(TenantScoped):
     pasted_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+"
     )
+    # 받을 때의 DB 업무 정의(`FlowDef.spec()`). 고친 정의는 그 뒤 받는 건부터 — 코드 업무면 빈 값.
+    spec = models.JSONField(default=dict, blank=True)
 
     class Meta:
         ordering = ("-pasted_at",)
@@ -167,9 +169,13 @@ class Printout(TenantScoped):
 
 
 class FlowSettings(TenantScoped):
-    """테넌트의 흐름 설정. 흐름·AI 는 운영자 화면, Slack 채널은 관리자 「흐름 설정」."""
+    """테넌트×업무 설정. 켜기·AI 는 운영자 화면, Slack 채널은 관리자 「흐름 설정」.
 
-    flow = models.CharField(max_length=32, blank=True)
+    업무 끄기 정본은 `enabled`. 줄이 없는 코드 업무는 켜짐(기본값),
+    DB 업무는 저장 때 꺼짐 줄을 만든다.
+    """
+
+    flow = models.CharField(max_length=32)
     enabled = models.BooleanField(default=True)
     ai_enabled = models.BooleanField(default=True)
     # AI가 하지 않는 일 — 후보를 내지 않는 칸(흐름이 정한 칸 이름 목록).
@@ -182,12 +188,57 @@ class FlowSettings(TenantScoped):
 
     class Meta:
         constraints = [  # noqa: RUF012 — Django Meta
-            models.UniqueConstraint(fields=["tenant"], name="intake_flow_settings_tenant")
+            models.UniqueConstraint(fields=["tenant", "flow"], name="intake_flow_settings_flow")
         ]
 
     def __str__(self) -> str:
-        return f"{self.tenant_id} 흐름 설정"
+        return f"{self.tenant_id} {self.flow} 설정"
 
     @classmethod
-    def current(cls) -> FlowSettings:
-        return cls.objects.first() or cls()
+    def current(cls, flow_key: str) -> FlowSettings:
+        """문맥 테넌트의 그 업무 설정. 줄이 없으면 저장하지 않은 기본값."""
+        return cls.objects.filter(flow=flow_key).first() or cls(flow=flow_key)
+
+
+class FlowDef(TenantScoped):
+    """DB 업무 정의(운영자만 만든다). `ConfigFlow` 가 이것을 읽는다. 키는 테넌트 안 유일."""
+
+    class Source(models.TextChoices):
+        PASTE = "paste", "붙여넣기"
+        MAIL = "mail", "메일"
+
+    class Target(models.TextChoices):
+        EXCEL = "excel", "엑셀"
+        MAIL_REPLY = "mail_reply", "메일 답장"
+
+    key = models.CharField(max_length=32)
+    name = models.CharField(max_length=80)
+    source = models.CharField(max_length=8, choices=Source.choices)
+    inlet = models.CharField(max_length=16, blank=True)  # 메일 받는 길(`mailgate.service.inlets`)
+    target = models.CharField(max_length=16, choices=Target.choices)
+    outlet = models.CharField(max_length=16, blank=True)  # 메일 보내는 길(`outlets`)
+    # 칸: [{"id": "f1", "name": 칸 이름, "type": short·long·list, "values": [값…]}]
+    fields = models.JSONField(default=list)
+    ai = models.TextField(blank=True)  # AI 지시
+    created_at = models.DateTimeField(default=now)
+    updated_at = models.DateTimeField(default=now)
+
+    class Meta:
+        ordering = ("created_at", "id")
+        constraints = [  # noqa: RUF012 — Django Meta
+            models.UniqueConstraint(fields=["tenant", "key"], name="intake_flow_def_key")
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.key} {self.name}"
+
+    def spec(self) -> dict[str, object]:
+        """`ConfigFlow` 이 읽는 값 — 받은 건(`Paste.spec`)에 그대로 남긴다."""
+        return {
+            "key": self.key,
+            "name": self.name,
+            "source": self.source,
+            "target": self.target,
+            "fields": self.fields,
+            "ai": self.ai,
+        }

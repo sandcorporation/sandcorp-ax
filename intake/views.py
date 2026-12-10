@@ -7,9 +7,8 @@ from dataclasses import dataclass, field
 from django import forms
 from django.db import transaction
 from django.db.models import Q
-from django.http import HttpRequest, HttpResponse, HttpResponseRedirect, JsonResponse
+from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect, JsonResponse
 from django.shortcuts import get_object_or_404, render
-from django.urls import reverse
 from django.utils import timezone
 from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import current_tenant
@@ -135,7 +134,7 @@ def _page(
     status: int = 200,
     notice: str = "",
 ) -> HttpResponse:
-    flow = flows.current()
+    flow = shell.flow_of(request)
     ai_status = ai.statuses(
         list(Message.objects.filter(state__in=Message.OPEN, paste__flow=flow.key))
     )
@@ -145,7 +144,7 @@ def _page(
     today = timezone.localdate(now())
     last = Paste.objects.filter(flow=flow.key).first()
     context = shell.context(request, "inbox") | {
-        "flow": FlowSettings.current(),
+        "flow": FlowSettings.current(flow.key),
         "form": form,
         "groups": groups,
         "current": current,
@@ -186,14 +185,39 @@ def _kind(card: flows.Card) -> object:
     return d.get("kind") if isinstance(d, dict) else getattr(d, "kind", "")
 
 
+NONE_ENABLED = "켜진 업무가 없습니다"
+
+
+def _choose(request: HttpRequest, key: str) -> flows.Flow | None:
+    """주소의 업무 키로 고른다(없는 키 404). 키 없는 옛 주소는 첫 켜진 업무, 없으면 None."""
+    chosen: flows.Flow | None = None
+    if key:
+        try:
+            chosen = flows.find(key)
+        except flows.Unknown:
+            raise Http404 from None
+    else:
+        chosen = next(iter(flows.enabled()), None)
+    request.ax_flow = chosen  # type: ignore[attr-defined]
+    return chosen
+
+
+def _none_enabled(request: HttpRequest, status: int = 200) -> HttpResponse:
+    context = shell.context(request, "inbox") | {"empty": NONE_ENABLED}
+    return render(request, "intake/no_flow.html", context, status=status)
+
+
 @member_page("intake.paste")
-def inbox(request: HttpRequest, slug: str) -> HttpResponse:
+def inbox(request: HttpRequest, slug: str, flow: str = "") -> HttpResponse:
+    chosen = _choose(request, flow)
+    if chosen is None:
+        return _none_enabled(request, status=409 if request.method == "POST" else 200)
     form = PasteForm(request.POST or None)
-    if request.method == "POST" and not FlowSettings.current().enabled:
+    if request.method == "POST" and not FlowSettings.current(chosen.key).enabled:
         return _page(request, PasteForm(), status=409, notice="흐름이 꺼져 있습니다.")
     if request.method == "POST" and form.is_valid():
         assert request.user.is_authenticated
-        paste = services.receive_paste(form.cleaned_data["text"], request.user)
+        paste = services.receive_paste(form.cleaned_data["text"], request.user, chosen)
         ai.queue(paste, current_principal(request))
         shell.notify(request, f"{paste.messages.count()}건으로 나눴습니다.", focus=True)
         return HttpResponseRedirect(request.path, status=303)
@@ -219,8 +243,9 @@ DONE = {
 @member_page("intake.confirm")
 def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
     message = get_object_or_404(Message.objects.select_related("paste"), pk=message_id)
+    request.ax_flow = flows.of(message)  # type: ignore[attr-defined]
     to_writes = request.POST.get("next") == "writes"
-    back = reverse("intake:writes" if to_writes else "intake:inbox", kwargs={"slug": slug})
+    back = shell.flow_url("writes" if to_writes else "inbox", request.ax_flow)  # type: ignore[attr-defined]
     if request.method != "POST":
         return HttpResponseRedirect(back)
     assert request.user.is_authenticated
@@ -332,10 +357,11 @@ def _changed(items: list[Write]) -> set[int]:
 
 
 def _writes_page(request: HttpRequest, status: int = 200, notice: str = "") -> HttpResponse:
-    flow = flows.current()
+    flow = shell.flow_of(request)
     today = timezone.localdate(now())
     items = (
         Write.objects.filter(Q(status__in=writes.OPEN) | Q(updated_at__date=today))
+        .filter(message__paste__flow=flow.key)
         .select_related("message", "job")
         .order_by("-updated_at")
     )
@@ -365,7 +391,8 @@ def _writes_page(request: HttpRequest, status: int = 200, notice: str = "") -> H
 
 
 @member_page("intake.paste")
-def writes_page(request: HttpRequest, slug: str) -> HttpResponse:
+def writes_page(request: HttpRequest, slug: str, flow: str = "") -> HttpResponse:
+    _choose(request, flow)
     return _writes_page(request)
 
 

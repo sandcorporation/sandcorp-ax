@@ -149,6 +149,8 @@ _HELPER_ISSUERS = (
 # 메일 서비스(인바운드 웹훅·답장 보내기). 지금 구현은 가짜(`fake`, 검토 환경) 하나다 — 비우면
 # 웹훅이 닫힌다(404). 가짜는 키트 `ALLOW_FAKE`(`KIT_ALLOW_FAKE`)가 켜진 환경에서만 풀린다.
 AX_MAIL_SERVICE = env.text("MAIL_SERVICE")
+# 받는 주소 도메인 — 업무 정의를 저장할 때 `<slug>-<무작위 8자>@<이 도메인>` 을 발급한다.
+AX_MAIL_INBOUND_DOMAIN = env.text("MAIL_INBOUND_DOMAIN")
 # 웹훅 다음 단계(받는 주소 → 테넌트 → 거름 → 저장, 반송 처리).
 AX_MAIL_HOOKS = {
     "inbound": "mailgate.hooks.drop_inbound",
@@ -218,7 +220,13 @@ SANDCORP_KIT: dict[str, Any] = {
         "DESTINATION": env.text("BACKUP_DESTINATION"),
     },
     # 파서가 비운 칸의 후보(orders.ai). 월 한도는 키트 규칙 `ai.monthly.cost`(테넌트별 값).
-    "AI": {"ROUTES": {"orders.fill": [f"anthropic:{_AI_MODEL}"]}, "MAX_TOKENS": 1024},
+    "AI": {
+        "ROUTES": {
+            "orders.fill": [f"anthropic:{_AI_MODEL}"],
+            "intake.config_fill": [f"anthropic:{_AI_MODEL}"],
+        },
+        "MAX_TOKENS": 1024,
+    },
     "USAGE": {"PRICES": {f"anthropic:{_AI_MODEL}": _AI_PRICE}},
     # 가짜 어댑터 허용 — 검토 환경만. 운영에서는 비운다.
     "ALLOW_FAKE": env.flag("KIT_ALLOW_FAKE"),

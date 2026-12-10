@@ -16,6 +16,7 @@ TEST_ISSUER = "https://idp.example.test"
 AX_HELPER_ISSUER = "https://machines.example.test"
 AX_FAKE_HELPER = True
 AX_MAIL_SERVICE = "fake"
+AX_MAIL_INBOUND_DOMAIN = "in.example.test"
 HELPER_AUDIENCE = "https://ax.example.test/helper/"
 
 SANDCORP_KIT = {
@@ -56,7 +57,10 @@ SANDCORP_KIT = {
             }
         }
     },
-    "AI": {**SANDCORP_KIT["AI"], "ROUTES": {"orders.fill": ["fake:test-model"]}},
+    "AI": {
+        **SANDCORP_KIT["AI"],
+        "ROUTES": {"orders.fill": ["fake:test-model"], "intake.config_fill": ["fake:test-model"]},
+    },
     "USAGE": {"PRICES": {"fake:test-model": {"input": "1", "output": "1", "cached": "1"}}},
 }
 

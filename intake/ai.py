@@ -90,7 +90,7 @@ def _handled(paste: Paste) -> set[str]:
 
 def _asks(paste: Paste, settings: FlowSettings) -> list[tuple[Message, flows.AiAsk]]:
     """묶음의 확인 전 건 중 AI 에 물을 칸이 있고 아직 결과가 없는 것."""
-    flow = flows.get(paste.flow)
+    flow = flows.for_paste(paste)
     handled = _handled(paste)
     asks = []
     for message in paste.messages.filter(state=Message.State.PENDING).order_by("position"):
@@ -104,10 +104,10 @@ def _asks(paste: Paste, settings: FlowSettings) -> list[tuple[Message, flows.AiA
 
 def suggest(paste: Paste, principal: Principal) -> int:
     """붙여넣은 묶음의 확인 전 건마다 흐름이 정한 칸의 후보를 묻는다. 받은 건 수를 돌려준다."""
-    settings = FlowSettings.current()
+    settings = FlowSettings.current(flows.for_paste(paste).key)
     if not settings.ai_enabled:
         return 0
-    flow = flows.get(paste.flow)
+    flow = flows.for_paste(paste)
     asks = _asks(paste, settings)
     done = 0
     for i, (message, ask) in enumerate(asks):
@@ -142,7 +142,7 @@ def suggest(paste: Paste, principal: Principal) -> int:
 
 def queue(paste: Paste, principal: Principal) -> Outbox | None:
     """붙여넣은 묶음의 AI 후보 채움을 워커 일감으로 — 요청은 AI 를 부르지 않는다."""
-    settings = FlowSettings.current()
+    settings = FlowSettings.current(flows.for_paste(paste).key)
     asks = _asks(paste, settings) if settings.ai_enabled else []
     if not asks:
         return None

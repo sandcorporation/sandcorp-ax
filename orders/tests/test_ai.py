@@ -168,7 +168,7 @@ def test_settings_turn_off_fields_and_ai(two_tenants: tuple[Seat, Seat]) -> None
     a, _ = two_tenants
     _load(a)
     with with_tenant(a.tenant):
-        FlowSettings.objects.create(ai_skip=["customer", "item"])
+        FlowSettings.objects.create(flow="orders", ai_skip=["customer", "item"])
     fake = FakeProvider().script(_answer({"customer": "C001", "lines": [{"line": 0, "qty": 4}]}))
     _paste(a, fake)
     assert len(fake.requests) == 1  # 수량이 빈 1건만

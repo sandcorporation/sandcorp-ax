@@ -13,7 +13,7 @@ from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect
 from django.shortcuts import render
 
 from accounts.access import member_page
-from intake import shell, slack_link
+from intake import flows, shell, slack_link
 from intake.models import FlowSettings
 from intake.slack_link import Channel, ChannelsUnavailable, Connection
 
@@ -173,7 +173,7 @@ def _page(
 
 @member_page("flow.manage")
 def flow_settings(request: HttpRequest, slug: str) -> HttpResponse:
-    settings = FlowSettings.current()
+    settings = FlowSettings.current(flows.current().key)  # Slack 채널은 첫 켜진 업무의 줄에
     if request.method == "POST":
         action = ACTIONS.get(request.POST.get("action", ""))
         if action is None:

@@ -31,12 +31,12 @@ def admin(db: None) -> Seat:
 
 def _saved(who: Seat) -> FlowSettings:
     with with_tenant(who.tenant):
-        return FlowSettings.current()
+        return FlowSettings.current("orders")
 
 
 def _save_channels(who: Seat, work: str = "C1", admin_ch: str = "C2") -> None:
     with with_tenant(who.tenant):
-        s = FlowSettings.current()
+        s = FlowSettings.current("orders")
         s.slack_channel_id, s.slack_channel_name = work, "주문-접수"
         s.slack_admin_channel_id, s.slack_admin_channel_name = admin_ch, "ax-관리"
         s.save()
