@@ -238,7 +238,9 @@ def refresh(message: Message) -> None:
     if _cards(installation, WRITE, message):
         _redraw(installation, WRITE, message, render_write)
         return
-    problem = Write.objects.filter(message=message, status__in=slack_cases.PROBLEMS).exists()
+    problem = Write.objects.filter(
+        message=message, target=slack_cases.EXCEL, status__in=slack_cases.PROBLEMS
+    ).exists()
     if problem and (channel := _channel()):
         posting.post_card(SYSTEM, WRITE, message.pk, channel)
 

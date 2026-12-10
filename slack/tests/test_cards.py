@@ -28,9 +28,10 @@ from sandcorp_kit.slack.models import SlackCard
 from accounts.testing import Seat, seat
 from connector import writes
 from connector.models import Job, Write
+from intake import slack_cases
 from intake.models import FlowSettings, Message
 from orders import reference
-from slack import expiry
+from slack import cards, expiry
 from slack.cards import CASE, WRITE
 from slack.models import CardDrop, SlackChannels
 
@@ -252,6 +253,21 @@ def test_excel_write_failure_card_and_resolution(a: Seat) -> None:
     assert len(_posted()) == 3
     with with_tenant(a.tenant):
         assert SlackCard.objects.filter(target_kind=WRITE).count() == 1
+
+
+def test_failed_reply_write_is_not_drawn_as_excel_card(a: Seat) -> None:
+    _, second = _paste(a)
+    _work()
+    with with_tenant(a.tenant):
+        Write.objects.create(
+            message=second, target=Write.Target.MAIL_REPLY, status=Write.Status.FAILED
+        )
+        assert slack_cases.write_shape(second) is None
+        with use_clock(_at(3)):
+            cards.refresh(second)
+    _work(4)
+    with with_tenant(a.tenant):
+        assert not SlackCard.objects.filter(target_kind=WRITE).exists()
 
 
 def test_excel_mismatch_card(a: Seat) -> None:
