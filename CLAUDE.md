@@ -34,7 +34,7 @@ AX 서비스(업무 AI 전환, 멀티테넌트). Django + PostgreSQL + `sandcorp
 
 ## 규칙
 
-- 비공개 저장소지만 실제 도메인·호스트·IP·비밀값을 넣지 않는다. 예시는 `example.com`·`example.test`.
+- 공개 저장소다. 실제 도메인·호스트·IP·비밀값·내부 역할 이름·내부 폴더 경로를 넣지 않는다. 예시는 `example.com`·`example.test`. PR 검사 plan 잡의 `scripts/ci/check_public.sh` 가 막는다.
 - 키트에 있는 것을 앱에서 다시 짜지 않는다. 버그·빈 곳은 sandcorp-kit 저장소에 이슈를 낸다.
 - 화면에 자기 설명 문구를 넣지 않는다. 제목·라벨·값, 빈 상태·오류만.
 
