@@ -324,3 +324,17 @@ def test_keyboard_open_from_list_focuses_case_title(
     expect(
         page.get_by_role("form", name="초안").get_by_role("combobox", name="처리")
     ).to_be_focused()
+
+
+def test_keyboard_opens_held_case_from_handoffs_with_focus_on_title(
+    page: Page, live_server: LiveServer, staff: Seat
+) -> None:
+    staff.client.post(staff.url(), {"text": BATCH})
+    _login(page, live_server, staff)
+    page.goto(staff.url())
+    _press(page, page.get_by_role("form", name="초안").get_by_role("button", name="보류"))
+    expect(page.get_by_role("heading", level=2, name="2번반영순")).to_be_focused()
+
+    page.goto(staff.url("handoffs/"))
+    _press(page, page.get_by_role("link", name="1번 선우길"))
+    expect(page.get_by_role("heading", level=2, name="1번선우길")).to_be_focused()

@@ -3,7 +3,7 @@
 {% block main %}
 <div class="sc-page-head"><div><h1 class="sc-page-head-title">설정</h1></div></div>
 {% include "accounts/_mail_notice.html" %}
-{% if notice %}<div class="sc-alert ax-alert" role="status"><span>{{ notice }}</span></div>{% endif %}
+{% if notice %}<div class="sc-alert ax-alert" role="status" tabindex="-1"{% if notice_focus %} data-focus{% endif %}><span>{{ notice }}</span></div>{% endif %}
 <div class="ax-cols">
 <section class="sc-panel" aria-labelledby="s1">
 <div class="sc-panel-section"><h2 id="s1" class="sc-panel-title">직원</h2></div>

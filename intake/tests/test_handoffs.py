@@ -27,7 +27,8 @@ def test_held_message_goes_to_handoffs_and_can_be_marked_done(
     with with_tenant(a.tenant):
         held = Handoff.objects.get(message=first)
     assert (held.customer, held.done_at) == ("선우길", None)
-    assert f'<a href="/t/{a.tenant.slug}/w/orders/?m={first.id}">1번 선우길</a> · 건 보류' in page
+    link = f'<a href="/t/{a.tenant.slug}/w/orders/?m={first.id}&amp;from=list">1번 선우길</a>'
+    assert f"{link} · 건 보류" in page  # 목록에서 연 건처럼 제목에 초점(#152)
 
     assert b.client.post(b.url("handoffs/"), {"id": str(held.pk)}).status_code == 404
     with use_clock(FixedClock(T0)):
