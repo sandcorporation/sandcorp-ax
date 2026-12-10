@@ -46,6 +46,10 @@ class RouteChoice:
     label: str
 
 
+# 메일 칸 폼 이름을 화면에 그리는 순서로(오류 초점은 이 중 첫 칸).
+FIELD_ORDER = ("mail_route", "reply_route", "mailbox", "folder", "inquiry", "staff")
+
+
 @dataclass
 class MailPanel:
     d: FlowDef
@@ -68,8 +72,17 @@ class MailPanel:
 
     @property
     def error_focus(self) -> str:
-        """저장·켜기를 못 했을 때 초점이 갈 칸(오류가 있는 문의·직원 주소 칸)."""
-        return next((k for k in ("inquiry", "staff") if k in self.errors), "")
+        """저장·켜기를 못 했을 때 초점이 갈 칸 — 오류가 있는 첫 칸(화면 순서, 폼 이름)."""
+        return next((k for k in FIELD_ORDER if k in self.errors), "")
+
+    @property
+    def focus_route(self) -> str:
+        """경로 칸 오류면 초점이 갈 라디오 값 — 고른 길, 없으면 첫 길."""
+        name = self.error_focus
+        choices = {"mail_route": self.inlets, "reply_route": self.outlets}.get(name, [])
+        values = [c.value for c in choices]
+        chosen = self.mail_route if name == "mail_route" else self.reply_route
+        return chosen if chosen in values else (values[0] if values else "")
 
     @property
     def focus_switch(self) -> str:
