@@ -178,7 +178,7 @@ def test_not_an_order_confirm_card_says_what_it_closed_as(a: Seat) -> None:
     assert _press(a, first, "confirm") == 200
     assert _state(a, first) == Message.State.CONFIRMED
     lines = _lines(_card(a, first))
-    assert lines[1] == "주문 아님"
+    assert lines[1:3] == ["주문", "주문 아님"]
     assert lines[-2] == "확인됨(주문 아님) · 김직원 · 04-14 09:03"
 
 

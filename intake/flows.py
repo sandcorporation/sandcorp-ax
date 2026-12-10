@@ -328,6 +328,14 @@ def of(message: Message) -> Flow:
     return for_paste(message.paste)
 
 
+def mail_subject(message: Message) -> str:
+    """메일로 받은 건의 메일 제목(메일이 아니거나 제목이 없으면 빈 글)."""
+    draft = message.draft if isinstance(message.draft, Mapping) else {}
+    if message.paste.source != Paste.Source.MAIL:
+        return ""
+    return str(draft.get("subject") or "")
+
+
 def label_of(message: Message) -> str:
     """알림·단추 이름에 쓰는 「n번 이름」."""
     return f"{message.position + 1}번 {of(message).title(Card(message, message.draft))}"

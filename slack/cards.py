@@ -38,7 +38,7 @@ from sandcorp_kit.slack.cards import CardAction, CardView, register_card_kind
 from sandcorp_kit.slack.models import SlackCard, SlackInstallation
 
 from connector.models import Write
-from intake import confirming, report, services, slack_card, slack_cases
+from intake import confirming, report, services, shell, slack_card, slack_cases
 from intake.card_hooks import Percent
 from intake.models import Message
 from intake.money import monthly_limit, usd
@@ -97,7 +97,7 @@ def render_case(tenant: Tenant, target_id: str) -> CardView:
     message = _message(target_id)
     case = slack_cases.case_of(message)
     shape = slack_card.already_card(case) if _already(case, message) else slack_card.case_card(case)
-    url = f"{site_origin()}/t/{tenant.slug}/?m={message.pk}"
+    url = site_origin() + shell.case_url(message)
     return _view(message.state, shape, case_id=message.pk, url=url, prefix=slack_card.CASE_PREFIX)
 
 
