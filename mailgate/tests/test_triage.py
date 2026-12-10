@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 from typing import Any
 
 import pytest
@@ -213,6 +214,16 @@ def test_manual_forward(m: InboundMail, kind: str, reason: Reason | None) -> Non
 def test_sender_hash_ignores_case_and_brackets() -> None:
     assert sender_hash("<Customer@Example.com>") == sender_hash("customer@example.com")
     assert sender_hash("a@example.com") != sender_hash("b@example.com")
+
+
+def test_sender_hash_is_keyed_hmac_not_plain_sha256(settings: Any) -> None:
+    plain = hashlib.sha256(CUSTOMER.encode()).hexdigest()
+    settings.AX_MAIL_SENDER_HASH_KEY = ""
+    from_secret = sender_hash(CUSTOMER)  # 키가 비면 SECRET_KEY 에서 파생
+    settings.AX_MAIL_SENDER_HASH_KEY = "test-only-sender-hash-key"
+    keyed = sender_hash(CUSTOMER)
+    assert len({plain, from_secret, keyed}) == 3
+    assert keyed == sender_hash("<Customer@Example.com>")
 
 
 def test_reason_labels() -> None:

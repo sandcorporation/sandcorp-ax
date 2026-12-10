@@ -1,7 +1,8 @@
 """받은 메일·보낸 답장 보관 기한 — 지난 것의 본문·주소를 비운다(문맥 테넌트).
 
-남기는 것: 건(`Paste`·`Message` 줄과 단계·시각), 원장(`LedgerEntry`), 받은 메일 머리의 보낸 이
-해시·중복 키·시각, 답장 쓰기의 상태·시각·판 번호. 걸러낸 줄은 7일, 전달 확인 메일은 보관
+남기는 것: 건(`Paste`·`Message` 줄과 단계·시각), 원장(`LedgerEntry`) 줄의 action·시각·actor 와
+칸 값이 아닌 키(`LEDGER_KEEP`), 받은 메일 머리의 보낸 이 해시·중복 키·시각, 답장 쓰기의 상태·시각·판
+번호. 그 건의 AI 실행(`AiRun`)은 입력·출력을 비운다. 걸러낸 줄은 7일, 전달 확인 메일은 보관
 기한이 지나면 줄째 지운다. 주기 작업은 `intake.jobs.mail_retention`.
 """
 
@@ -11,13 +12,14 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Q, QuerySet
 from django.db.models.functions import Coalesce
+from sandcorp_kit.ai.models import AiRun
 from sandcorp_kit.core.clock import now
 
 from connector.models import ReplyMail, Write
 from intake.mail_settings import KEEP_DAYS
-from intake.models import MailHead, Message, Paste
+from intake.models import LedgerEntry, MailHead, Message, Paste
 from mailgate.inbound import RECENT
 from mailgate.models import FilteredMail, ForwardingConfirmation
 
@@ -26,6 +28,12 @@ KEEP = timedelta(days=KEEP_DAYS)
 IN_FLIGHT = (Write.Status.WAITING, Write.Status.SENDING)
 # 초안에서 남기는 칸(본문·고객 칸이 아닌 것).
 DRAFT_KEEP = ("at", "kind")
+# 원장 줄에 칸 값(확인한 칸·AI 가 찾은 칸·다시 보낸 주소)이 들어가는 것과 거기서 남기는 키.
+L = LedgerEntry.Action
+LEDGER_SCRUB = (L.CONFIRMED, L.AI_SUGGESTED, L.REPLY_RESENT)
+LEDGER_KEEP = frozenset(
+    {"kind", "writes", "done", "via", "run", "status", "cost_usd", "asked", "edition"}
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,7 +75,7 @@ def purge() -> Purged:
 
 
 def _pastes(cutoff: datetime) -> int:
-    """메일로 받은 건의 원문과 건마다의 원문·초안 본문·AI 후보."""
+    """메일로 받은 건의 원문과 건마다의 원문·초안 본문·AI 후보, 원장 칸 값, AI 실행 입력·출력."""
     old = Paste.objects.filter(source=Paste.Source.MAIL, pasted_at__lt=cutoff)
     messages = Message.objects.filter(paste__in=old).filter(
         ~Q(text="") | ~Q(ai={}) | Q(draft__has_key="text")
@@ -75,4 +83,19 @@ def _pastes(cutoff: datetime) -> int:
     for m in messages.only("pk", "draft"):
         draft = {k: m.draft[k] for k in DRAFT_KEEP if k in m.draft}
         Message.objects.filter(pk=m.pk).update(text="", draft=draft, ai={})
+    _ledger(old)
+    ids = Message.objects.filter(paste__in=old).values_list("pk", flat=True)
+    runs = AiRun.objects.filter(input_ref__in=[f"message:{pk}" for pk in ids])
+    runs.exclude(input_text="", output__isnull=True).update(input_text="", output=None)
     return old.exclude(text="").update(text="")
+
+
+def _ledger(old: QuerySet[Paste]) -> None:
+    """원장 줄에서 칸 값을 지운다 — 줄·action·시각·actor 와 `LEDGER_KEEP` 키는 남는다."""
+    entries = LedgerEntry.objects.filter(paste__in=old, action__in=LEDGER_SCRUB)
+    for e in entries.only("pk", "data"):
+        data = {k: v for k, v in (e.data or {}).items() if k in LEDGER_KEEP}
+        if "handoffs" in (e.data or {}):  # 넘길 곳만, 까닭 글은 뺀다
+            data["handoffs"] = [{"to": h.get("to", "")} for h in e.data["handoffs"]]
+        if data != e.data:
+            LedgerEntry.objects.filter(pk=e.pk).update(data=data)

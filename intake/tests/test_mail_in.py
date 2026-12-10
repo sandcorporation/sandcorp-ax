@@ -28,7 +28,7 @@ from intake.models import FlowDef, FlowSettings, LedgerEntry, MailHead, Message,
 from mailgate import inbound
 from mailgate.fake import inbound_body, sign
 from mailgate.models import FilteredMail, ForwardingConfirmation
-from mailgate.triage import Reason
+from mailgate.triage import Reason, sender_hash
 
 T0 = datetime(2026, 12, 10, 1, 0, tzinfo=UTC)
 SECRET = "test-only-mail-webhook-secret"
@@ -143,6 +143,7 @@ def test_scenario_4_inquiry_becomes_case_without_waiting_for_ai(
         jobs = list(Outbox.objects.filter(topic=intake_ai.TOPIC).values_list("status", flat=True))
         runs = AiRun.objects.count()
     assert (head.sender, head.manual, pasted.actor_id) == (CUSTOMER, False, None)
+    assert head.sender_hash == sender_hash(CUSTOMER)  # 걸러낸 줄(`FilteredMail`)과 같은 함수
     # 응답 전에 AI 를 부르지 않았다 — 워커 일감만 남았다.
     assert (jobs, runs) == ([Outbox.Status.PENDING], 0)
     page = a.client.get(a.url(f"w/{KEY}/")).content.decode()

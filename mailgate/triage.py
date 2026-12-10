@@ -6,16 +6,19 @@ DB·네트워크 없는 순수 함수다. 테넌트 문맥(`Context`)은 부르�
 
 from __future__ import annotations
 
-import hashlib
 import re
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Literal
 
+from django.conf import settings
+from django.utils.crypto import salted_hmac
+
 from mailgate.service import InboundMail
 
 type Kind = Literal["confirmation", "filtered", "manual", "inquiry"]
 
+HASH_SALT = "mailgate.triage.sender_hash"
 FORWARDING_SENDERS = frozenset({"forwarding-noreply@google.com"})
 """전달 확인 메일을 보내는 알려진 주소."""
 
@@ -92,8 +95,10 @@ def address(value: str) -> str:
 
 
 def sender_hash(sender: str) -> str:
-    """보낸 이 해시 — 걸러낸 줄·시간당 수 세기에 쓴다."""
-    return hashlib.sha256(address(sender).encode()).hexdigest()
+    """보낸 이 해시 — 걸러낸 줄·시간당 수 세기에 쓴다. 키 있는 HMAC(소문자 주소)이라 주소 목록을
+    돌려 대조해도 키 없이는 되찾지 못한다. 키는 `AX_MAIL_SENDER_HASH_KEY`, 비면 `SECRET_KEY`."""
+    key = settings.AX_MAIL_SENDER_HASH_KEY or settings.SECRET_KEY
+    return salted_hmac(HASH_SALT, address(sender), secret=key, algorithm="sha256").hexdigest()
 
 
 def _message_id(value: str) -> str:
