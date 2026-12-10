@@ -13,6 +13,7 @@ from sandcorp_kit.core.models import Tenant
 
 from intake import shell
 from intake.flow_settings import FOCUS
+from slack import cards
 from slack.link import BACK_KEY
 from slack.models import SlackChannels
 
@@ -36,6 +37,7 @@ def back(request: HttpRequest) -> HttpResponse:
             channels = SlackChannels.current()
             channels.connected_by = request.user
             channels.save()
+            cards.post_backlog()  # 끊긴 동안 온 확인 대기 건
         shell.notify(request, CONNECTED, focus=FOCUS)
     else:
         shell.notify(request, REFUSED.get(request.GET.get("reason", ""), SLACK_ERROR), focus=FOCUS)

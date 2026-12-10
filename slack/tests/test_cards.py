@@ -338,3 +338,28 @@ def test_no_channel_or_connection_means_no_card(a: Seat) -> None:
     _paste(other)
     with with_tenant(other.tenant):
         assert not SlackCard.objects.exists()
+
+
+def test_backlog_sends_recent_twenty_and_one_more_card(a: Seat) -> None:
+    """다시 연결 뒤 밀린 건이 20 을 넘으면 최근 20장 + 「외 M건은 웹에서」 하나(#154)."""
+    with with_tenant(a.tenant):
+        SlackChannels.objects.update(work_channel_id="")  # 끊긴 동안처럼 카드 없이 쌓인다
+    who = ("선우길", "반영순")  # 같은 사람이 잇달아 쓰면 한 건이 된다
+    lines = "\n".join(f"[{who[i % 2]}] [오전 5:{i:02d}] 상토 삼십포" for i in range(23))
+    old = _paste(a, BATCH.split("\n")[0] + "\n" + "[반영순] [오전 4:00] 진딧물약 세병", at=0)
+    stale = old[0]
+    messages = _paste(a, BATCH.split("\n")[0] + "\n" + lines, at=60 * 24 * 31)
+    with with_tenant(a.tenant):
+        SlackChannels.objects.update(work_channel_id=WORK)
+        with use_clock(_at(60 * 24 * 31 + 1)):
+            assert cards.post_backlog() == 20
+        carded = set(SlackCard.objects.filter(target_kind=CASE).values_list("target_id", flat=True))
+        (more,) = SlackCard.objects.filter(target_kind=cards.BACKLOG)
+    fresh = [m.pk for m in messages if m.pk != stale.pk]
+    assert carded == set(fresh[-20:])  # 30일 지난 건은 넣지 않는다
+    with with_tenant(a.tenant):
+        assert Outbox.objects.filter(topic=posting.TOPIC_POST).count() == 21  # 기존 게시 길
+        view = cards.render_backlog(a.tenant, more.target_id)
+    blocks: Any = view.blocks
+    assert blocks[0]["text"]["text"] == "확인 필요 외 3건은 웹에서"
+    assert blocks[1]["elements"][0]["url"].endswith("/t/alpha/")

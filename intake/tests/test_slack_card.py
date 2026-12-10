@@ -149,8 +149,14 @@ def test_ai_limit_cards() -> None:
     assert button["url"] == "https://example.test/t/a/members/"
 
 
+def test_backlog_card() -> None:
+    card = sc.backlog_card(3)
+    assert (card.lines, card.buttons) == (("확인 필요 외 3건은 웹에서",), ("open",))
+
+
 def _every_card() -> list[Shape]:
     cards = [sc.limit_card(p, "2026-04", cost="$1.00", limit="$2.00") for p in (80, 100)]
+    cards.append(sc.backlog_card(3))
     for kind in ("failed", "mismatch"):
         cards += [sc.write_card("x", kind, "y"), sc.write_card("x", kind, "y", resolved=True)]
     for state, missing, button in TABLE:

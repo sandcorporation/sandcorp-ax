@@ -171,6 +171,12 @@ def limit_card(percent: Literal[80, 100], month: str, *, cost: str, limit: str) 
     return Shape((escape(status), escape(detail)), ("open",), status)
 
 
+def backlog_card(more: int) -> Shape:
+    """다시 연결 뒤 카드로 다 보내지 않은 확인 대기 건 수 + [웹에서 열기]."""
+    status = f"확인 필요 외 {more}건은 웹에서"
+    return Shape((escape(status),), ("open",), status)
+
+
 def status_line(card: Shape) -> str:
     return card.status
 
