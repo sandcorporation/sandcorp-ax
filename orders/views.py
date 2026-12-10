@@ -15,15 +15,28 @@ from sandcorp_kit.core.clock import now
 from accounts.access import member_page
 from intake.models import Printout
 from intake.views import tab_context
-from orders import dispatch, parser, reference, services
+from orders import dispatch
+from orders import prices as order_prices
 
 
 @member_page("intake.paste")
 def prices(request: HttpRequest, slug: str) -> HttpResponse:
-    ref = reference.current()
-    rows = [r for r in services.ledger_rows() if parser.needs_price(r)]
-    items = [(parser.row_summary(ref, r), parser.row_origin(r)) for r in rows]
-    return render(request, "orders/prices.html", tab_context(request, items))
+    error, status = "", 200
+    if request.method == "POST":
+        line_id, raw = request.POST.get("id", ""), request.POST.get("price", "").replace(",", "")
+        if not raw.strip().isdigit() or int(raw) <= 0:
+            error, status = "단가는 0보다 큰 원 단위 숫자로 넣습니다.", 400
+        else:
+            try:
+                order_prices.set_price(line_id, int(raw))
+            except order_prices.NotPriceable:
+                error, status = "그 줄에 단가를 넣을 수 없습니다. 목록을 새로 열어 봅니다.", 409
+            else:
+                return HttpResponseRedirect(
+                    reverse("orders:prices", kwargs={"slug": slug}), status=303
+                )
+    context = tab_context(request, order_prices.items()) | {"error": error}
+    return render(request, "orders/prices.html", context, status=status)
 
 
 def _day(raw: str | None) -> date:
