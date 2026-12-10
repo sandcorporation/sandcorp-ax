@@ -1,4 +1,4 @@
-"""관리자 「흐름 설정」 화면(`flow.manage`). 지금은 Slack 칸 하나.
+"""관리자 「흐름 설정」 화면(`flow.manage`). Slack 칸과 메일 업무마다 메일 칸.
 
 화면은 칸(panel)의 목록이다. 칸마다 문맥을 만드는 함수와 POST 동작(`action`)을 둔다 —
 새 칸은 `_panels` 에 문맥을, `ACTIONS` 에 동작을 더한다.
@@ -13,9 +13,11 @@ from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect
 from django.shortcuts import render
 
 from accounts.access import member_page
-from intake import flows, shell, slack_link
+from intake import flows, mail_settings, shell, slack_link
+from intake.mail_settings import MailPanel
 from intake.models import FlowSettings
 from intake.slack_link import Channel, ChannelsUnavailable, Connection
+from mailgate import inbound
 
 UNREADABLE = "채널 목록을 읽지 못했습니다."
 NO_APP_CHANNEL = "앱을 초대한 채널이 없습니다."
@@ -152,18 +154,71 @@ def _disconnect(request: HttpRequest, settings: FlowSettings) -> HttpResponse:
     return HttpResponseRedirect(request.path, status=303)
 
 
+def _mail_invalid(
+    request: HttpRequest, settings: FlowSettings, key: str, errors: dict[str, str]
+) -> HttpResponse:
+    draft = {"inquiry": request.POST.get("inquiry", ""), "staff": request.POST.get("staff", "")}
+    mail = mail_settings.panels(key, draft if "inquiry" in request.POST else None)
+    for p in mail:
+        if p.d.key == key:
+            p.errors = errors
+    return _page(request, settings, mail=mail, status=400)
+
+
+def _mail_save(request: HttpRequest, settings: FlowSettings) -> HttpResponse:
+    d, mine = mail_settings.mail_flow(request.POST.get("flow", ""))
+    inquiry, staff, errors = mail_settings.check_addresses(
+        request.POST.get("inquiry", ""), request.POST.get("staff", "")
+    )
+    if not inquiry and mine.enabled:
+        errors.setdefault("inquiry", mail_settings.NEED_INQUIRY)
+    if errors:
+        return _mail_invalid(request, settings, d.key, errors)
+    mine.inquiry_address, mine.staff_addresses = inquiry, staff
+    mine.save()
+    shell.notify(request, "저장했습니다")
+    return HttpResponseRedirect(request.path, status=303)
+
+
+def _mail_switch(request: HttpRequest, settings: FlowSettings) -> HttpResponse:
+    d, mine = mail_settings.mail_flow(request.POST.get("flow", ""))
+    on = request.POST.get("on") == "1"
+    if on and not mine.inquiry_address:
+        return _mail_invalid(request, settings, d.key, {"inquiry": mail_settings.NEED_INQUIRY})
+    mine.enabled = on
+    mine.save()
+    shell.notify(request, f"{d.name} {'켰습니다' if on else '껐습니다'}")
+    return HttpResponseRedirect(request.path, status=303)
+
+
+def _mail_reissue(request: HttpRequest, settings: FlowSettings) -> HttpResponse:
+    d, _ = mail_settings.mail_flow(request.POST.get("flow", ""))
+    new = inbound.reissue(d.key)
+    shell.notify(request, f"새 받는 주소를 발급했습니다. {new.address}")
+    return HttpResponseRedirect(request.path, status=303)
+
+
 ACTIONS: dict[str, Callable[[HttpRequest, FlowSettings], HttpResponse]] = {
     "channels": _channels,
     "reload": _reload,
     "connect": _connect,
     "disconnect": _disconnect,
+    "mail_save": _mail_save,
+    "mail_switch": _mail_switch,
+    "mail_reissue": _mail_reissue,
 }
 
 
 def _page(
-    request: HttpRequest, settings: FlowSettings, slack: SlackPanel | None = None, status: int = 200
+    request: HttpRequest,
+    settings: FlowSettings,
+    slack: SlackPanel | None = None,
+    status: int = 200,
+    *,
+    mail: list[MailPanel] | None = None,
 ) -> HttpResponse:
     context = shell.context(request, "flow_settings") | {
+        "mail": mail if mail is not None else mail_settings.panels(),
         "slack": slack or slack_panel(settings),
         "unreadable": UNREADABLE,
         "no_app_channel": NO_APP_CHANNEL,

@@ -8,8 +8,6 @@
 from __future__ import annotations
 
 import re
-import secrets
-import string
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -20,19 +18,18 @@ from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect
 from django.shortcuts import get_object_or_404, render
 from django.urls import reverse
 from sandcorp_kit.core.clock import now
-from sandcorp_kit.core.context import current_tenant, with_tenant
+from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.core.models import Tenant
 
 from accounts.access import operator_page
 from intake import flows
 from intake.models import FlowDef, FlowSettings
+from mailgate import inbound
 from mailgate import service as mail
-from mailgate.models import InboundAddress
 
 KEY_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 TYPES = (("short", "짧은 글"), ("long", "긴 글"), ("list", "값 목록"))
 NOT_CONNECTED = "연결 안 됨"
-ADDRESS_CHARS = string.ascii_lowercase + string.digits
 SAVED_KEY = "ax_def_saved"
 
 
@@ -175,17 +172,6 @@ def _fields(rows: list[Row], before: list[dict[str, Any]]) -> list[dict[str, Any
     return out
 
 
-def issue_address(flow_key: str) -> InboundAddress:
-    """받는 주소 `<slug>-<무작위 8자>@<도메인>` 발급(문맥 테넌트). 주소 유일은 DB 제약이 지킨다."""
-    tail = "".join(secrets.choice(ADDRESS_CHARS) for _ in range(8))
-    address = f"{current_tenant().slug}-{tail}@{settings.AX_MAIL_INBOUND_DOMAIN}"
-    return InboundAddress.objects.create(flow=flow_key, address=address)
-
-
-def active_address(flow_key: str) -> InboundAddress | None:
-    return InboundAddress.objects.filter(flow=flow_key, retired_at=None).first()
-
-
 @transaction.atomic
 def save(draft: Draft, editing: FlowDef | None = None) -> FlowDef:
     """검사를 마친 값을 저장. 새 정의는 꺼짐으로, 메일로 받으면 받는 주소가 없을 때 발급."""
@@ -205,8 +191,8 @@ def save(draft: Draft, editing: FlowDef | None = None) -> FlowDef:
     d.save()
     if editing is None:
         FlowSettings.objects.create(flow=d.key, enabled=False)
-    if source == FlowDef.Source.MAIL and active_address(d.key) is None:
-        issue_address(d.key)
+    if source == FlowDef.Source.MAIL and inbound.active(d.key) is None:
+        inbound.issue(d.key)
     return d
 
 
@@ -323,7 +309,7 @@ def show_def(request: HttpRequest, slug: str, key: str) -> HttpResponse:
             "source": next((c.label for c in sources() if c.value == draft.source), ""),
             "target": next((c.label for c in targets() if c.value == draft.target), ""),
             "settings": FlowSettings.current(d.key),
-            "address": active_address(d.key),
+            "address": inbound.active(d.key),
             "flows": flow_rows(),
             "saved": request.session.pop(SAVED_KEY, ""),
         }

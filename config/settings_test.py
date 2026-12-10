@@ -17,6 +17,7 @@ AX_HELPER_ISSUER = "https://machines.example.test"
 AX_FAKE_HELPER = True
 AX_MAIL_SERVICE = "fake"
 AX_MAIL_INBOUND_DOMAIN = "in.example.test"
+AX_MAIL_FROM = "reply@example.test"
 HELPER_AUDIENCE = "https://ax.example.test/helper/"
 
 SANDCORP_KIT = {

@@ -1,4 +1,4 @@
-"""웹훅 재전송 막기와 가짜 서비스의 보낸 메일함(테넌트 밖, 서비스 단위)과 받는 주소(테넌트×업무)."""
+"""웹훅 재전송 막기, 가짜 서비스의 보낸 메일함(테넌트 밖), 받는 주소·걸러낸 메일(테넌트)."""
 
 from django.db import models
 from sandcorp_kit.core.clock import now
@@ -51,3 +51,18 @@ class InboundAddress(TenantScoped):
 
     def __str__(self) -> str:
         return self.address
+
+
+class FilteredMail(TenantScoped):
+    """걸러낸 메일 한 통 — 시각·이유·보낸 이 해시만 남긴다(본문·주소 없음)."""
+
+    flow = models.CharField(max_length=32)
+    at = models.DateTimeField(default=now, db_index=True)
+    reason = models.CharField(max_length=20)  # `mailgate.triage.Reason`
+    sender_hash = models.CharField(max_length=64)
+
+    class Meta:
+        ordering = ("-at", "-id")
+
+    def __str__(self) -> str:
+        return f"{self.flow} {self.reason} {self.at:%m-%d %H:%M}"

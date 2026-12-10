@@ -2,6 +2,7 @@
 {% block main %}
 <div class="sc-page-head"><div><h1 class="sc-page-head-title">{{ page_title }}</h1></div></div>
 <div class="ax-cols">
+{% for m in mail %}{% include "intake/_mail_panel.html" %}{% endfor %}
 {% include "intake/_slack_panel.html" %}
 </div>
 {% endblock %}

@@ -185,6 +185,9 @@ class FlowSettings(TenantScoped):
     slack_channel_name = models.CharField(max_length=80, blank=True)
     slack_admin_channel_id = models.CharField(max_length=32, blank=True)
     slack_admin_channel_name = models.CharField(max_length=80, blank=True)
+    # 메일 업무(관리자 「흐름 설정」): 고객사 문의 주소, 수동 전달을 받을 직원 주소 목록.
+    inquiry_address = models.EmailField(blank=True)
+    staff_addresses = models.JSONField(default=list, blank=True)
 
     class Meta:
         constraints = [  # noqa: RUF012 — Django Meta

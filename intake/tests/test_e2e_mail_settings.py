@@ -1,0 +1,69 @@
+"""흐름 설정 메일 칸 e2e: 키보드만으로 주소 저장·복사·다시 발급 창, 390px 가로 스크롤 없음(#89)."""
+
+from __future__ import annotations
+
+from collections.abc import Generator
+
+import pytest
+from playwright.sync_api import Page, expect
+from pytest_django.live_server_helper import LiveServer
+from sandcorp_kit.core.context import with_tenant
+
+from accounts.testing import Seat, seat
+from intake import slack_link
+from intake.models import FlowDef, FlowSettings
+from intake.tests.slack_fake import FakeSlack
+from mailgate import inbound
+
+pytestmark = [pytest.mark.e2e, pytest.mark.timeout(3, func_only=True)]
+
+
+@pytest.fixture
+def admin(transactional_db: None) -> Generator[Seat]:
+    old = slack_link.use(FakeSlack())
+    who = seat("alpha", role="admin")
+    with with_tenant(who.tenant):
+        FlowDef.objects.create(
+            key="quote_mail", name="견적 문의", source="mail", target="mail_reply"
+        )
+        FlowSettings(flow="quote_mail", enabled=False).save()
+        inbound.issue("quote_mail")
+    yield who
+    slack_link.use(old)
+
+
+def test_keyboard_only_mail_panel_at_390px(
+    page: Page, live_server: LiveServer, admin: Seat
+) -> None:
+    page.context.add_cookies(
+        [{"name": "sessionid", "value": admin.client.cookies["sessionid"].value,
+          "url": live_server.url}]
+    )  # fmt: skip
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(admin.url("settings/flow/"))
+    page.wait_for_load_state("load")
+    wide = page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
+    assert wide <= 0, f"가로 스크롤 {wide}px"
+
+    form = page.get_by_role("form", name="견적 문의 주소")
+    form.get_by_role("textbox", name="문의 주소").focus()
+    page.keyboard.type("help@example.com")
+    page.keyboard.press("Tab")
+    expect(form.get_by_role("textbox", name="직원 주소")).to_be_focused()
+    page.keyboard.type("kim@example.com")
+    page.keyboard.press("Tab")
+    expect(form.get_by_role("button", name="저장")).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(page.locator(".sc-savebar-text")).to_have_text("저장했습니다")
+
+    page.get_by_role("button", name="받는 주소 복사").focus()
+    page.keyboard.press("Enter")
+    expect(page.locator("[data-say]")).to_have_text("복사했습니다")
+    page.keyboard.press("Tab")
+    expect(page.get_by_role("button", name="다시 발급")).to_be_focused()
+    page.keyboard.press("Enter")
+    dialog = page.get_by_role("dialog", name="받는 주소를 다시 발급할까요?")
+    expect(dialog).to_be_visible()
+    expect(dialog.get_by_role("button", name="취소")).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(dialog).to_be_hidden()

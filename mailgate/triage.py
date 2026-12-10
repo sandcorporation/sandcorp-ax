@@ -41,6 +41,7 @@ class Reason(StrEnum):
     NOT_FORWARDED = "not_forwarded"
     DAILY_LIMIT = "daily_limit"
     HOURLY_LIMIT = "hourly_limit"
+    RETIRED = "retired"  # 다시 발급으로 무효가 된 받는 주소(받는 주소 단계, triage 밖)
 
     @property
     def label(self) -> str:
@@ -59,6 +60,7 @@ _LABELS = {
     Reason.NOT_FORWARDED: "전달 경로 아님",
     Reason.DAILY_LIMIT: "하루 상한",
     Reason.HOURLY_LIMIT: "시간당 상한",
+    Reason.RETIRED: "옛 받는 주소",
 }
 
 

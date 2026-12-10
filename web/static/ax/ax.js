@@ -88,3 +88,22 @@ document.addEventListener("click", (event) => {
   const drawer = document.getElementById(opener.dataset.open);
   if (drawer instanceof HTMLDialogElement) drawer.showModal();
 });
+
+// 복사 단추(data-copy): 값을 클립보드에 넣고 화면 낭독기에 「복사했습니다」.
+document.addEventListener("click", async (event) => {
+  const button = event.target instanceof Element && event.target.closest("[data-copy]");
+  if (!button) return;
+  try {
+    await navigator.clipboard.writeText(button.dataset.copy);
+  } catch {
+    // 클립보드를 못 써도 값은 화면에 있다.
+  }
+  const live = document.querySelector("[data-say]");
+  if (live) {
+    live.textContent = "";
+    requestAnimationFrame(() => {
+      live.textContent = "복사했습니다";
+    });
+  }
+  button.textContent = "복사함";
+});
