@@ -8,5 +8,6 @@
 !intake
 !orders
 !connector
+!axhelper
 **/__pycache__
 **/tests
