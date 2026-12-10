@@ -6,6 +6,7 @@ from __future__ import annotations
 import ast
 from datetime import datetime, timedelta
 
+from sandcorp_kit.ai.models import AiRun
 from sandcorp_kit.core.clock import FixedClock, use_clock
 from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.jobs import registry, runner
@@ -15,6 +16,7 @@ from accounts.testing import Seat
 from connector.models import ReplyMail, Write
 from connector.tests.test_reply_failures import _sent
 from connector.tests.test_reply_mail import _case
+from intake import retention
 from intake.models import LedgerEntry, MailHead, Message, Paste
 from intake.tests import test_mail_in
 from intake.tests.test_mail_in import CUSTOMER, KEY, T0, _mail, _post
@@ -57,7 +59,7 @@ def test_old_mail_and_reply_lose_body_and_address_state_and_ledger_stay(
     _later(a, newer, 30)
     _post(_mail(b))  # 다른 테넌트의 같은 시각 건
     with with_tenant(a.tenant):
-        ledger = list(LedgerEntry.objects.values_list("pk", "action", "data"))
+        ledger = list(LedgerEntry.objects.values_list("pk", "action", "at", "actor"))
         FilteredMail.objects.create(flow=KEY, at=T0, reason="bulk", sender_hash="h")
         FilteredMail.objects.create(flow=KEY, at=T0 + 85 * DAY, reason="bulk", sender_hash="h")
         ForwardingConfirmation.objects.create(flow=KEY, at=T0, code="123")
@@ -90,7 +92,7 @@ def test_old_mail_and_reply_lose_body_and_address_state_and_ledger_stay(
         assert (reply.to, reply.subject, reply.text, reply.reason) == ("", "", "", "")
         assert (reply.write.status, reply.sent_at, reply.edition) == ("sent", T0, 1)
         assert reply.write_id == write.pk and Write.objects.count() == 1
-        assert list(LedgerEntry.objects.values_list("pk", "action", "data")) == ledger
+        assert list(LedgerEntry.objects.values_list("pk", "action", "at", "actor")) == ledger
         # 90일 안 된 두 번째 건은 그대로.
         assert new.text and "상토 5포" in new.paste.text and new.draft.get("text")
         assert MailHead.objects.get(paste_id=new.paste_id).sender == CUSTOMER
@@ -109,3 +111,39 @@ def test_old_mail_and_reply_lose_body_and_address_state_and_ledger_stay(
         assert a.client.get(a.url(f"w/{KEY}/writes/")).status_code == 200
         assert a.client.get(a.url("report/")).status_code == 200
         assert a.client.get(a.url("settings/flow/")).status_code == 200
+
+
+def test_old_ledger_lines_lose_field_values_and_ai_run_its_input_and_output(
+    desk: tuple[Seat, Seat],
+) -> None:
+    """원장 줄은 남기되(줄·action·시각·actor) 칸 값 — 확인한 칸, AI 가 찾은 칸, 다시 보낸 주소 —
+    과 그 건의 AI 실행 입력·출력은 비운다."""
+    a, _ = desk
+    write = _sent(a)
+    A = LedgerEntry.Action
+    with with_tenant(a.tenant):
+        message = write.message
+        run = AiRun.objects.create(
+            purpose="intake.fields", provider="fake", model="fake", input_digest="d",
+            input_ref=f"message:{message.pk}", input_text="상토 3포 보내 주세요",
+            output={"json": {"customer": "홍길동"}}, status=AiRun.Status.OK,
+        )  # fmt: skip
+        on = {"at": T0, "actor_id": a.user.pk, "paste_id": message.paste_id, "message": message}
+        found = {"run": run.pk, "status": "ok", "cost_usd": "0", "asked": ["customer"]}
+        LedgerEntry.objects.create(
+            action=A.AI_SUGGESTED, data={**found, "found": {"customer": "홍길동"}}, **on
+        )
+        LedgerEntry.objects.create(action=A.REPLY_RESENT, data={"edition": 1, "to": CUSTOMER}, **on)
+        confirmed = LedgerEntry.objects.get(action=A.CONFIRMED).data
+        assert set(confirmed) - retention.LEDGER_KEEP - {"handoffs"}  # 확인한 칸 값이 들어 있다
+        lines = list(LedgerEntry.objects.values_list("pk", "action", "at", "actor"))
+
+    _run(a, T0 + 91 * DAY)
+    with with_tenant(a.tenant):
+        assert list(LedgerEntry.objects.values_list("pk", "action", "at", "actor")) == lines
+        kept = LedgerEntry.objects.get(action=A.CONFIRMED).data
+        assert kept == {k: confirmed[k] for k in ("writes", "done", "via")} | {"handoffs": []}
+        assert LedgerEntry.objects.get(action=A.AI_SUGGESTED).data == found
+        assert LedgerEntry.objects.get(action=A.REPLY_RESENT).data == {"edition": 1}
+        run.refresh_from_db()
+        assert (run.input_text, run.output, run.status) == ("", None, AiRun.Status.OK)
