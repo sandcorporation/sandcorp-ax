@@ -18,7 +18,7 @@ from sandcorp_kit.core.clock import now, use_clock
 from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.core.models import Membership, Outbox
 from sandcorp_kit.perm.models import RoleAssignment
-from sandcorp_kit.slack import fake, receive, service, signing
+from sandcorp_kit.slack import fake, receive, replies, service, signing
 from sandcorp_kit.slack.models import SlackCard
 
 from accounts.models import Invite
@@ -42,6 +42,8 @@ from slack.tests.test_cards import (
 )
 
 SECRET = "test-only-slack-signing-secret"
+# kit 는 Slack 의 응답 주소(hooks.slack.com)만 싣는다 — 가짜 어댑터라 바깥으로 나가지 않는다.
+RESPONSE_URL = "https://hooks.slack.com/actions/T0ALPHA/1/x"
 TEAM = "T0ALPHA"
 STAFF = "U0STAFF"
 _triggers = itertools.count(1)
@@ -89,6 +91,7 @@ def _press(
     ts: str | None = None,
     trigger: str | None = None,
     at: float = 3,
+    response_url: str = "https://hooks.slack.example.test/actions/1",  # kit 가 싣지 않는 주소
 ) -> int:
     """누른 사람의 Slack 사용자 `user` 가 `m` 카드의 `button` 을 누른다. 일꾼까지 돌린다."""
     with with_tenant(who.tenant):
@@ -100,7 +103,7 @@ def _press(
         "channel": {"id": channel or card.channel},
         "message": {"ts": ts or card.ts},
         "trigger_id": trigger or f"tr-{next(_triggers)}",
-        "response_url": "https://hooks.slack.example.test/actions/1",
+        "response_url": response_url,
         "actions": [{"action_id": f"ax:{button}", "value": m.pk}],
     }
     body = urlencode({"payload": json.dumps(payload)}).encode()
@@ -137,7 +140,7 @@ def _updates(who: Seat, m: Message) -> int:
     return _card(who, m).updates
 
 
-def _unchanged(who: Seat, m: Message) -> None:
+def _unchanged(who: Seat, m: Message, *, updates: int = 0) -> None:
     with with_tenant(who.tenant):
         assert Message.objects.get(pk=m.pk).state == Message.State.PENDING
         assert not LedgerEntry.objects.filter(
@@ -145,7 +148,7 @@ def _unchanged(who: Seat, m: Message) -> None:
             action__in=(LedgerEntry.Action.CONFIRMED, LedgerEntry.Action.HELD),
         ).exists()
         assert not Write.objects.filter(message_id=m.pk).exists()
-    assert _updates(who, m) == 0
+    assert _updates(who, m) == updates
 
 
 # ── 시나리오 5: [확인] ─────────────────────────────────────────────────────────────────
@@ -198,13 +201,9 @@ def test_confirm_with_blank_tells_fill_on_web(a: Seat) -> None:
         Message.objects.filter(pk=m.pk).update(draft={**m.draft, "customer": {"code": None}})
     _press(a, first, "confirm")
     assert _said() == ["웹에서 채우세요"]
-    _unchanged(a, first)
+    _unchanged(a, first, updates=1)  # 건은 그대로, 카드는 빈 칸 꼴로 다시 그린다
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="kit v0.12.0: 처리기가 본인 답과 카드 다시 그리기를 함께 낼 길이 없다(거부는 롤백)",
-)
 def test_confirm_with_blank_redraws_blank_shape(a: Seat) -> None:
     first, _ = _cards_up(a)
     with with_tenant(a.tenant):
@@ -368,10 +367,6 @@ def test_link_buttons_change_nothing(a: Seat) -> None:
     assert _state(a, first) == Message.State.PENDING
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="kit v0.12.0: 처리기가 돌아오면 kit 가 늘 다시 그린다 — 그리지 않을 길이 없다",
-)
 def test_link_buttons_do_not_redraw(a: Seat) -> None:
     first, _ = _cards_up(a)
     _press(a, first, "open")
@@ -381,12 +376,19 @@ def test_link_buttons_do_not_redraw(a: Seat) -> None:
 # ── 끊긴 설치 ────────────────────────────────────────────────────────────────────────
 
 
-@pytest.mark.xfail(strict=True, reason="sandcorp-kit#351: 끊긴 설치의 단추에 답할 길이 없다")
-def test_button_after_disconnect_says_disconnected(a: Seat) -> None:
+def test_button_after_disconnect_says_disconnected(
+    a: Seat, django_capture_on_commit_callbacks: Any
+) -> None:
     first, _ = _cards_up(a)
-    with with_tenant(a.tenant), use_clock(_at(2)):
+    with (
+        with_tenant(a.tenant),
+        use_clock(_at(2)),
+        django_capture_on_commit_callbacks(execute=True),
+    ):
         from sandcorp_kit.core.ops import system_principal
 
         service.disconnect(system_principal("cli:test", "cli"))
-    _press(a, first, "confirm")
-    assert _said() == ["연결이 끊겼습니다"]
+    assert ("auth.revoke", "", "") in fake.CALLS  # 끊기가 커밋된 뒤 토큰을 폐기한다
+    _press(a, first, "confirm", response_url=RESPONSE_URL)
+    assert [r.text for r in fake.RESPONSES] == [replies.text("DISCONNECTED")]
+    assert _state(a, first) == Message.State.PENDING

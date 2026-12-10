@@ -12,7 +12,8 @@
   카드 대상 id 가 `<달>:<퍼센트>` 라 kit 카드 줄의 (테넌트·종류·대상) 유일 제약이 한 번을 지킨다.
 - `handle_case`(kit 단추 처리기): [확인]은 공용 `confirm_draft(via=slack)`, [보류]는 웹 보류와
   같다. 사람 잇기·카드 줄 찾기(채널·ts)·테넌트는 kit 가 한 뒤 부른다. 권한은 이어진 멤버십의
-  스코프로 본다. 거부 글은 kit 가 누른 사람에게만 보인다.
+  스코프로 본다. 거부 글·본인 답(`CardResult.reply`)은 kit 가 누른 사람에게만 보인다. 웹으로 가는
+  단추는 `UNCHANGED` — 카드를 다시 그리지 않는다.
 
 모두 부르는 쪽 트랜잭션에서 kit 의 카드 줄·Outbox 줄만 쌓는다. 연결이 없거나 업무 채널이 비면
 아무 일 없다.
@@ -33,8 +34,14 @@ from sandcorp_kit.core.errors import NotFound, NotPermitted, Rejected
 from sandcorp_kit.core.models import Outbox, Tenant
 from sandcorp_kit.core.principal import Principal
 from sandcorp_kit.core.scopes import has_scope
-from sandcorp_kit.slack import conf, posting, replies, service
-from sandcorp_kit.slack.cards import CardAction, CardView, register_card_kind
+from sandcorp_kit.slack import conf, posting, service
+from sandcorp_kit.slack.cards import (
+    UNCHANGED,
+    CardAction,
+    CardResult,
+    CardView,
+    register_card_kind,
+)
 from sandcorp_kit.slack.models import SlackCard, SlackInstallation
 
 from connector.models import Write
@@ -58,7 +65,6 @@ SYSTEM = Principal(iss="kit:system", sub="ax.slack", kind="system", via="job", d
 LIVE = (Outbox.Status.PENDING, Outbox.Status.SENDING)
 SCOPE = "intake.confirm"  # 웹 확인·보류 화면과 같은 스코프
 NO_PERMISSION = "권한이 없습니다"
-NOT_LINKED = "AX 계정과 같은 메일의 Slack 계정이 아닙니다"  # 사람 잇기 거부(게스트 말고)
 FAILED = "처리하지 못했습니다."
 # kit 가 처리기 뒤에 그 카드를 다시 그린다 — 처리 중인 건은 `refresh` 가 또 그리지 않는다.
 _pressing: ContextVar[str] = ContextVar("ax_slack_pressing", default="")
@@ -138,10 +144,10 @@ def _handling(message: Message) -> Iterator[None]:
         _pressing.reset(token)
 
 
-def handle_case(action: CardAction) -> str:
-    """[확인]·[보류] 한 번. DB 만 쓴다(카드 다시 그리기는 kit 가 같은 트랜잭션에 쌓는다)."""
+def handle_case(action: CardAction) -> str | CardResult:
+    """[확인]·[보류] 한 번. DB 만 쓴다(카드 다시 그리기·본인 답은 kit 가 같은 트랜잭션에 쌓는다)."""
     if action.action in LINKS:
-        return action.action  # 웹으로 가는 단추 — 할 일 없음
+        return UNCHANGED  # 웹으로 가는 단추 — 할 일 없음
     button: slack_card.Button
     if action.action == "confirm":
         button = "confirm"
@@ -159,21 +165,21 @@ def handle_case(action: CardAction) -> str:
     if step.effect == "already":
         return _mark_already(message)
     if step.effect == "fill":
-        raise Rejected(step.reply)
+        return CardResult(step.effect, step.reply)  # 빈 칸 — 카드는 빈 칸 꼴로 다시 그린다
     try:
         with _handling(message):
             if step.effect == "hold":
                 services.hold(message.pk, user)
             elif confirming.confirm_draft(message.pk, user, via="slack"):
-                raise Rejected(slack_card.FILL_ON_WEB)  # 누를 때 빈 칸이 생겼다
+                return CardResult("fill", slack_card.FILL_ON_WEB)  # 누를 때 빈 칸이 생겼다
     except services.AlreadyDecided:  # 읽은 뒤 누가 먼저 결정했다
         message.refresh_from_db()
         return _mark_already(message)
     return step.effect
 
 
-def handle_write(action: CardAction) -> str:
-    return action.action  # 쓰기 카드엔 웹으로 가는 단추뿐이다
+def handle_write(action: CardAction) -> CardResult:
+    return UNCHANGED  # 쓰기 카드엔 웹으로 가는 단추뿐이다
 
 
 def render_backlog(tenant: Tenant, target_id: str) -> CardView:
@@ -184,13 +190,11 @@ def render_backlog(tenant: Tenant, target_id: str) -> CardView:
     )
 
 
-def handle_limit(action: CardAction) -> str:
-    return action.action  # 한도·밀린 건 카드엔 웹으로 가는 단추뿐이다
+def handle_limit(action: CardAction) -> CardResult:
+    return UNCHANGED  # 한도·밀린 건 카드엔 웹으로 가는 단추뿐이다
 
 
 def register() -> None:
-    # kit v0.12.0 은 잇기 거부 글을 설정으로 받지 않는다 — 부를 때마다 읽는 상수를 바꾼다.
-    replies.NO_ACCOUNT = NOT_LINKED
     register_card_kind(CASE, prefix=slack_card.CASE_PREFIX, handle=handle_case, render=render_case)
     register_card_kind(WRITE, prefix=WRITE_PREFIX, handle=handle_write, render=render_write)
     register_card_kind(LIMIT, prefix=LIMIT_PREFIX, handle=handle_limit, render=render_limit)

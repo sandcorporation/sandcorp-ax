@@ -33,7 +33,7 @@ from intake.models import FlowDef, FlowSettings, Message, Paste
 from orders import reference
 from slack import cards, expiry
 from slack.cards import CASE, WRITE
-from slack.models import CardDrop, SlackChannels
+from slack.models import SlackChannels
 
 DATA = Path(__file__).parents[2] / "orders" / "tests" / "data" / "reference.json"
 T0 = datetime(2026, 4, 14, 0, 0, tzinfo=UTC)
@@ -355,8 +355,8 @@ def test_card_older_than_two_hours_is_dropped_not_dead(a: Seat) -> None:
     with with_tenant(a.tenant):
         row.refresh_from_db()
         assert row.status == Outbox.Status.DONE
+        assert row.last_error == "card_expired"
         assert expiry.dropped(T0) == 1
-        assert CardDrop.objects.get().topic == posting.TOPIC_POST
         message = Message.objects.get()
     # 버린 카드는 갱신이 와도 다시 그리지 않는다
     _act(a, message, "hold", at=300)

@@ -272,6 +272,8 @@ SANDCORP_KIT: dict[str, Any] = {
         "RETURN_URL": "/slack/back/",
         # 단추 유효기간(게시 시각 기준). 명세의 「2시간」은 카드 알림 재시도를 버리는 시간이다.
         "STALE_AFTER": "30d",
+        "CARD_EXPIRES_AFTER": "2h",  # 못 올린 카드 알림은 버린다(dead 아님)
+        "TEXTS": {"NO_ACCOUNT": "AX 계정과 같은 메일의 Slack 계정이 아닙니다"},  # 사람 잇기 거부
     },
     # 공급자에서 돌아오면 키트 콜백이 이 길로 보낸다(`intake.mailbox_link.back`).
     "MAILBOX": {
