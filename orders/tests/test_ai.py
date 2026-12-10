@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from django.core import mail
-from django.test import RequestFactory
+from django.test import RequestFactory, override_settings
 from sandcorp_kit.ai.llm import JSON, LlmResponse, Usage
 from sandcorp_kit.ai.providers import FakeProvider
 from sandcorp_kit.ai.slots import llm_provider
@@ -15,7 +15,7 @@ from sandcorp_kit.core.tenancy import session_principal
 from sandcorp_kit.perm.effective import with_scopes
 from sandcorp_kit.usage.limits import set_limit
 
-from accounts.testing import Seat, assert_isolated
+from accounts.testing import BROKEN_MAIL, Seat, assert_isolated
 from intake.models import FlowSettings, LedgerEntry, Message
 from orders import ai, parser, reference
 
@@ -151,3 +151,17 @@ def test_monthly_limit_per_tenant(two_tenants: tuple[Seat, Seat]) -> None:
     assert len(fake.requests) == 2
     assert _messages(b)[0].ai == {"customer": ["C001"]}
     assert _ledger(b, LedgerEntry.Action.AI_LIMITED) == []
+
+
+def test_limit_mail_failure_does_not_fail_the_paste(two_tenants: tuple[Seat, Seat]) -> None:
+    a, _ = two_tenants
+    _load(a)
+    with with_tenant(a.tenant):
+        set_limit(_principal(a), MONTHLY_COST_RULE, limit=100, reason="시험: 작은 한도")
+    with override_settings(EMAIL_BACKEND=BROKEN_MAIL):
+        _paste(a, FakeProvider())  # 303 이어야 한다
+    assert len(_messages(a)) == 3
+    (limited,) = _ledger(a, LedgerEntry.Action.AI_LIMITED)
+    assert (limited.data["mailed"], limited.data["mail_failed"]) == (False, True)
+    _paste(a, FakeProvider())  # 다음에 한도에 걸릴 때 다시 보낸다
+    assert len(mail.outbox) == 1

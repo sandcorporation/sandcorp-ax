@@ -12,7 +12,8 @@
 {% if rows %}
 <table>
 <thead><tr><th scope="col">메일</th><th scope="col">역할</th><th scope="col">상태</th></tr></thead>
-<tbody>{% for email, role, state in rows %}<tr><td>{{ email }}</td><td>{{ role }}</td><td>{{ state }}</td></tr>{% endfor %}</tbody>
+<tbody>{% for email, role, state, waiting in rows %}<tr><td>{{ email }}</td><td>{{ role }}</td><td>{{ state }}{% if waiting %}
+<form method="post" class="inline" aria-label="{{ email }} 초대 다시 보내기">{% csrf_token %}<input type="hidden" name="email" value="{{ email }}"><button type="submit" name="action" value="resend" class="plain" aria-label="{{ email }} 초대 메일 다시 보내기">다시 보내기</button></form>{% endif %}</td></tr>{% endfor %}</tbody>
 </table>
 {% else %}<p>사람이 없습니다.</p>{% endif %}
 <h2>흐름</h2>

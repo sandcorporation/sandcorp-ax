@@ -5,16 +5,28 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 from django.contrib.auth.models import User
+from django.core.mail.backends.base import BaseEmailBackend
+from django.core.mail.message import EmailMessage
 from django.test import Client
 from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.core.models import Tenant
 
 from accounts import members
 from accounts.models import Invite
+
+
+class BrokenMail(BaseEmailBackend):
+    """메일 서버가 응답하지 않는 메일 백엔드(`override_settings(EMAIL_BACKEND=BROKEN_MAIL)`)."""
+
+    def send_messages(self, email_messages: Sequence[EmailMessage]) -> int:
+        raise OSError("메일 서버 응답 없음")
+
+
+BROKEN_MAIL = "accounts.testing.BrokenMail"
 
 
 @dataclass

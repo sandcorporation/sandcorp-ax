@@ -5,7 +5,7 @@ from django.conf import settings
 from django.contrib.auth.models import User
 from django.contrib.auth.views import redirect_to_login
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect
-from django.shortcuts import redirect, render
+from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
 from sandcorp_kit.core.context import current_tenant
 from sandcorp_kit.core.models import Tenant
@@ -58,6 +58,13 @@ class TenantForm(forms.Form):
 
 @operator_page
 def ops_tenants(request: HttpRequest) -> HttpResponse:
+    if request.method == "POST" and request.POST.get("action") == "resend":
+        tenant = get_object_or_404(Tenant, slug=request.POST.get("tenant", ""))
+        made = members.first_admin_invite(tenant)
+        if made is None:
+            raise Http404
+        members.send_invite(made, request.build_absolute_uri("/"))
+        return HttpResponseRedirect(request.path, status=303)
     form = TenantForm(request.POST or None)
     if request.method == "POST" and form.is_valid():
         members.create_tenant(
@@ -68,7 +75,7 @@ def ops_tenants(request: HttpRequest) -> HttpResponse:
             home_url=request.build_absolute_uri("/"),
         )
         return HttpResponseRedirect(request.path, status=303)
-    tenants = Tenant.objects.order_by("name")
+    tenants = [(t, members.first_admin_invite(t)) for t in Tenant.objects.order_by("name")]
     return render(request, "accounts/ops_tenants.html", {"form": form, "tenants": tenants})
 
 
@@ -82,6 +89,12 @@ class InviteForm(forms.Form):
 
 @member_page("member.manage")
 def tenant_members(request: HttpRequest, slug: str) -> HttpResponse:
+    if request.method == "POST" and request.POST.get("action") == "resend":
+        made = members.open_invite(request.POST.get("email", ""))
+        if made is None:
+            raise Http404
+        members.send_invite(made, request.build_absolute_uri("/"))
+        return HttpResponseRedirect(request.path, status=303)
     form = InviteForm(request.POST or None)
     if request.method == "POST" and form.is_valid():
         try:

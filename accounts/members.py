@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from django.conf import settings
 from django.contrib.auth.models import AbstractBaseUser, User
-from django.core.mail import send_mail
 from django.db import transaction
 from sandcorp_kit.auth.social import SocialProfile
 from sandcorp_kit.core.clock import now
@@ -17,6 +16,7 @@ from sandcorp_kit.core.context import current_tenant, with_tenant
 from sandcorp_kit.core.models import Membership, Tenant
 from sandcorp_kit.perm.models import Role, RoleAssignment
 
+from accounts import mailing
 from accounts.models import Invite
 
 
@@ -129,15 +129,29 @@ def invite(email: str, role: str, by: AbstractBaseUser | None) -> Invite:
     return Invite.objects.create(email=email, role=role, invited_by_id=by.pk if by else None)
 
 
-def send_invite(invite: Invite, home_url: str) -> None:
+def send_invite(invite: Invite, home_url: str) -> bool:
+    """초대 메일. 실패해도 초대는 남는다 — 구성원·운영자 화면에서 다시 보낸다."""
     tenant = invite.tenant
-    send_mail(
+    return mailing.send(
         f"{tenant.name} AX 초대",
         f"{tenant.name}에서 {invite.get_role_display()}(으)로 초대했습니다.\n"
         f"이 메일 주소로 로그인하세요: {home_url}",
-        None,
         [invite.email],
+        target_type="accounts.invite",
+        target_id=invite.pk,
+        tenant_id=invite.tenant_id,
     )
+
+
+def open_invite(email: str) -> Invite | None:
+    """문맥 테넌트의 그 메일 열린 초대."""
+    return Invite.objects.filter(email=email.strip().lower(), accepted_at__isnull=True).first()
+
+
+def first_admin_invite(tenant: Tenant) -> Invite | None:
+    """그 테넌트의 아직 받아들이지 않은 소유자 초대(운영자 화면에서 다시 보내기)."""
+    with with_tenant(tenant):
+        return Invite.objects.filter(role=Invite.Role.OWNER, accepted_at__isnull=True).first()
 
 
 @transaction.atomic
@@ -149,12 +163,12 @@ def create_tenant(
     with with_tenant(tenant):
         made = invite(admin_email, Invite.Role.OWNER, by)
     if home_url:
-        transaction.on_commit(lambda: send_invite(made, home_url))
+        transaction.on_commit(lambda: send_invite(made, home_url), robust=True)
     return tenant
 
 
-def roster() -> list[tuple[str, str, str]]:
-    """문맥 테넌트의 (메일, 역할 이름, 상태 이름) — 초대한 사람과 들어온 사람."""
+def roster() -> list[tuple[str, str, str, bool]]:
+    """문맥 테넌트의 (메일, 역할 이름, 상태 이름, 열린 초대 있음) — 초대한 사람과 들어온 사람."""
     tenant = current_tenant()
     rows = Membership.objects.filter(tenant=tenant).select_related("user").order_by("user__email")
     roles = {
@@ -167,6 +181,7 @@ def roster() -> list[tuple[str, str, str]]:
             m.user.email,
             roles.get(m.pk) or waiting.get(m.user.email, ""),
             STATUS_LABEL.get(m.status, m.status),
+            m.user.email in waiting,
         )
         for m in rows
     ]
