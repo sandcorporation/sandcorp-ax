@@ -28,12 +28,14 @@ INSTALLED_APPS = [
     "sandcorp_kit.storage",
     "sandcorp_kit.ai",
     "sandcorp_kit.jobs",
+    "sandcorp_kit.slack",
     "web",
     "accounts",
     "intake",
     "orders",
     "connector",
     "mailgate",
+    "slack",
 ]
 
 MIDDLEWARE = [
@@ -124,6 +126,9 @@ ROLES = {
             "flow.manage",
             # 월 AI 비용 한도(키트 `set_limit`) — 설정 화면.
             "usage.manage",
+            # Slack 연결·채널 목록(키트 `kit_slack`) — 흐름 설정 화면.
+            "slack.manage",
+            "slack.read",
         ],
     },
     "staff": {"name": "직원", "scopes": ["intake.*"]},
@@ -192,6 +197,16 @@ _STORAGE_OPTIONS = (
     else {"ROOT": env.text("STORAGE_LOCAL_ROOT", str(BASE_DIR / "var" / "storage"))}
 )
 
+# Slack 앱(키트 `kit_slack`). 값은 배포 쪽 환경 변수 — 저장소에는 이름만 둔다.
+# Slack 앱 쪽 주소: Interactivity `/kit/slack/interactivity/`,
+# OAuth Redirect = SLACK_REDIRECT_URI(`/kit/slack/oauth/callback/`),
+# Event Subscriptions `/kit/slack/events/`(app_uninstalled·tokens_revoked).
+_SLACK_OPTIONS = {
+    "CLIENT_ID": env.text("SLACK_CLIENT_ID"),
+    "CLIENT_SECRET": env.text("SLACK_CLIENT_SECRET"),
+    "API_BASE": env.text("SLACK_API_BASE", "https://slack.com"),
+}
+
 # AI 후보 모델과 단가(USD/100만 토큰).
 _AI_MODEL = env.text("AI_MODEL", "claude-haiku-5-5")
 _AI_PRICE = {"input": "0.10", "output": "0.50", "cached": "0.01"}
@@ -234,13 +249,22 @@ SANDCORP_KIT: dict[str, Any] = {
     "USAGE": {"PRICES": {f"anthropic:{_AI_MODEL}": _AI_PRICE}},
     # 가짜 어댑터 허용 — 검토 환경만. 운영에서는 비운다.
     "ALLOW_FAKE": env.flag("KIT_ALLOW_FAKE"),
-    "SLOTS": {"storage.backend": _STORAGE_BACKEND, **_MAIL_SLOTS},
+    # 설치가 끝나면 키트 콜백이 이 길로 돌려보낸다(`slack.views.back`).
+    "SLACK": {
+        "SIGNING_SECRET": env.text("SLACK_SIGNING_SECRET"),
+        "REDIRECT_URI": env.text("SLACK_REDIRECT_URI"),
+        "RETURN_URL": "/slack/back/",
+        # 단추 유효기간(게시 시각 기준). 명세의 「2시간」은 카드 알림 재시도를 버리는 시간이다.
+        "STALE_AFTER": "30d",
+    },
+    "SLOTS": {"storage.backend": _STORAGE_BACKEND, "slack.api": "http", **_MAIL_SLOTS},
     "ADAPTERS": {
         "storage.backend": {
             _STORAGE_BACKEND: {
                 "default": {"ID": f"ax-{_STORAGE_BACKEND}", "OPTIONS": _STORAGE_OPTIONS}
             }
         },
+        "slack.api": {"http": {"default": {"ID": "ax-slack", "OPTIONS": _SLACK_OPTIONS}}},
         "ai.provider": {
             "anthropic": {
                 "default": {"ID": "ax-anthropic", "OPTIONS": {"API_KEY": env.text("AI_API_KEY")}}

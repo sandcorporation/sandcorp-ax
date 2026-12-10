@@ -1,13 +1,16 @@
-"""운영자 화면: 테넌트의 업무마다 켜기·AI 설정(「AI가 하지 않는 일」)과 월 AI 한도 값."""
+"""운영자 화면: 테넌트의 업무마다 켜기·AI 설정(「AI가 하지 않는 일」)과 월 AI 한도 값,
+최근 24시간 버린 Slack 카드 알림 수."""
 
 from __future__ import annotations
 
+from datetime import timedelta
 from decimal import Decimal
 
 from django import forms
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect
 from django.shortcuts import get_object_or_404, render
 from sandcorp_kit.ai.usage import MONTHLY_COST_RULE
+from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.core.models import Tenant
 from sandcorp_kit.core.principal import Principal
@@ -18,6 +21,9 @@ from accounts.access import operator_page
 from intake import flow_defs, flows, report
 from intake.models import FlowSettings
 from intake.money import limit_usd, monthly_limit, usd
+from slack import expiry
+
+SLACK_WINDOW = timedelta(hours=24)
 
 
 class FlowForm(forms.Form):
@@ -112,5 +118,6 @@ def tenant_flow(request: HttpRequest, slug: str, flow: str = "") -> HttpResponse
             "chosen": chosen,
             "flows": flow_defs.flow_rows(),
             "limit_usd": monthly_limit(),
+            "slack_failed": expiry.dropped(now() - SLACK_WINDOW),
         }
         return render(request, "intake/ops_flow.html", context)

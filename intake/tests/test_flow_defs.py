@@ -155,7 +155,7 @@ def test_flow_settings_unique_per_flow_rolls_back_and_forward() -> None:
         FlowSettings.objects.create(flow="quotes", enabled=False)
         FlowSettings.objects.create(flow="orders", enabled=True)
     executor = MigrationExecutor(connection)
-    executor.migrate([("intake", "0005_flow_settings_slack")])
+    executor.migrate([("intake", "0006_flow_defs")])
     with connection.cursor() as c:
         c.execute("SELECT flow FROM intake_flowsettings")
         assert c.fetchall() == [("orders",)]

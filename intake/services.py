@@ -13,6 +13,7 @@ from django.utils import timezone
 from sandcorp_kit.core.clock import now
 
 from intake import flows
+from intake.card_hooks import card_changed
 from intake.models import Handoff, LedgerEntry, Message, Paste
 
 
@@ -113,6 +114,7 @@ def _step(
     )
     if decided:
         _close_held(message, by)
+    card_changed(message)
 
 
 def _close_held(message: Message, by: AbstractBaseUser) -> None:

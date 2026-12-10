@@ -115,7 +115,7 @@ def receive_mail(flow: flows.Flow, mail: InboundMail, *, manual: bool) -> Paste 
     sender = address(mail.sender)
     extra: dict[str, str] = {"sender": mail.sender_name or sender, "subject": mail.subject}
     if not manual and isinstance(flow, ConfigFlow):
-        extra |= flow.customer(mail.sender_name, sender)
+        extra |= flow.sender_fields(mail.sender_name, sender)
     text = f"{mail.subject}\n\n{mail.text}" if mail.subject else mail.text
     try:
         with transaction.atomic():

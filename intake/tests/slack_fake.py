@@ -28,7 +28,7 @@ class FakeSlack:
         at = datetime(2026, 12, 3, 5, 20, tzinfo=UTC)
         return Connection(self.state, "한빛상사", "hanbit-co", "정하윤", at)
 
-    def channels(self) -> list[Channel]:
+    def channels(self, request: HttpRequest) -> list[Channel]:
         if self.list is None:
             raise ChannelsUnavailable
         return self.list
@@ -36,6 +36,6 @@ class FakeSlack:
     def start(self, request: HttpRequest) -> str:
         return "https://slack.example.test/oauth?state=s"
 
-    def disconnect(self) -> None:
+    def disconnect(self, request: HttpRequest) -> None:
         self.disconnected = True
         self.state = "none"

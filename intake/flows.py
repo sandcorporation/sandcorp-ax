@@ -201,8 +201,17 @@ class Flow:
 
     def summary(self, card: Card) -> str:
         """확인할 건 줄·쓰기 상태 줄의 한 줄 요약."""
+        return " · ".join(self.items(card))
+
+    def items(self, card: Card) -> list[str]:
+        """품목(내용) 줄들 — Slack 카드가 앞 몇 줄을 보인다."""
         draft = card.draft if isinstance(card.draft, Mapping) else {}
-        return " · ".join(str(draft.get(f.name) or "") for f in self.fields if draft.get(f.name))
+        return [str(draft[f.name]) for f in self.fields if draft.get(f.name)]
+
+    def customer(self, card: Card) -> str:
+        """누구 건인가(거래처). 모르면 빈 글 — 카드가 「거래처 미정」으로 보인다."""
+        title = self.title(card)
+        return "" if title == NO_SENDER else title
 
     def flags(self, card: Card) -> list[Flag]:
         draft = card.draft if isinstance(card.draft, Mapping) else {}
@@ -297,6 +306,11 @@ def for_paste(paste: Paste) -> Flow:
 
 def of(message: Message) -> Flow:
     return for_paste(message.paste)
+
+
+def label_of(message: Message) -> str:
+    """알림·단추 이름에 쓰는 「n번 이름」."""
+    return f"{message.position + 1}번 {of(message).title(Card(message, message.draft))}"
 
 
 def for_sheet(sheet: str) -> list[Flow]:

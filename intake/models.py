@@ -211,7 +211,7 @@ class Printout(TenantScoped):
 
 
 class FlowSettings(TenantScoped):
-    """테넌트×업무 설정. 켜기·AI 는 운영자 화면, Slack 채널은 관리자 「흐름 설정」.
+    """테넌트×업무 설정. 켜기·AI 는 운영자 화면.
 
     업무 끄기 정본은 `enabled`. 줄이 없는 코드 업무는 켜짐(기본값),
     DB 업무는 저장 때 꺼짐 줄을 만든다.
@@ -222,11 +222,6 @@ class FlowSettings(TenantScoped):
     ai_enabled = models.BooleanField(default=True)
     # AI가 하지 않는 일 — 후보를 내지 않는 칸(흐름이 정한 칸 이름 목록).
     ai_skip = models.JSONField(default=list, blank=True)
-    # Slack 알림 채널(관리자 「흐름 설정」). 이름은 고를 때 본 그대로 — 목록을 못 읽어도 보인다.
-    slack_channel_id = models.CharField(max_length=32, blank=True)
-    slack_channel_name = models.CharField(max_length=80, blank=True)
-    slack_admin_channel_id = models.CharField(max_length=32, blank=True)
-    slack_admin_channel_name = models.CharField(max_length=80, blank=True)
     # 메일 업무(관리자 「흐름 설정」): 고객사 문의 주소, 수동 전달을 받을 직원 주소 목록.
     inquiry_address = models.EmailField(blank=True)
     staff_addresses = models.JSONField(default=list, blank=True)

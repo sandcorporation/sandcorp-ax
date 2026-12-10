@@ -5,12 +5,12 @@
 
 - `confirm`: 사람이 고친 폼 값으로(웹). 빈 칸이면 흐름이 `flows.Missing` 을 낸다.
 - `confirm_draft`: 저장된 초안 그대로(Slack). 빈 칸이 있으면 확인하지 않고 그 칸 수를 돌려준다.
-- `on_card_change`: 카드 갱신 자리에 걸 함수(건을 받는다). 같은 트랜잭션에서 불린다.
+- 카드 갱신 자리(`on_card_change`·`card_changed`)는 `intake.card_hooks` 에 있다. 같은 트랜잭션에서
+  불린다.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from typing import Literal
 
 from django.contrib.auth.models import AbstractBaseUser
@@ -19,24 +19,19 @@ from django.http import QueryDict
 
 from connector import writes
 from intake import flows, services
+from intake.card_hooks import CARD_HOOKS, card_changed, on_card_change
 from intake.models import Message
 
 AlreadyDecided = services.AlreadyDecided
 Via = Literal["web", "slack"]
-CardHook = Callable[[Message], None]
-
-CARD_HOOKS: list[CardHook] = []
-
-
-def on_card_change(hook: CardHook) -> CardHook:
-    CARD_HOOKS.append(hook)
-    return hook
-
-
-def card_changed(message: Message) -> None:
-    """건의 상태가 바뀌었다 — 그 건의 카드를 다시 그릴 자리(걸린 함수가 없으면 아무 일 없음)."""
-    for hook in CARD_HOOKS:
-        hook(message)
+__all__ = [
+    "CARD_HOOKS",
+    "AlreadyDecided",
+    "card_changed",
+    "confirm",
+    "confirm_draft",
+    "on_card_change",
+]
 
 
 @transaction.atomic

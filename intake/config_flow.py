@@ -112,7 +112,7 @@ class ConfigFlow(flows.Flow):
             str(draft.get(text.name, "")).strip() if text else "",
         )
 
-    def customer(self, name: str, mail: str) -> dict[str, str]:
+    def sender_fields(self, name: str, mail: str) -> dict[str, str]:
         """보낸 이로 채울 고객 칸 — 칸 「고객 이름」·「고객 메일」(없으면 비슷한 이름)."""
         out = {}
         for labels, value in ((CUSTOMER_NAME, name), (CUSTOMER_MAIL, mail)):
