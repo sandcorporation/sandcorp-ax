@@ -76,11 +76,11 @@ def _page(
         "failed": failed,
         "kinds": flow.kinds,
         "decided": Message.objects.exclude(state__in=Message.OPEN)
-        .select_related("excel_write")
+        .select_related("excel_write", "paste")
         .order_by("-decided_at")[:20],
         "open_writes": list(
             Write.objects.filter(status__in=writes.OPEN)
-            .select_related("message")
+            .select_related("message__paste")
             .order_by("message__decided_at")
         ),
         "median": services.median_seconds_per_message(),

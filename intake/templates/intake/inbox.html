@@ -50,7 +50,7 @@ legend { font-weight:600; }
 {% if g.dropped %}<details class="dropped">
 <summary>버림 {{ g.dropped|length }}</summary>
 <ul aria-label="버린 건">{% for x in g.dropped %}
-<li><s>{{ x.draft.sender|default:"보낸 사람 없음" }}</s> · {{ x.text|truncatechars:40 }}
+<li><s>{{ x|summary|truncatechars:40 }}</s>
 <form method="post" action="{% url 'intake:decide' slug=tenant.slug message_id=x.id %}">{% csrf_token %}<button type="submit" name="action" value="restore" class="plain" aria-label="{{ x.draft.sender|default:'보낸 사람 없음' }} 되살리기">되살리기</button></form></li>
 {% endfor %}</ul>
 </details>{% endif %}
@@ -92,7 +92,7 @@ legend { font-weight:600; }
 {% if open_writes %}<section aria-labelledby="h-open-writes">
 <h2 id="h-open-writes">엑셀에 안 들어간 건 <span class="muted">{{ open_writes|length }}건</span></h2>
 <ul aria-label="엑셀에 안 들어간 건">{% for w in open_writes %}{% with m=w.message who=w.message.draft.sender|default:"보낸 사람 없음" %}
-<li><time datetime="{{ m.decided_at|date:'c' }}">{{ m.decided_at|date:'n/j H:i' }}</time> {{ who }} — <span class="paste-text">{{ m.text|truncatechars:60 }}</span>
+<li><time datetime="{{ m.decided_at|date:'c' }}">{{ m.decided_at|date:'n/j H:i' }}</time> <span class="paste-text">{{ m|summary|truncatechars:60 }}</span>
 <span class="chip{% if w.status != 'waiting' %} warn{% endif %}">엑셀 {{ w.get_status_display }}</span>
 <form method="post" action="{% url 'intake:decide' slug=tenant.slug message_id=m.id %}" class="inline">{% csrf_token %}{% if w.status != "waiting" %}<button type="submit" name="action" value="resend" class="plain" aria-label="{{ who }} 엑셀에 다시 보내기">다시 보내기</button> {% endif %}
 <details><summary>엑셀에 직접 넣음 · <span class="warn">되돌릴 수 없음</span></summary>
@@ -107,7 +107,7 @@ legend { font-weight:600; }
 <p class="stat">건당 확인 시간(중앙값) <strong>{{ median|seconds }}</strong></p>
 {% if decided %}
 <ul>{% for m in decided %}
-<li><time datetime="{{ m.decided_at|date:'c' }}">{{ m.decided_at|date:'n/j H:i' }}</time> {{ m.get_state_display }} — <span class="paste-text">{{ m.text|truncatechars:60 }}</span>{% if m.state == "skipped" %}
+<li><time datetime="{{ m.decided_at|date:'c' }}">{{ m.decided_at|date:'n/j H:i' }}</time> {{ m.get_state_display }} — <span class="paste-text">{{ m|summary|truncatechars:60 }}</span>{% if m.state == "skipped" %}
 <form method="post" action="{% url 'intake:decide' slug=tenant.slug message_id=m.id %}" class="inline">{% csrf_token %}<button type="submit" name="action" value="restore" class="plain" aria-label="{{ m.draft.sender|default:'보낸 사람 없음' }} 되살리기">되살리기</button></form>{% endif %}{% with w=m.excel_write %}{% if w %}
 <span class="chip{% if w.status == 'failed' or w.status == 'mismatch' %} warn{% endif %}">엑셀 {{ w.get_status_display }}</span>{% endif %}{% endwith %}</li>
 {% endfor %}</ul>

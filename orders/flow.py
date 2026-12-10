@@ -178,6 +178,13 @@ class OrderFlow(flows.Flow):
         except parser.MissingFields as e:
             raise flows.Missing([{"field": m["field"], "msg": m["msg"]} for m in e.missing]) from e
 
+    def summary(self, message: Message) -> str:
+        """「보낸 사람 · 본문」 — 원문의 날짜 줄·[이름] [시각] 머리는 뺀다."""
+        draft = message.draft or {}
+        body = str(draft.get("text") or "").replace("\n", " ") or message.text
+        sender = str(draft.get("sender") or "")
+        return f"{sender} · {body}" if sender else body
+
     def rework(self, message: Message, post: QueryDict, action: str) -> bool:
         """「줄 더하기」: 지금 고친 값(뺀 줄 포함)을 남기고 빈 줄 하나를 더한다."""
         if action != "add_line":

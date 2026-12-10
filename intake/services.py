@@ -123,12 +123,12 @@ def hold(message_id: str, by: AbstractBaseUser) -> None:
         to=Message.State.HELD,
         action=LedgerEntry.Action.HELD,
     )
-    message = Message.objects.get(pk=message_id)
+    message = Message.objects.select_related("paste").get(pk=message_id)
     Handoff.objects.create(
         message=message,
         to=Handoff.HELD,
         customer=str(message.draft.get("sender") or ""),
-        text=message.text,
+        text=flows.of(message).summary(message),
         reason="확인함에서 보류",
     )
 
