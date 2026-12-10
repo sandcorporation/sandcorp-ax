@@ -121,9 +121,9 @@ class Card:
     @property
     def down_days(self) -> int:
         """끊긴 지 며칠 — 「…부터」와 같은 값(`since`)에서 잰다. 끊기지 않았으면 0."""
-        if self.c.state == "connected" or self.c.since is None:
+        if self.c.state == "connected":
             return 0
-        return (now() - self.c.since).days
+        return mailbox_link.days_down(self.c.since, now())
 
     @property
     def refill_short(self) -> bool:
