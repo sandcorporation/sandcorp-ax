@@ -388,6 +388,11 @@ class WriteRow:
     sender: str = ""  # 메일 답장의 보낸 계정(판에 적힌 길)
 
     @property
+    def sender_label(self) -> str:
+        """계정 앞 말 — 나간 줄만 「보낸 계정」, 아직 안 나간 줄은 「보낼 계정」(#170)."""
+        return SENDER_LABELS.get(self.state, "보낸 계정")
+
+    @property
     def can_act(self) -> bool:
         excel = self.write.target == Write.Target.EXCEL
         return excel and self.state in ("failed", "mismatch", "waiting")
@@ -412,6 +417,15 @@ REPLY_STATES = {
     "waiting": ("대기", "warning"),
     "sending": ("보내는 중", "info"),
     "sent": ("보냄", "success"),
+}
+
+
+# 답장 상태별 계정 앞 말: 나간 줄(보냄·반송·수신 거부)만 「보낸」.
+SENDER_LABELS = {
+    "waiting": "보낼 계정",
+    "sending": "보낼 계정",
+    "failed": "보내려던 계정",
+    "unknown": "보내려던 계정",
 }
 
 

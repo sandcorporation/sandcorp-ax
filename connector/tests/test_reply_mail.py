@@ -72,7 +72,7 @@ def test_scenario_6_confirm_sends_reply_with_four_headers(desk: tuple[Seat, Seat
     )  # 「확인했습니다」가 아니다(#129)
     assert '<h1 id="w-h" class="sc-page-head-title">답장 상태</h1>' in page
     assert '<span class="sc-sidenav-label">답장 상태</span>' in page
-    assert '보낸 계정 <span class="ax-mono">reply@example.test</span>' in page
+    assert '보낼 계정 <span class="ax-mono">reply@example.test</span>' in page  # 아직 대기(#170)
 
     _work()
     sent = FakeSent.objects.get()
