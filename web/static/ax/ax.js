@@ -26,3 +26,30 @@ document.addEventListener("change", (event) => {
     box.hidden = box.disabled = !box.dataset.kinds.split(" ").includes(select.value);
   }
 });
+
+// 거래처를 고르면 「기존 주문」 후보를 그 거래처의 것으로 바로 바꾼다(고르기 전엔 거래처 후보들).
+document.addEventListener("change", (event) => {
+  const input = event.target;
+  const form = input.form;
+  if (!form || !["customer", "customer_other"].includes(input.name)) return;
+  const box = form.querySelector("[data-links]");
+  if (!box) return;
+  const other = form.querySelector('[name="customer_other"]');
+  const picked =
+    (other && other.value) ||
+    (form.querySelector('[name="customer"]:checked') || {}).value ||
+    (form.querySelector('select[name="customer"]') || {}).value ||
+    "";
+  const pool = picked ? [picked] : box.dataset.links.split(" ").filter(Boolean);
+  let shown = 0;
+  for (const label of box.querySelectorAll("[data-customer]")) {
+    const on = pool.includes(label.dataset.customer);
+    const check = label.querySelector("input");
+    label.hidden = !on;
+    check.disabled = !on;
+    if (!on) check.checked = false;
+    shown += on ? 1 : 0;
+  }
+  box.querySelector("[data-link-count]").textContent = shown ? ` · 후보 ${shown}건` : "";
+  box.querySelector("[data-link-empty]").hidden = shown > 0;
+});

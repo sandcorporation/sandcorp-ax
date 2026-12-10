@@ -113,19 +113,47 @@ LINK_KINDS = ("change", "cancel", "inquiry")
 
 @dataclass(frozen=True)
 class LinkPicker:
-    """「기존 주문」 고르기 칸. 처리를 바꾸는 즉시 보이도록 다른 처리의 초안에도 후보를 둔다."""
+    """「기존 주문」 고르기 칸. 처리를 바꾸는 즉시 보이도록 다른 처리의 초안에도 후보를 둔다.
+
+    거래처를 바꾸는 즉시 보이도록 장부의 모든 거래처 후보를 (거래처 코드, 후보) 로 싣고, 지금
+    거래처(없으면 거래처 후보들 `pool`)의 것만 보인다.
+    """
 
     shown: bool
-    links: list[parser.Link]
+    links: list[tuple[str, parser.Link]]
+    pool: list[str]
     selected: list[str]
-    note: str
+    note: str  # 보이는 후보 위의 알림(말한 품목과 맞는 주문이 없음 등)
+    empty: str  # 보이는 후보가 없을 때
+
+    @property
+    def rows(self) -> list[tuple[str, parser.Link, bool]]:
+        """(거래처 코드, 후보, 지금 보임)."""
+        return [(code, link, code in self.pool) for code, link in self.links]
+
+    @property
+    def count(self) -> int:
+        return sum(1 for code, _ in self.links if code in self.pool)
 
 
-def _link_picker(ref: parser.Reference, draft: parser.Draft, rows: list[parser.Row]) -> LinkPicker:
-    if draft.kind in LINK_KINDS:
-        return LinkPicker(True, draft.links, draft.selected_links, draft.link_note)
-    probe = parser.refresh_links(ref, replace(draft, kind="change", selected_links=[]), rows)
-    return LinkPicker(False, probe.links, [], probe.link_note)
+def _link_picker(
+    ref: parser.Reference, draft: parser.Draft, rows: list[parser.Row], options: list[str]
+) -> LinkPicker:
+    shown = draft.kind in LINK_KINDS
+    kind = draft.kind if shown else "change"
+    pool = [draft.customer.code] if draft.customer.code else list(options)
+    codes = dict.fromkeys([*pool, *(r.customer_code for r in rows if r.customer_code)])
+    links: list[tuple[str, parser.Link]] = []
+    note = ""
+    for code in codes:
+        one = replace(draft, kind=kind, customer=parser.CustomerPick(code), selected_links=[])
+        probe = parser.refresh_links(ref, one, rows)
+        links += [(code, link) for link in probe.links]
+        if code in pool and probe.links and probe.link_note:
+            note = probe.link_note
+    empty = "이 거래처의 장부 주문이 없음" if kind == "inquiry" else "연결할 미출고 주문이 없음"
+    selected = draft.selected_links if shown else []
+    return LinkPicker(shown, links, pool, selected, note, empty)
 
 
 class OrderFlow(flows.Flow):
@@ -172,7 +200,7 @@ class OrderFlow(flows.Flow):
             }
             customers = [*(card.message.ai or {}).get("customer", []), *draft.customer.candidates]
             card.extra["customer_options"] = list(dict.fromkeys(customers))
-            card.extra["picker"] = _link_picker(ref, draft, rows)
+            card.extra["picker"] = _link_picker(ref, draft, rows, card.extra["customer_options"])
             card.extra["duplicates"] = {
                 d.line: d.rows for d in parser.find_duplicates(ref, draft, rows)
             }

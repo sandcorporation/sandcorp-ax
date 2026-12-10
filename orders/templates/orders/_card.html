@@ -30,10 +30,11 @@
 {% endwith %}{% endif %}
 
 {% with picker=card.extra.picker %}
-<fieldset id="{{ m.id }}-links" class="ax-box" data-kinds="change cancel inquiry"{% if not picker.shown %} hidden disabled{% endif %}{% if "links" in card.missing %} aria-invalid="true"{% endif %}>
-<legend class="sc-field-label">기존 주문{% if picker.links %} · 후보 {{ picker.links|length }}건{% endif %}</legend>
-{% for link in picker.links %}<label class="ax-opt" for="{{ m.id }}-link-{{ forloop.counter0 }}"><input type="checkbox" id="{{ m.id }}-link-{{ forloop.counter0 }}" name="link" value="{{ link.id }}"{% if link.id in picker.selected %} checked{% endif %}><span style="min-width: 0"><span class="ax-opt-l">{{ link.summary }}</span><span class="ax-opt-n"><span class="ax-mono">{{ link.id }}</span> · 입력 {{ link.by }}</span></span></label>
-{% empty %}<p class="ax-hint">{{ picker.note }}</p>{% endfor %}
+<fieldset id="{{ m.id }}-links" class="ax-box" data-kinds="change cancel inquiry" data-links="{{ picker.pool|join:' ' }}"{% if not picker.shown %} hidden disabled{% endif %}{% if "links" in card.missing %} aria-invalid="true"{% endif %}>
+<legend class="sc-field-label">기존 주문<span data-link-count>{% if picker.count %} · 후보 {{ picker.count }}건{% endif %}</span></legend>
+{% if picker.note and picker.count %}<p class="ax-hint">{{ picker.note }}</p>{% endif %}
+{% for code, link, on in picker.rows %}<label class="ax-opt" for="{{ m.id }}-link-{{ forloop.counter0 }}" data-customer="{{ code }}"{% if not on %} hidden{% endif %}><input type="checkbox" id="{{ m.id }}-link-{{ forloop.counter0 }}" name="link" value="{{ link.id }}"{% if on and link.id in picker.selected %} checked{% endif %}{% if not on %} disabled{% endif %}><span style="min-width: 0"><span class="ax-opt-l">{{ link.summary }}</span><span class="ax-opt-n"><span class="ax-mono">{{ link.id }}</span> · 입력 {{ link.by }}</span></span></label>
+{% endfor %}<p class="ax-hint" data-link-empty{% if picker.count %} hidden{% endif %}>{{ picker.empty }}</p>
 </fieldset>
 {% endwith %}
 {% if d.kind == "change" or d.kind == "cancel" or d.kind == "inquiry" %}

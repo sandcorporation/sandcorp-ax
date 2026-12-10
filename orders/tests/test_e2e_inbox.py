@@ -238,3 +238,22 @@ def test_switching_to_change_shows_existing_orders(
     expect(existing).to_be_hidden()
     card.get_by_role("combobox", name="처리").select_option("change")
     expect(existing.get_by_role("checkbox", name=re.compile("박말순 · 석회고토"))).to_be_visible()
+
+
+def test_picking_customer_shows_its_open_orders_at_once(
+    page: Page, live_server: LiveServer, staff: Seat
+) -> None:
+    from orders.tests.test_dispatch import SHEET_ROW
+
+    with with_tenant(staff.tenant):
+        snapshots.receive("orders", "h", [{"row": 2, "id": "XL1", "values": SHEET_ROW}])
+    assert staff.client.post(staff.url(), {"text": "상토 사십포로 바꿔줘요"}).status_code == 303
+    _login(page, live_server, staff)
+    page.goto(staff.url())
+    links = page.get_by_role("group", name=re.compile("^기존 주문"))
+    expect(links).to_contain_text("연결할 미출고 주문이 없음")
+
+    page.get_by_role("combobox", name="거래처").select_option("C001")  # 박말순
+    expect(links.get_by_role("checkbox")).to_have_count(1)
+    expect(links).to_contain_text("후보 1건")
+    expect(links.get_by_text("연결할 미출고 주문이 없음")).to_be_hidden()
