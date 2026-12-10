@@ -4,17 +4,23 @@
 칸은 묻지 않는다. 월 한도는 키트 규칙 `ai.monthly.cost`(테넌트별 값) — 넘으면 후보 없이 흐름
 초안만 남고, 그달 처음 넘었을 때 테넌트 관리자에게 메일을 보낸다.
 
-`suggest` 는 키트 사용량 예약이 자기 트랜잭션으로 커밋해야 하므로 바깥 `atomic` 밖에서 부른다.
+붙여넣기 요청은 묶음마다 키트 Outbox 일감 하나(`queue`)만 남기고 바로 돌아간다. `kit_worker` 가
+그 일감으로 `suggest` 를 부른다 — 키트 사용량 예약이 자기 트랜잭션으로 커밋해야 하므로 바깥
+`atomic` 밖이다. 일감이 다시 돌아도 이미 결과(후보·한도)가 남은 건은 다시 묻지 않는다.
 """
 
 from __future__ import annotations
 
+from dataclasses import asdict, dataclass
+from typing import Any
+
 from django.db.models import Q
 from sandcorp_kit.ai import service as ai
 from sandcorp_kit.ai.models import AiRun
+from sandcorp_kit.core import outbox
 from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import current_tenant
-from sandcorp_kit.core.models import Membership
+from sandcorp_kit.core.models import Membership, Outbox
 from sandcorp_kit.core.principal import Principal
 from sandcorp_kit.perm.models import RoleAssignment
 
@@ -23,6 +29,8 @@ from intake import flows
 from intake.models import FlowSettings, LedgerEntry, Message, Paste
 
 ADMIN_ROLES = ("owner", "admin")
+TOPIC = "intake.ai.suggest"
+ATTEMPTS = 3  # 1분·5분 뒤 다시 — 그래도 안 되면 확인함에 「후보 없음」으로 남는다
 
 
 def admin_emails() -> list[str]:
@@ -37,7 +45,7 @@ def admin_emails() -> list[str]:
     return sorted({e for e in users if e})
 
 
-def _limited(paste: Paste, message: Message, run: AiRun) -> None:
+def _limited(paste: Paste, message: Message, run: AiRun, rest: list[str]) -> None:
     """한도에 걸림 — 원장에 남기고, 그달 아직 메일이 닿지 않았으면 관리자에게 메일.
 
     메일이 실패하면 원장 줄에 `mail_failed` 를 남기고, 다음에 한도에 걸릴 때 다시 보낸다.
@@ -51,7 +59,7 @@ def _limited(paste: Paste, message: Message, run: AiRun) -> None:
         actor_id=paste.pasted_by_id,
         paste=paste,
         message=message,
-        data={"run": run.pk, "month": month, "mailed": first},
+        data={"run": run.pk, "month": month, "mailed": first, "messages": [message.pk, *rest]},
     )
     if first:
         tenant = current_tenant()
@@ -67,23 +75,49 @@ def _limited(paste: Paste, message: Message, run: AiRun) -> None:
             entry.save(update_fields=["data"])
 
 
+def _handled(paste: Paste) -> set[str]:
+    """이미 AI 결과(후보 기록·한도로 멈춤)가 남은 건."""
+    entries = LedgerEntry.objects.filter(
+        paste=paste,
+        action__in=(LedgerEntry.Action.AI_SUGGESTED, LedgerEntry.Action.AI_LIMITED),
+    ).values_list("message_id", "data")
+    done: set[str] = set()
+    for message_id, data in entries:
+        done.add(message_id)
+        done.update((data or {}).get("messages", []))
+    return done
+
+
+def _asks(paste: Paste, settings: FlowSettings) -> list[tuple[Message, flows.AiAsk]]:
+    """묶음의 확인 전 건 중 AI 에 물을 칸이 있고 아직 결과가 없는 것."""
+    flow = flows.get(paste.flow)
+    handled = _handled(paste)
+    asks = []
+    for message in paste.messages.filter(state=Message.State.PENDING).order_by("position"):
+        if message.pk in handled:
+            continue
+        ask = flow.ai_ask(message, settings.ai_skip)
+        if ask is not None and ask.wanted:
+            asks.append((message, ask))
+    return asks
+
+
 def suggest(paste: Paste, principal: Principal) -> int:
     """붙여넣은 묶음의 확인 전 건마다 흐름이 정한 칸의 후보를 묻는다. 받은 건 수를 돌려준다."""
     settings = FlowSettings.current()
     if not settings.ai_enabled:
         return 0
     flow = flows.get(paste.flow)
+    asks = _asks(paste, settings)
     done = 0
-    for message in paste.messages.filter(state=Message.State.PENDING):
-        ask = flow.ai_ask(message, settings.ai_skip)
-        if ask is None or not ask.wanted:
-            continue
+    for i, (message, ask) in enumerate(asks):
         run = ai.run(
             principal, ask.purpose, variables=ask.variables, input_ref=f"message:{message.pk}"
         )
         if run.status == AiRun.Status.BUDGET_EXCEEDED:
-            _limited(paste, message, run)
-            return done  # 이번 묶음의 나머지도 같은 한도에 걸린다
+            # 이번 묶음의 나머지도 같은 한도에 걸린다 — 그 건들도 한도로 멈춘 것으로 남긴다.
+            _limited(paste, message, run, [m.pk for m, _ in asks[i + 1 :]])
+            return done
         found = flow.ai_found(ask, (run.output or {}).get("json"))
         LedgerEntry.objects.create(
             at=now(),
@@ -104,3 +138,91 @@ def suggest(paste: Paste, principal: Principal) -> int:
             message.save(update_fields=["ai"])
             done += 1
     return done
+
+
+def queue(paste: Paste, principal: Principal) -> Outbox | None:
+    """붙여넣은 묶음의 AI 후보 채움을 워커 일감으로 — 요청은 AI 를 부르지 않는다."""
+    settings = FlowSettings.current()
+    asks = _asks(paste, settings) if settings.ai_enabled else []
+    if not asks:
+        return None
+    payload = {
+        "paste": paste.pk,
+        "messages": [m.pk for m, _ in asks],
+        "principal": {**asdict(principal), "scopes": sorted(principal.scopes)},
+    }
+    return outbox.enqueue(TOPIC, payload, idempotency_key=paste.pk, max_attempts=ATTEMPTS)
+
+
+def _principal(data: dict[str, Any]) -> Principal:
+    return Principal(**{**data, "scopes": frozenset(data.get("scopes", []))})
+
+
+class SuggestHandler:
+    """Outbox `intake.ai.suggest` 처리기. `suggest` 가 끝난 건을 건너뛰므로 다시 불러도 된다."""
+
+    def send(self, row: Outbox) -> None:
+        paste = Paste.objects.filter(pk=row.payload["paste"]).first()
+        if paste is not None:
+            suggest(paste, _principal(row.payload["principal"]))
+
+    def lookup(self, row: Outbox) -> outbox.Seen:
+        return outbox.Seen.NOT_FOUND
+
+    def failed(self, row: Outbox, error: str) -> None:
+        return None  # 건은 확인 전 그대로 — 확인함이 일감 상태로 이유를 보인다
+
+
+@dataclass(frozen=True)
+class Status:
+    """확인함 건 하나의 AI 단계. `working` — 아직 묻는 중, `reason` — 후보를 못 받은 까닭."""
+
+    working: bool = False
+    reason: str = ""
+
+
+LIMITED = "이번 달 AI 한도를 넘어 후보를 찾지 않았습니다."
+NO_ANSWER = "AI가 답하지 못했습니다."
+JOB_FAILED = "AI 후보 작업이 실패했습니다."
+WAITING = (Outbox.Status.PENDING, Outbox.Status.SENDING)
+STOPPED = (Outbox.Status.DEAD, Outbox.Status.UNKNOWN)
+
+
+def statuses(messages: list[Message]) -> dict[str, Status]:
+    """건마다 AI 단계 — 원장의 결과가 먼저, 없으면 그 묶음 일감의 상태."""
+    pastes = {m.paste_id for m in messages}
+    if not pastes:
+        return {}
+    jobs: dict[str, str] = {}
+    for status, payload in Outbox.objects.filter(
+        tenant=current_tenant(), topic=TOPIC, idempotency_key__in=pastes
+    ).values_list("status", "payload"):
+        for message_id in payload.get("messages", []):
+            jobs[message_id] = status
+    results: dict[str, str] = {}
+    entries = LedgerEntry.objects.filter(
+        paste_id__in=pastes,
+        action__in=(LedgerEntry.Action.AI_SUGGESTED, LedgerEntry.Action.AI_LIMITED),
+    ).order_by("at", "id")
+    for entry in entries:
+        data = entry.data or {}
+        if entry.action == LedgerEntry.Action.AI_LIMITED:
+            for message_id in data.get("messages", [entry.message_id]):
+                results[message_id] = LIMITED
+        elif entry.message_id:
+            ok = data.get("status") == AiRun.Status.OK
+            results[entry.message_id] = "" if ok else NO_ANSWER
+    out: dict[str, Status] = {}
+    for m in messages:
+        if m.pk in results:
+            out[m.pk] = Status(reason=results[m.pk])
+        elif jobs.get(m.pk) in WAITING and m.state == Message.State.PENDING:
+            out[m.pk] = Status(working=True)
+        elif jobs.get(m.pk) in STOPPED:
+            out[m.pk] = Status(reason=JOB_FAILED)
+    return out
+
+
+def working() -> int:
+    """문맥 테넌트에서 아직 AI 후보를 묻는 묶음 수."""
+    return Outbox.objects.filter(tenant=current_tenant(), topic=TOPIC, status__in=WAITING).count()

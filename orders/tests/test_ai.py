@@ -4,20 +4,25 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
 from django.core import mail
 from django.test import RequestFactory, override_settings
-from sandcorp_kit.ai.llm import JSON, LlmResponse, Usage
+from sandcorp_kit.ai.llm import JSON, LlmResponse, ProviderError, Usage
 from sandcorp_kit.ai.providers import FakeProvider
 from sandcorp_kit.ai.slots import llm_provider
 from sandcorp_kit.ai.usage import MONTHLY_COST_RULE
+from sandcorp_kit.core import worker
 from sandcorp_kit.core.context import with_tenant
+from sandcorp_kit.core.errors import Rejected
+from sandcorp_kit.core.models import Outbox
 from sandcorp_kit.core.principal import Principal
 from sandcorp_kit.core.tenancy import session_principal
 from sandcorp_kit.perm.effective import with_scopes
 from sandcorp_kit.usage.limits import set_limit
 
 from accounts.testing import BROKEN_MAIL, Seat, assert_isolated
-from intake.models import FlowSettings, LedgerEntry, Message
+from intake import ai as intake_ai
+from intake.models import FlowSettings, LedgerEntry, Message, Paste
 from orders import ai, parser, reference
 
 DATA = Path(__file__).parent / "data" / "reference.json"
@@ -51,9 +56,20 @@ def _ledger(seat: Seat, action: str) -> list[LedgerEntry]:
         return list(LedgerEntry.objects.filter(action=action))
 
 
-def _paste(seat: Seat, fake: FakeProvider) -> None:
+def _post(seat: Seat, fake: FakeProvider) -> None:
+    """붙여넣기 요청만 — AI 는 워커 일감으로 남는다."""
     with llm_provider.override({"fake": fake}):
         assert seat.client.post(seat.url(), {"text": BATCH}).status_code == 303
+
+
+def _work(fake: FakeProvider) -> None:
+    with llm_provider.override({"fake": fake}):
+        worker.run_once("test")
+
+
+def _paste(seat: Seat, fake: FakeProvider) -> None:
+    _post(seat, fake)
+    _work(fake)
 
 
 def test_blanks_skip_filled_and_forbidden_fields() -> None:
@@ -215,3 +231,80 @@ def test_limit_mail_failure_does_not_fail_the_paste(two_tenants: tuple[Seat, Sea
     assert (limited.data["mailed"], limited.data["mail_failed"]) == (False, True)
     _paste(a, FakeProvider())  # 다음에 한도에 걸릴 때 다시 보낸다
     assert len(mail.outbox) == 1
+
+
+def test_paste_answers_before_ai_and_worker_fills(two_tenants: tuple[Seat, Seat]) -> None:
+    a, _ = two_tenants
+    _load(a)
+    fake = FakeProvider().script(
+        _answer({"customer": "C001", "lines": [{"line": 0, "qty": 5}]}),
+        _answer({"lines": [{"line": 0, "code": "P01"}]}),
+    )
+    _post(a, fake)
+    assert fake.requests == []  # 응답은 AI 가 얼마나 느리든 부르기 전에 온다
+    page = a.client.get(a.url()).content.decode()
+    assert "AI 후보 찾는 중" in page and 'role="status"' in page
+    assert a.client.get(a.url("api/ai")).json() == {"working": 1}
+    _work(fake)
+    assert len(fake.requests) == 2
+    assert _messages(a)[0].ai == {"customer": ["C001"], "lines": {"0": {"qty": 5}}}
+    assert a.client.get(a.url("api/ai")).json() == {"working": 0}
+    page = a.client.get(a.url()).content.decode()
+    assert "AI 후보 찾는 중" not in page and 'label="AI 후보"' in page
+
+
+def test_same_job_twice_does_not_repeat_candidates(two_tenants: tuple[Seat, Seat]) -> None:
+    a, _ = two_tenants
+    _load(a)
+    fake = FakeProvider().script(_answer({"customer": "C001", "lines": []}), _answer({"lines": []}))
+    _post(a, fake)
+    with with_tenant(a.tenant):
+        row = Outbox.objects.get(topic=intake_ai.TOPIC)
+        assert intake_ai.queue(Paste.objects.get(), _principal(a)) == row  # 묶음 하나에 일감 하나
+    _work(fake)
+    again = FakeProvider()
+    with with_tenant(a.tenant), llm_provider.override({"fake": again}):
+        intake_ai.SuggestHandler().send(row)  # 임대가 끝나 다시 집힌 일감
+    assert again.requests == []
+    assert len(_ledger(a, LedgerEntry.Action.AI_SUGGESTED)) == 2
+    assert _messages(a)[0].ai == {"customer": ["C001"]}
+
+
+def test_failed_or_limited_ai_leaves_reason(two_tenants: tuple[Seat, Seat]) -> None:
+    a, b = two_tenants
+    _load(a)
+    _load(b)
+    # 모델 오류: 그 건은 확인 전, 이유가 보인다.
+    fake = FakeProvider().script(
+        ProviderError("down", answered=True, status=500), _answer({"lines": []})
+    )
+    _paste(a, fake)
+    first = _messages(a)[0]
+    assert first.state == Message.State.PENDING and first.ai == {}
+    page = a.client.get(a.url(f"?m={first.pk}")).content.decode()
+    assert intake_ai.NO_ANSWER in page and "AI 후보 없음" in page
+    # 한도: 물을 건 둘 다 이유가 보인다.
+    with with_tenant(b.tenant):
+        set_limit(_principal(b), MONTHLY_COST_RULE, limit=100, reason="시험: 작은 한도")
+    _paste(b, FakeProvider())
+    for m in _messages(b)[:2]:
+        page = b.client.get(b.url(f"?m={m.pk}")).content.decode()
+        assert intake_ai.LIMITED in page and m.state == Message.State.PENDING
+    assert intake_ai.LIMITED not in b.client.get(b.url(f"?m={_messages(b)[2].pk}")).content.decode()
+
+
+def test_job_that_gives_up_shows_reason(
+    two_tenants: tuple[Seat, Seat], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a, _ = two_tenants
+    _load(a)
+
+    def broken(*_: object) -> int:
+        raise Rejected("기준 자료를 읽지 못함")
+
+    monkeypatch.setattr(intake_ai, "suggest", broken)
+    _paste(a, FakeProvider())
+    first = _messages(a)[0]
+    page = a.client.get(a.url(f"?m={first.pk}")).content.decode()
+    assert intake_ai.JOB_FAILED in page and first.state == Message.State.PENDING
+    assert a.client.get(a.url("api/ai")).json() == {"working": 0}

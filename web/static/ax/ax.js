@@ -61,3 +61,22 @@ document.addEventListener("change", (event) => {
 document.addEventListener("click", (event) => {
   if (event.target instanceof Element && event.target.closest("[data-print]")) window.print();
 });
+
+// AI 후보 채움(워커)이 끝나면 상태 줄(role=status)을 바꿔 알린다. 쪽은 다시 그리지 않는다.
+document.addEventListener("DOMContentLoaded", () => {
+  const box = document.querySelector("[data-ai-poll]");
+  if (!box) return;
+  const poll = async () => {
+    try {
+      const response = await fetch(box.dataset.aiPoll, { headers: { Accept: "application/json" } });
+      if (response.ok && (await response.json()).working === 0) {
+        box.querySelector("[data-ai-text]").textContent = "AI 후보를 다 찾았습니다";
+        return;
+      }
+    } catch {
+      // 연결이 잠깐 끊겨도 다음 차례에 다시 묻는다.
+    }
+    setTimeout(poll, 3000);
+  };
+  setTimeout(poll, 3000);
+});
