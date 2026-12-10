@@ -13,14 +13,17 @@ from typing import Any
 
 from django.http import HttpRequest
 from django.urls import reverse
+from sandcorp_kit.ai.usage import MONTHLY_COST_RULE
 from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import current_tenant
 from sandcorp_kit.perm.check import Allowed, check, current_principal
+from sandcorp_kit.usage.models import UsageLimit
 
 from connector import snapshots, writes
 from connector.models import Helper, Write
 from intake import flows, report
 from intake.models import LedgerEntry, Message
+from intake.money import monthly_limit
 
 HELPER_STALE = timedelta(minutes=2)  # 도우미는 5초마다 온다 — 2분 안 오면 꺼짐
 NOTICE_KEY = "ax_notice"
@@ -74,7 +77,23 @@ def helper_state() -> HelperState:
 
 
 def ai_limited() -> bool:
-    start, end = report.bounds(report.month_of(None))
+    """지금 걸린 월 한도로 막혀 있나 — 이번 달 비용이 한도 이상이거나, 한도를 마지막으로 바꾼
+    뒤에 이번 달 한도로 멈춘 건이 있다(키트는 예약 상한으로 막으므로 비용이 조금 모자라도 막힌다).
+    한도를 올리면 그 전의 멈춤은 경고로 남지 않는다."""
+    limit = monthly_limit()
+    if limit is None:
+        return False
+    month = report.month_of(None)
+    if report.ai_cost(month) >= limit:
+        return True
+    start, end = report.bounds(month)
+    changed = (
+        UsageLimit.objects.filter(rule_key=MONTHLY_COST_RULE)
+        .values_list("updated_at", flat=True)
+        .first()
+    )
+    if changed is not None:
+        start = max(start, changed)
     return LedgerEntry.objects.filter(
         action=LedgerEntry.Action.AI_LIMITED, at__gte=start, at__lt=end
     ).exists()
