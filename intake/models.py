@@ -293,3 +293,23 @@ class FlowDef(TenantScoped):
             "fields": self.fields,
             "ai": self.ai,
         }
+
+
+class MailboxAlert(TenantScoped):
+    """메일 연결이 `needs_reconnect` 에 든 때(키트 신호 `mailbox.connection.invalidated`) 하나.
+
+    관리자 메일은 연결마다 하루 한 번 — `mailed` 가 참인 줄이 24시간 안에 있으면 보내지 않는다.
+    """
+
+    connection_id = models.CharField(max_length=26)
+    reason = models.CharField(max_length=64, blank=True)
+    at = models.DateTimeField(default=now)
+    mailed = models.BooleanField(default=False)
+
+    class Meta:
+        indexes = [  # noqa: RUF012 — Django Meta
+            models.Index(fields=["tenant", "connection_id", "at"], name="intake_mbx_alert_at")
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.connection_id} {self.reason}"

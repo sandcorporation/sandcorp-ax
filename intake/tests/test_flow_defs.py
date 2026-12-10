@@ -1,6 +1,7 @@
 """DB 업무 정의와 등록부: 정의 화면(시나리오 1), 두 업무 나란히(시나리오 14), 마이그레이션."""
 
 import re
+from collections.abc import Generator
 
 import pytest
 from django.contrib.auth.models import User
@@ -153,19 +154,30 @@ def test_two_flows_side_by_side(two_tenants: tuple[Seat, Seat]) -> None:
     assert "견적 요청" not in b.client.get(b.url()).content.decode()
 
 
-@pytest.mark.django_db(transaction=True)
-def test_flow_settings_unique_per_flow_rolls_back_and_forward() -> None:
-    """롤백은 테넌트마다 켜진 줄 하나만, 다시 앞으로는 빈 흐름이 주문으로."""
+@pytest.fixture
+def at_0008(transactional_db: None) -> Generator[MigrationExecutor]:
+    """뒤 마이그레이션(0009~) 왕복은 준비·뒷정리다 — 본문은 시험할 0007·0008 만 오간다."""
     tenant = Tenant.objects.create(slug="mig", name="mig")
     with with_tenant(tenant):
         FlowSettings.objects.create(flow="quotes", enabled=False)
         FlowSettings.objects.create(flow="orders", enabled=True)
     executor = MigrationExecutor(connection)
-    executor.migrate([("intake", "0006_flow_defs")])
+    executor.migrate([("intake", "0008_flow_settings_flow_unique")])
+    executor.loader.build_graph()
+    yield executor
+    executor.loader.build_graph()
+    executor.migrate(executor.loader.graph.leaf_nodes())  # 마지막 판까지(뒤 시험의 표)
+
+
+def test_flow_settings_unique_per_flow_rolls_back_and_forward(at_0008: MigrationExecutor) -> None:
+    """롤백은 테넌트마다 켜진 줄 하나만, 다시 앞으로는 빈 흐름이 주문으로."""
+    at_0008.migrate([("intake", "0006_flow_defs")])
     with connection.cursor() as c:
         c.execute("SELECT flow FROM intake_flowsettings")
         assert c.fetchall() == [("orders",)]
         c.execute("UPDATE intake_flowsettings SET flow = ''")  # 고른 흐름이 없던 옛 줄
-    executor.loader.build_graph()
-    executor.migrate(executor.loader.graph.leaf_nodes())  # 0008 을 지나 마지막 판까지(뒤 시험의 표)
-    assert list(FlowSettings._base_manager.values_list("flow", flat=True)) == ["orders"]
+    at_0008.loader.build_graph()
+    at_0008.migrate([("intake", "0008_flow_settings_flow_unique")])
+    with connection.cursor() as c:
+        c.execute("SELECT flow FROM intake_flowsettings")
+        assert c.fetchall() == [("orders",)]

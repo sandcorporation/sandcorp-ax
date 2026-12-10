@@ -12,11 +12,12 @@ from django.db.migrations.executor import MigrationExecutor
 from django.test import Client
 from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.core.models import Tenant
+from sandcorp_kit.mailbox.testing import FakeProviders
 
 from accounts.testing import Seat, seat
-from intake import mailbox_link, slack_link
+from intake import slack_link
 from intake.models import FlowDef, FlowSettings
-from intake.tests.mailbox_fake import FakeMailbox, outlook
+from intake.tests.mailbox_kit import ASK, connect, line, providers, with_read
 from intake.tests.slack_fake import FakeSlack
 from mailgate.fake import FakeMailService
 
@@ -32,17 +33,17 @@ def _slack() -> Generator[None]:
     slack_link.use(old)
 
 
-@pytest.fixture(autouse=True)
-def _mailbox() -> Generator[None]:
+@pytest.fixture
+def fakes() -> Generator[FakeProviders]:
+    with providers() as f:
+        yield f
+
+
+def _mailbox(who: Seat, fakes: FakeProviders) -> dict[str, str]:
     """`mailbox` 받기는 받기 범위가 있는 Outlook 연결·폴더를 골라야 저장된다(#103)."""
-    fake = FakeMailbox()
-    fake.add("alpha", outlook())
-    old = mailbox_link.use(fake)
-    yield
-    mailbox_link.use(old)
-
-
-MAILBOX = {"mailbox": "c1", "folder": "f-ask"}
+    connect(who, fakes)
+    with_read(who, fakes)
+    return {"mailbox": line(who).pk, "folder": ASK}
 
 
 @pytest.fixture(autouse=True)
@@ -92,7 +93,7 @@ def _settings(who: Seat) -> FlowSettings:
         return FlowSettings.current(KEY)
 
 
-def test_scenario_16_admin_sees_only_allowed_routes(db: None) -> None:
+def test_scenario_16_admin_sees_only_allowed_routes(db: None, fakes: FakeProviders) -> None:
     admin = seat("alpha", role="admin")
     ops = _operator()
     assert ops.post("/ops/tenants/alpha/defs/new/", _def()).status_code == 303
@@ -110,18 +111,18 @@ def test_scenario_16_admin_sees_only_allowed_routes(db: None) -> None:
     assert ops.post(EDIT, edit).status_code == 303
     panel = _panel(admin)
     assert 'value="mailbox"' in panel and 'value="customer"' in panel
-    r = _save_routes(admin, mail_route="mailbox", reply_route="customer", **MAILBOX)
+    r = _save_routes(admin, mail_route="mailbox", reply_route="customer", **_mailbox(admin, fakes))
     assert r.status_code == 303
     s = _settings(admin)
     assert (s.mail_route, s.reply_route) == ("mailbox", "customer")
 
 
-def test_scenario_16_route_in_use_cannot_be_removed(db: None) -> None:
+def test_scenario_16_route_in_use_cannot_be_removed(db: None, fakes: FakeProviders) -> None:
     admin = seat("alpha", role="admin")
     ops = _operator()
     both = _def(inlets=["forward", "mailbox"], outlets=["ours", "customer"])
     ops.post("/ops/tenants/alpha/defs/new/", both)
-    r = _save_routes(admin, mail_route="mailbox", reply_route="ours", **MAILBOX)
+    r = _save_routes(admin, mail_route="mailbox", reply_route="ours", **_mailbox(admin, fakes))
     assert r.status_code == 303
 
     r = ops.post(EDIT, _def(inlets=["forward"], outlets=["customer"]))
@@ -155,7 +156,7 @@ def test_routes_migration_back_and_forward() -> None:
         FlowDef.objects.create(key="p", name="p", inlets=["forward"], fields=[])
         FlowSettings.objects.create(flow="m", mail_route="mailbox", reply_route="customer")
     executor = MigrationExecutor(connection)
-    executor.migrate([("intake", "0010_mail_in")])
+    executor.migrate([("intake", "0012_drop_flow_settings_slack")])  # 0013_mail_routes 앞
     with connection.cursor() as c:
         c.execute("SELECT key, inlet, outlet FROM intake_flowdef ORDER BY key")
         assert c.fetchall() == [("m", "mailbox", "customer"), ("p", "", "")]

@@ -1,0 +1,11 @@
+{
+  "iss": "https://accounts.google.com",
+  "azp": "000000000001-fake.apps.googleusercontent.example",
+  "aud": "000000000001-fake.apps.googleusercontent.example",
+  "sub": "110169484474386276334",
+  "email": "adele.vance@example.com",
+  "email_verified": true,
+  "at_hash": "fake-at-hash",
+  "iat": 1767225600,
+  "exp": 1767229200
+}

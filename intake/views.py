@@ -18,7 +18,7 @@ from sandcorp_kit.perm.check import current_principal
 from accounts.access import member_api, member_page
 from connector import replies, writes
 from connector.models import Job, Write
-from intake import ai, card_hooks, confirming, flows, report, services, shell
+from intake import ai, card_hooks, confirming, flows, mail_settings, report, services, shell
 from intake.config_flow import ConfigFlow
 from intake.models import FlowSettings, Handoff, MailHead, Message, Paste
 
@@ -458,6 +458,7 @@ def _writes_page(request: HttpRequest, status: int = 200, notice: str = "") -> H
         "rows": rows,
         "stats": stats,
         "ask": request.GET.get("ask", ""),
+        "sender": mail_settings.sender(flow.key) if replying else "",
         "sheet": "메일 답장" if replying else flow.sheets.get(flow.write_sheet, flow.write_sheet),
         "notice": notice,
     }

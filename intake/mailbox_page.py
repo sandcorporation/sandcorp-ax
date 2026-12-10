@@ -1,7 +1,7 @@
 """관리자 「메일 연결」 화면(`flow.manage`): 연결 목록, 연결·다시 연결·받기 권한 더하기·끊기.
 
-연결 상태는 `mailbox_link` 경계 뒤에서 온다(kit mailbox 판 전에는 가짜). 이 모듈은 문구와
-연결을 쓰는 업무 설정만 다룬다.
+연결 상태는 `mailbox_link`(키트 `kit_mailbox` 의 연결 줄 status·reason)에서 온다. 이 모듈은
+문구와 연결을 쓰는 업무 설정만 다룬다.
 """
 
 from __future__ import annotations
@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from django.db import transaction
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect
 from django.shortcuts import render
 from django.urls import reverse
@@ -19,12 +20,15 @@ from intake import mailbox_link, shell
 from intake.mailbox_link import Connection, Outcome
 from intake.models import FlowDef, FlowSettings
 
-# needs_reconnect 이유(kit 오류 가름의 코드 → 화면 말).
+# needs_reconnect 이유(키트 오류 가름의 `reason` → 화면 말).
 REASONS = {
     "invalid_grant": "메일 계정에서 권한을 거뒀거나 비밀번호가 바뀌었습니다",
+    "consent_required": "회사 관리자가 동의를 거뒀습니다",
+    "AADSTS65001": "회사 관리자가 동의를 거뒀습니다",
     "scope_missing": "허락한 권한이 모자랍니다",
+    "forbidden": "메일 계정이 이 앱의 권한을 받지 않습니다",
     "domain_policy": "회사 관리자가 이 앱을 막았습니다",
-    "consent_revoked": "회사 관리자가 동의를 거뒀습니다",
+    "unauthorized": "공급자가 연결을 받지 않습니다",
 }
 
 # 실패 이유 → (제목, 말).
@@ -32,7 +36,8 @@ FAILURES: dict[str, tuple[str, str]] = {
     "cancelled": ("연결을 취소했습니다", "공급자 화면에서 취소했습니다. 다시 시도할 수 있습니다."),
     "state_mismatch": (
         "연결하지 않았습니다",
-        "돌아온 요청이 보낸 요청과 맞지 않습니다(state 불일치). 다시 시도하세요.",
+        "돌아온 요청이 보낸 요청과 맞지 않거나(state 불일치) 그 사이 연결을 끊었습니다. "
+        "이 화면에서 다시 시작하세요.",
     ),
     "scope_missing": ("권한이 모자랍니다", "허락 화면에서 요청한 권한을 모두 허락해야 합니다."),
     "account_taken": ("이 계정은 연결할 수 없습니다", "다른 회사에 이미 연결된 계정입니다."),
@@ -118,22 +123,20 @@ def _connect(request: HttpRequest) -> HttpResponse:
     p = request.POST.get("provider", "")
     if p not in mailbox_link.PROVIDER_LABELS:
         raise Http404
-    return _start(request, mailbox_link.provider().start(request, p, back=request.path))
+    return _start(request, mailbox_link.start(request, p, back=request.path))
 
 
 def _reconnect(request: HttpRequest) -> HttpResponse:
     c = _chosen(request)
-    link = mailbox_link.provider()
-    return _start(request, link.start(request, c.provider, back=request.path, connection_id=c.id))
+    url = mailbox_link.start(request, c.provider, back=request.path, connection_id=c.id)
+    return _start(request, url)
 
 
 def _read(request: HttpRequest) -> HttpResponse:
     c = _chosen(request)
     if c.provider != "microsoft":
         raise Http404
-    url = mailbox_link.provider().start(
-        request, c.provider, back=request.path, connection_id=c.id, read=True
-    )
+    url = mailbox_link.start(request, c.provider, back=request.path, connection_id=c.id, read=True)
     return _start(request, url)
 
 
@@ -157,8 +160,9 @@ def release(connection_id: str) -> list[str]:
 
 def _disconnect(request: HttpRequest) -> HttpResponse:
     c = _chosen(request)
-    mailbox_link.provider().disconnect(c.id)
-    off = release(c.id)
+    with transaction.atomic():
+        mailbox_link.disconnect(request, c.id)
+        off = release(c.id)
     tail = f" {', '.join(off)} 업무를 껐습니다." if off else ""
     shell.notify(request, f"연결을 끊었습니다: {c.address}.{tail}", focus=True)
     return HttpResponseRedirect(request.path, status=303)
@@ -183,9 +187,8 @@ def mailbox_page(request: HttpRequest, slug: str) -> HttpResponse:
         if action is None:
             raise Http404
         return action(request)
-    link = mailbox_link.provider()
-    outcome = link.outcome(request)
-    cards = [Card(c, uses(c.id)) for c in link.connections()]
+    outcome = mailbox_link.outcome(request)
+    cards = [Card(c, uses(c.id)) for c in mailbox_link.connections()]
     context = shell.context(request, "mailbox") | {
         "cards": cards,
         "notice": notice(outcome) if outcome else None,

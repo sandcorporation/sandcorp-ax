@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 from collections.abc import Generator
+from dataclasses import asdict
 
 import pytest
 from playwright.sync_api import Page, expect
 from pytest_django.live_server_helper import LiveServer
+from sandcorp_kit.core.context import with_tenant
+from sandcorp_kit.mailbox.models import MailConnection
 
 from accounts.testing import Seat, seat
 from intake import mailbox_link
 from intake.mailbox_link import Outcome
-from intake.tests.mailbox_fake import FakeMailbox, gmail, outlook
+from intake.tests.mailbox_kit import providers, stored
 
 pytestmark = [pytest.mark.e2e, pytest.mark.timeout(3, func_only=True)]
 
@@ -19,30 +22,26 @@ LONG = "customer-support.inquiries-and-orders@hanbit-trading-company.example.com
 
 
 @pytest.fixture
-def box() -> Generator[FakeMailbox]:
-    fake = FakeMailbox()
-    fake.add("alpha", outlook(address=LONG, state="needs_reconnect", reason="invalid_grant"))
-    fake.add("alpha", gmail())
-    old = mailbox_link.use(fake)
-    yield fake
-    mailbox_link.use(old)
+def admin(transactional_db: None) -> Generator[Seat]:
+    with providers():
+        who = seat("alpha", role="admin")
+        stored(who, LONG, status="needs_reconnect", reason="invalid_grant")
+        stored(who, "cs@hanbit.example.com", "google")
+        yield who
 
 
-@pytest.fixture
-def admin(transactional_db: None) -> Seat:
-    return seat("alpha", role="admin")
-
-
-def test_keyboard_disconnect_at_390px(
-    page: Page, live_server: LiveServer, admin: Seat, box: FakeMailbox
-) -> None:
+def test_keyboard_disconnect_at_390px(page: Page, live_server: LiveServer, admin: Seat) -> None:
     page.context.add_cookies(
         [{"name": "sessionid", "value": admin.client.cookies["sessionid"].value,
           "url": live_server.url}]
     )  # fmt: skip
     page.set_viewport_size({"width": 390, "height": 844})
     consent = "https://login.example.test/adminconsent?client_id=x"
-    box.next = Outcome("failed", failure="admin_consent_required", consent_url=consent)
+    session = admin.client.session  # 키트 콜백에서 돌아온 결과
+    session[mailbox_link.OUTCOME_KEY] = asdict(
+        Outcome("failed", failure="admin_consent_required", consent_url=consent)
+    )
+    session.save()
     page.goto(admin.url("settings/mailbox/"))
     expect(page.get_by_role("heading", name="연결 2")).to_be_focused()
     expect(page.get_by_role("alert").first).to_contain_text("회사 관리자 승인이 필요합니다")
@@ -71,4 +70,5 @@ def test_keyboard_disconnect_at_390px(
     page.keyboard.press("Enter")
     expect(page.locator("[data-say]")).to_have_text(f"연결을 끊었습니다: {LONG}.")
     expect(page.get_by_role("heading", name="연결 1")).to_be_focused()
-    assert box.disconnected == ["c1"]
+    with with_tenant(admin.tenant):
+        assert MailConnection.objects.get(address=LONG).status == "disconnected"

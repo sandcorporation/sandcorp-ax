@@ -105,15 +105,12 @@ class MailPanel:
         c = self.chosen
         if not (c and c.provider == "microsoft" and c.can_read):
             return []
-        return mailbox_link.provider().folders(c.id)
+        return mailbox_link.folders(c.id)
 
     @property
     def sent_account(self) -> str:
         """답장의 보낸 계정."""
-        c = self.chosen
-        if self.reply_route == "customer":
-            return f"{c.address} · {c.label}" if c else "—"
-        return conf.AX_MAIL_FROM or "—"
+        return _sender(self.reply_route, self.chosen)
 
     @property
     def inlets(self) -> list[RouteChoice]:
@@ -191,7 +188,7 @@ def check_mailbox(
         return {"mail_route": "Gmail 연결은 받는 곳으로 고를 수 없습니다. 보내기만 됩니다."}, None
     if not c.can_read:
         return {"mail_route": "받기 권한을 더해야 합니다."}, None
-    folder = next((f for f in mailbox_link.provider().folders(c.id) if f.id == folder_id), None)
+    folder = next((f for f in mailbox_link.folders(c.id) if f.id == folder_id), None)
     if folder is None:
         return {"folder": "폴더를 고르세요."}, None
     same = FlowSettings.objects.filter(mailbox_id=c.id, mailbox_folder_id=folder.id)
@@ -200,6 +197,18 @@ def check_mailbox(
         other = FlowDef.objects.filter(key=taken.flow).values_list("name", flat=True).first()
         return {"folder": f"다른 업무가 쓰고 있습니다 ({other or taken.flow})."}, None
     return {}, folder
+
+
+def _sender(reply_route: str, c: Connection | None) -> str:
+    if reply_route == "customer":
+        return f"{c.address} · {c.label}" if c else "—"
+    return conf.AX_MAIL_FROM or "—"
+
+
+def sender(flow_key: str) -> str:
+    """그 업무의 답장을 보내는 계정(쓰기 상태 답장 줄) — 연결 계정이면 「주소 · Outlook」."""
+    s = FlowSettings.current(flow_key)
+    return _sender(s.reply_route, mailbox_link.find(s.mailbox_id) if s.mailbox_id else None)
 
 
 def mail_flow(key: str) -> tuple[FlowDef, FlowSettings]:
@@ -241,7 +250,7 @@ def panel(d: FlowDef, settings: FlowSettings, draft: Mapping[str, str] | None = 
         mailbox_id,
         folder_id,
         only,
-        connections=mailbox_link.provider().connections(),
+        connections=mailbox_link.connections(),
         stale_forward=sum(f.reason == ROUTE_CHANGED for f in filtered),
     )
 

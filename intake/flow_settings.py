@@ -225,7 +225,7 @@ def _mailbox_read(request: HttpRequest, settings: SlackChannels) -> HttpResponse
     if mine.mailbox_id != c.id:
         mine.mailbox_id = c.id
         mine.save()
-    url = mailbox_link.provider().start(
+    url = mailbox_link.start(
         request, c.provider, back=f"{request.path}?flow={d.key}", connection_id=c.id, read=True
     )
     if not url:
@@ -276,7 +276,7 @@ def flow_settings(request: HttpRequest, slug: str) -> HttpResponse:
 
 def _returned(request: HttpRequest) -> list[MailPanel] | None:
     """공급자에서 돌아왔으면 그 업무 칸에 결과를 싣는다(받기 권한 뒤엔 폴더 칸에 초점)."""
-    outcome = mailbox_link.provider().outcome(request)
+    outcome = mailbox_link.outcome(request)
     if outcome is None:
         return None
     mail = mail_settings.panels()

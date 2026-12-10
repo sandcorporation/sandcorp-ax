@@ -1,0 +1,15 @@
+{
+  "@odata.etag": "W/\"CQAAABYAAAB3cEVJ\"",
+  "id": "AAMkAGI2TG93AAA=",
+  "receivedDateTime": "2026-01-02T09:00:00Z",
+  "subject": "RE: 상담 일정",
+  "internetMessageId": "<m1@example.com>",
+  "conversationId": "AAQkAGI2TG93AAA=",
+  "from": {"emailAddress": {"name": "Adele Vance", "address": "adele.vance@example.com"}},
+  "toRecipients": [{"emailAddress": {"name": "Kim", "address": "kim@example.com"}}],
+  "internetMessageHeaders": [
+    {"name": "Message-ID", "value": "<m1@example.com>"},
+    {"name": "In-Reply-To", "value": "<a1@example.com>"}
+  ],
+  "body": {"contentType": "text", "content": "안녕하세요"}
+}

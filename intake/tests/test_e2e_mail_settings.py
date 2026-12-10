@@ -11,9 +11,9 @@ from pytest_django.live_server_helper import LiveServer
 from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat, seat
-from intake import mailbox_link, slack_link
+from intake import slack_link
 from intake.models import FlowDef, FlowSettings
-from intake.tests.mailbox_fake import FakeMailbox, outlook
+from intake.tests.mailbox_kit import INBOX, connect, providers, with_read
 from intake.tests.slack_fake import FakeSlack
 from mailgate import inbound
 
@@ -23,20 +23,19 @@ pytestmark = [pytest.mark.e2e, pytest.mark.timeout(3, func_only=True)]
 @pytest.fixture
 def admin(transactional_db: None) -> Generator[Seat]:
     old = slack_link.use(FakeSlack())
-    box = FakeMailbox()
-    box.add("alpha", outlook(address="help-desk.long-name@hanbit-trading.example.com"))
-    old_box = mailbox_link.use(box)
-    who = seat("alpha", role="admin")
-    with with_tenant(who.tenant):
-        FlowDef.objects.create(
-            key="quote_mail", name="견적 문의", source="mail", target="mail_reply",
-            inlets=["forward", "mailbox"], outlets=["ours"],
-        )  # fmt: skip
-        FlowSettings(flow="quote_mail", enabled=False, mail_route="forward").save()
-        inbound.issue("quote_mail")
-    yield who
+    with providers() as fakes:
+        who = seat("alpha", role="admin")
+        connect(who, fakes)
+        with_read(who, fakes)
+        with with_tenant(who.tenant):
+            FlowDef.objects.create(
+                key="quote_mail", name="견적 문의", source="mail", target="mail_reply",
+                inlets=["forward", "mailbox"], outlets=["ours"],
+            )  # fmt: skip
+            FlowSettings(flow="quote_mail", enabled=False, mail_route="forward").save()
+            inbound.issue("quote_mail")
+        yield who
     slack_link.use(old)
-    mailbox_link.use(old_box)
 
 
 def test_keyboard_only_mail_panel_at_390px(
@@ -84,7 +83,7 @@ def test_keyboard_only_mail_panel_at_390px(
     page.keyboard.press("Enter")
     expect(page.locator(".sc-savebar-text")).to_have_text("저장했습니다")
     expect(form.get_by_role("radio", name="연결 메일함")).to_be_checked()  # 저장 뒤 다시 그린 화면
-    expect(form.get_by_role("combobox", name="폴더")).to_have_value("f-inbox")
+    expect(form.get_by_role("combobox", name="폴더")).to_have_value(INBOX)
     wide = page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
     assert wide <= 0, f"가로 스크롤 {wide}px"
 

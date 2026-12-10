@@ -1,0 +1,13 @@
+{
+  "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#users('87d349ed-44d7-43e1-9a83-5f2406dee5bd')/mailFolders",
+  "value": [
+    {
+      "id": "AAMkAGI2TG93AAA=",
+      "displayName": "Inbox",
+      "parentFolderId": "AAMkAGI2THVSAAA=",
+      "childFolderCount": 0,
+      "unreadItemCount": 0,
+      "totalItemCount": 0
+    }
+  ]
+}

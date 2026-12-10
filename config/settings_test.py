@@ -52,8 +52,12 @@ SANDCORP_KIT = {
         "SIGNING_SECRET": "test-only-slack-signing-secret",
         "REDIRECT_URI": "https://ax.example.test/kit/slack/oauth/callback/",
     },
-    # 저장소 바인딩 없음 → 시험에서는 메모리 fake. Slack·메일은 가짜 어댑터.
-    "SLOTS": {"slack.api": "fake", "mailgate.service": "fake"},
+    "MAILBOX": {
+        "REDIRECT_URI": "https://ax.example.test/kit/mailbox/oauth/callback/",
+        "RETURN_URL": "https://ax.example.test/mailbox/back/",
+    },
+    # 저장소 바인딩 없음 → 시험에서는 메모리 fake. Slack·메일·메일함은 가짜 어댑터.
+    "SLOTS": {"slack.api": "fake", "mailgate.service": "fake", "mailbox.provider": "fake"},
     "ADAPTERS": {
         "mailgate.service": {
             "fake": {

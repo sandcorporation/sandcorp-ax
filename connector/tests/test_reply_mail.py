@@ -67,6 +67,7 @@ def test_scenario_6_confirm_sends_reply_with_four_headers(desk: tuple[Seat, Seat
     assert FakeSent.objects.count() == 0  # 웹 요청은 메일 서비스를 부르지 않는다
     page = a.client.get(a.url(f"w/{KEY}/writes/")).content.decode()
     assert "대기" in page and f"받는 이 {CUSTOMER}" in page
+    assert '보낸 계정 <span class="ax-mono">reply@example.test</span>' in page
 
     _work()
     sent = FakeSent.objects.get()
