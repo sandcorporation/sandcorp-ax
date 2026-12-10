@@ -419,8 +419,7 @@ def _mask_names(ref: Reference | None, text: str) -> str:
         if not tail or not p.aliases:
             continue
         leads = "|".join(
-            r"\s*".join(map(re.escape, w))
-            for w in sorted(p.aliases, key=len, reverse=True)
+            r"\s*".join(map(re.escape, w)) for w in sorted(p.aliases, key=len, reverse=True)
         )
         pattern = rf"(?i)(?:{leads})\s*({r'\s*'.join(map(re.escape, tail))})"
         text = re.sub(

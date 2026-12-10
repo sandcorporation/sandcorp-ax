@@ -196,9 +196,7 @@ def test_blocks_are_slack_section_and_actions() -> None:
     }
 
 
-@pytest.mark.parametrize(
-    ("delivery", "line"), [("4/17", "배송일 4/17"), ("", "배송일 미정")]
-)
+@pytest.mark.parametrize(("delivery", "line"), [("4/17", "배송일 4/17"), ("", "배송일 미정")])
 def test_delivery_line_under_items(delivery: str, line: str) -> None:
     """배송일이 있으면 그 날짜, 없으면 「배송일 미정」(#164). 갱신 카드도 같은 줄."""
     case = replace(CASE, delivery=delivery)

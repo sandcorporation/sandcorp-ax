@@ -21,7 +21,7 @@ from sandcorp_kit.usage.models import UsageLimit
 
 from connector import snapshots, writes
 from connector.models import Helper, Write
-from intake import flows, report
+from intake import flows, report, slack_link
 from intake.models import LedgerEntry, Message
 from intake.money import monthly_limit
 
@@ -37,6 +37,7 @@ class NavItem:
     href: str
     count: int | None = None
     current: bool = False
+    mark: str = ""  # 메뉴 옆 경고 표시(예: Slack 알림 멈춤)
 
 
 @dataclass(frozen=True)
@@ -123,7 +124,12 @@ def _flow_picker(flow: flows.Flow) -> NavGroup | None:
     return NavGroup("업무", items)
 
 
-def _nav(request: HttpRequest, flow: flows.Flow) -> list[NavGroup]:
+def slack_stopped() -> bool:
+    """연결했던 Slack 이 다시 연결을 기다린다 — 알림이 멈췄다. 연결한 적 없으면 False."""
+    return slack_link.link().connection().state == "revoked"
+
+
+def _nav(request: HttpRequest, flow: flows.Flow, stopped: bool = False) -> list[NavGroup]:
     slug = current_tenant().slug
 
     def url(name: str) -> str:
@@ -170,7 +176,14 @@ def _nav(request: HttpRequest, flow: flows.Flow) -> list[NavGroup]:
     if can(request, "member.manage"):
         admin.append(NavItem("settings", "설정", url("accounts:members")))
     if can(request, "flow.manage"):
-        admin.append(NavItem("flow_settings", "흐름 설정", url("intake:flow_settings")))
+        admin.append(
+            NavItem(
+                "flow_settings",
+                "흐름 설정",
+                url("intake:flow_settings"),
+                mark="slack" if stopped else "",
+            )
+        )
         admin.append(NavItem("mailbox", "메일 연결", url("intake:mailbox")))
     if can(request, "member.manage"):
         admin.append(NavItem("report", "보고서", url("intake:report")))
@@ -182,7 +195,8 @@ def _nav(request: HttpRequest, flow: flows.Flow) -> list[NavGroup]:
 def context(request: HttpRequest, tab: str, title: str = "") -> dict[str, Any]:
     """공통 틀 문맥. `tab` 은 메뉴에서 지금 쪽, `title` 은 경로 끝 이름."""
     flow = flow_of(request)
-    nav = _nav(request, flow)
+    stopped = slack_stopped()
+    nav = _nav(request, flow, stopped)
     label = title or next((i.label for g in nav for i in g.items if i.key == tab), "")
     section = "관리" if tab in ADMIN_TABS else flow.label
     user = request.user
@@ -203,5 +217,11 @@ def context(request: HttpRequest, tab: str, title: str = "") -> dict[str, Any]:
         "me_role": "관리자" if can(request, "member.manage") else "직원",
         "helper": helper_state(),
         "ai_limited": ai_limited(),
+        "slack_stopped": stopped,
+        "slack_fix_url": (
+            reverse("intake:flow_settings", kwargs={"slug": current_tenant().slug}) + "#sl-h"
+            if stopped and can(request, "flow.manage")
+            else ""
+        ),
         "toast": request.session.pop(NOTICE_KEY, None),
     }
