@@ -47,3 +47,22 @@ class CardDrop(TenantScoped):
 
     def __str__(self) -> str:
         return f"{self.topic}:{self.card_id}"
+
+
+class AlreadyShown(TenantScoped):
+    """이미 결정된 건에 Slack 단추가 눌렸다 — 그 결정(상태·시각)이 그대로인 동안 카드는
+    「이미 <상태>(이름)」으로 그린다. 상태가 바뀌면(되살림·다시 보류) 보통 꼴로 돌아간다."""
+
+    message_id = models.CharField(max_length=26)
+    state = models.CharField(max_length=16)
+    at = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [  # noqa: RUF012 — Django Meta
+            models.UniqueConstraint(
+                fields=["tenant", "message_id"], name="ax_slack_already_message"
+            )
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.message_id}:{self.state}"

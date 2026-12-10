@@ -6,6 +6,9 @@
 - `post_case`(갈고리 `on_case_ready`): AI 후보 채움이 끝난 확인 필요 건을 업무 채널에 넣는다.
 - `refresh`(갈고리 `on_card_change`): 건이 바뀌면 그 건의 카드를 다시 그리고, 엑셀 쓰기가 처음
   실패·불일치하면 쓰기 카드를 넣는다.
+- `handle_case`(kit 단추 처리기): [확인]은 공용 `confirm_draft(via=slack)`, [보류]는 웹 보류와
+  같다. 사람 잇기·카드 줄 찾기(채널·ts)·테넌트는 kit 가 한 뒤 부른다. 권한은 이어진 멤버십의
+  스코프로 본다. 거부 글은 kit 가 누른 사람에게만 보인다.
 
 모두 부르는 쪽 트랜잭션에서 kit 의 카드 줄·Outbox 줄만 쌓는다. 연결이 없거나 업무 채널이 비면
 아무 일 없다.
@@ -14,21 +17,25 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from urllib.parse import urlsplit
 
+from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import current_tenant
-from sandcorp_kit.core.errors import NotFound, Rejected
+from sandcorp_kit.core.errors import NotFound, NotPermitted, Rejected
 from sandcorp_kit.core.models import Outbox, Tenant
 from sandcorp_kit.core.principal import Principal
-from sandcorp_kit.slack import conf, posting, service
+from sandcorp_kit.core.scopes import has_scope
+from sandcorp_kit.slack import conf, posting, replies, service
 from sandcorp_kit.slack.cards import CardAction, CardView, register_card_kind
 from sandcorp_kit.slack.models import SlackCard, SlackInstallation
 
 from connector.models import Write
-from intake import slack_card, slack_cases
+from intake import confirming, services, slack_card, slack_cases
 from intake.models import Message
-from slack.models import SlackChannels
+from slack.models import AlreadyShown, SlackChannels
 
 CASE = "ax.case"
 WRITE = "ax.write"
@@ -37,6 +44,12 @@ LINKS = frozenset(slack_card.LINK_BUTTONS)  # 웹으로 가는 단추 — Slack 
 # 카드를 넣는 주체 — 테넌트 확인에만 쓰인다(kit `post_card`).
 SYSTEM = Principal(iss="kit:system", sub="ax.slack", kind="system", via="job", display="ax.slack")
 LIVE = (Outbox.Status.PENDING, Outbox.Status.SENDING)
+SCOPE = "intake.confirm"  # 웹 확인·보류 화면과 같은 스코프
+NO_PERMISSION = "권한이 없습니다"
+NOT_LINKED = "AX 계정과 같은 메일의 Slack 계정이 아닙니다"  # 사람 잇기 거부(게스트 말고)
+FAILED = "처리하지 못했습니다."
+# kit 가 처리기 뒤에 그 카드를 다시 그린다 — 처리 중인 건은 `refresh` 가 또 그리지 않는다.
+_pressing: ContextVar[str] = ContextVar("ax_slack_pressing", default="")
 
 
 def site_origin() -> str:
@@ -63,9 +76,15 @@ def _message(target_id: str) -> Message:
     return message
 
 
+def _already(case: slack_card.Case, message: Message) -> bool:
+    mark = AlreadyShown.objects.filter(message_id=message.pk).first()
+    return mark is not None and (mark.state, mark.at) == (case.state, case.at)
+
+
 def render_case(tenant: Tenant, target_id: str) -> CardView:
     message = _message(target_id)
-    shape = slack_card.case_card(slack_cases.case_of(message))
+    case = slack_cases.case_of(message)
+    shape = slack_card.already_card(case) if _already(case, message) else slack_card.case_card(case)
     url = f"{site_origin()}/t/{tenant.slug}/?m={message.pk}"
     return _view(message.state, shape, case_id=message.pk, url=url, prefix=slack_card.CASE_PREFIX)
 
@@ -79,10 +98,56 @@ def render_write(tenant: Tenant, target_id: str) -> CardView:
     return _view("write", shape, case_id=message.pk, url=url, prefix=WRITE_PREFIX)
 
 
+def _mark_already(message: Message) -> str:
+    """이미 결정된 건 — 그 결정이 그대로인 동안 카드를 「이미 <상태>(이름)」으로."""
+    case = slack_cases.case_of(message)
+    AlreadyShown.objects.update_or_create(
+        message_id=message.pk, defaults={"state": case.state, "at": case.at}
+    )
+    return "already"
+
+
+@contextmanager
+def _handling(message: Message) -> Iterator[None]:
+    token = _pressing.set(message.pk)
+    try:
+        yield
+    finally:
+        _pressing.reset(token)
+
+
 def handle_case(action: CardAction) -> str:
+    """[확인]·[보류] 한 번. DB 만 쓴다(카드 다시 그리기는 kit 가 같은 트랜잭션에 쌓는다)."""
     if action.action in LINKS:
-        return action.action
-    raise Rejected("처리하지 못했습니다.")  # 확인·보류 단추는 #81
+        return action.action  # 웹으로 가는 단추 — 할 일 없음
+    button: slack_card.Button
+    if action.action == "confirm":
+        button = "confirm"
+    elif action.action == "hold":
+        button = "hold"
+    else:
+        raise Rejected(FAILED)
+    if not has_scope(action.principal.scopes, SCOPE):
+        raise NotPermitted(NO_PERMISSION)
+    message = _message(action.target_id)
+    user = action.membership.user
+    step = slack_card.press(
+        slack_cases.case_of(message), button, by=slack_cases.person(user), at=now()
+    )
+    if step.effect == "already":
+        return _mark_already(message)
+    if step.effect == "fill":
+        raise Rejected(step.reply)
+    try:
+        with _handling(message):
+            if step.effect == "hold":
+                services.hold(message.pk, user)
+            elif confirming.confirm_draft(message.pk, user, via="slack"):
+                raise Rejected(slack_card.FILL_ON_WEB)  # 누를 때 빈 칸이 생겼다
+    except services.AlreadyDecided:  # 읽은 뒤 누가 먼저 결정했다
+        message.refresh_from_db()
+        return _mark_already(message)
+    return step.effect
 
 
 def handle_write(action: CardAction) -> str:
@@ -90,6 +155,8 @@ def handle_write(action: CardAction) -> str:
 
 
 def register() -> None:
+    # kit v0.12.0 은 잇기 거부 글을 설정으로 받지 않는다 — 부를 때마다 읽는 상수를 바꾼다.
+    replies.NO_ACCOUNT = NOT_LINKED
     register_card_kind(CASE, prefix=slack_card.CASE_PREFIX, handle=handle_case, render=render_case)
     register_card_kind(WRITE, prefix=WRITE_PREFIX, handle=handle_write, render=render_write)
 
@@ -138,8 +205,8 @@ def _redraw(
 ) -> None:
     """그 건의 그 종류 카드 가운데 지금 모습과 다르게 그려진 것이 있으면 다시 그린다."""
     cards = [c for c in _cards(installation, kind, message) if _alive(c)]
-    if not cards:
-        return
+    if not cards or (len(cards) == 1 and _pressing.get() == message.pk):
+        return  # 눌린 카드는 kit 가 처리기 뒤에 다시 그린다
     state = render(current_tenant(), message.pk).state
     if any(c.last_state != state for c in cards):
         posting.redraw(kind, message.pk)
