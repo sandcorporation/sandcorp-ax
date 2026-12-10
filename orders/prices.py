@@ -52,7 +52,7 @@ def sending() -> dict[str, int]:
 
 @dataclass(frozen=True)
 class Unwritten:
-    id: str
+    what: str  # 거래처 · 품목 수량(일감을 만들 때 적어 둔 것)
     price: int
     at: object  # 도우미가 보고한 시각
 
@@ -69,7 +69,11 @@ def unwritten() -> list[Unwritten]:
         (job, set(job.result.get("missing") or [])) for job in rows if isinstance(job.result, dict)
     )
     return [
-        Unwritten(line["id"], int(line["cells"]["price"]), job.done_at)
+        Unwritten(
+            str(job.payload.get("what", {}).get(line["id"]) or "엑셀 줄"),
+            int(line["cells"]["price"]),
+            job.done_at,
+        )
         for job, ids in missing
         for line in job.payload.get("lines", [])
         if line["id"] in ids
@@ -96,7 +100,8 @@ def items() -> list[Item]:
 @transaction.atomic
 def set_price(line_id: str, price: int) -> None:
     rows, sheet = services.ledger()
-    if not any(r.id == line_id and parser.needs_price(r) for r in rows):
+    row = next((r for r in rows if r.id == line_id and parser.needs_price(r)), None)
+    if row is None:
         raise NotPriceable(line_id)
     if line_id in sheet and not snapshots.writable(services.SHEET, line_id):
         raise NotPriceable(line_id)
@@ -114,8 +119,15 @@ def set_price(line_id: str, price: int) -> None:
                 "purpose": PURPOSE,
                 "update_only": True,  # 엑셀에 없는 줄을 덧붙이지 않는다
                 "lines": [{"id": line_id, "cells": cells}],
+                "what": {line_id: _what(row)},  # 못 썼을 때 화면에 보일 이름(id 대신)
             },
         )
+
+
+def _what(row: parser.Row) -> str:
+    ref = reference.current()
+    customer, item = parser.row_customer_label(ref, row), parser.row_item_label(ref, row)
+    return f"{customer} · {item} {parser.number(row.qty)}{row.unit or ''}"
 
 
 def _refresh_open_writes(line: OrderLine) -> None:

@@ -34,7 +34,7 @@
 <div class="ax-topbar-r">
 {% if helper.seen %}<span class="sc-badge {% if helper.on %}sc-badge--success{% else %}sc-badge--danger{% endif %} ax-dot">연결 도우미 {% if helper.on %}연결됨{% else %}꺼짐{% endif %}</span>{% endif %}
 {% if helper.copy_at %}<span class="ax-muted">사본 <span class="ax-mono">{{ helper.copy_at|date:"H:i" }}</span></span>{% endif %}
-{% if helper.mismatches %}<span class="sc-badge sc-badge--danger">같은 id 두 줄 {{ helper.mismatches }}줄</span>{% endif %}
+{% if helper.mismatches %}<span class="sc-badge sc-badge--danger">엑셀에 겹친 줄 {{ helper.mismatches }}</span>{% endif %}
 <button type="button" class="sc-icon-btn ax-menu-open" data-open="ax-menu" aria-haspopup="dialog" aria-label="메뉴">{% include "web/_icon.html" with name="menu" %}</button>
 <div class="sc-topbar-account"><span class="sc-topbar-avatar" aria-hidden="true">{{ me_name|initial }}</span><span class="sc-topbar-account-text">{{ me_name }}<small>{{ me_role }}</small></span></div>
 </div>

@@ -697,7 +697,7 @@ def row_summary(ref: Reference, row: Row) -> str:
     qty = f"{_n(row.qty)}{row.unit or ''}"
     st = " [취소]" if row.status == CANCELLED else " [출고]" if row.shipped else " [미출고]"
     who, what = row_customer_label(ref, row), row_item_label(ref, row)
-    dup = " [엑셀 같은 id 두 줄]" if row.mismatch else ""
+    dup = " [엑셀에 겹친 줄]" if row.mismatch else ""
     return f"{md(row.received_at)} {who} · {what} {qty}{st}{dup}"
 
 

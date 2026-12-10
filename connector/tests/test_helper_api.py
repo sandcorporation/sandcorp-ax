@@ -91,8 +91,8 @@ def test_one_credential_one_tenant_decided_by_server(
 
     # 도우미가 꺼져도 마지막 사본과 읽은 시각이 확인함에 보인다
     page = a.client.get(a.url()).content.decode()
-    assert "4/14 09:05" in page and "같은 id 두 줄 2줄" in page
-    assert "같은 id 두 줄" not in b.client.get(b.url()).content.decode()
+    assert "4/14 09:05" in page and "엑셀에 겹친 줄 2" in page
+    assert "엑셀에 겹친 줄" not in b.client.get(b.url()).content.decode()
 
 
 def test_jobs_claim_lease_and_idempotent_report(
