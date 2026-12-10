@@ -86,9 +86,44 @@ def test_batch_is_split_confirmed_and_timed(two_tenants: tuple[Seat, Seat]) -> N
         ]
         assert all(len(x.id) == 26 for x in OrderLine.objects.all())
         paste = first.paste
-        assert services.seconds_per_message(paste) == 20.0
-        assert services.median_seconds_per_message() == 20.0
-    assert "20초" in a.client.get(a.url()).content.decode()
+        # 버린 건은 빼고 확인한 두 건으로: 45초 ÷ 2
+        assert services.seconds_per_message(paste) == 22.5
+        assert services.median_seconds_per_message() == 22.5
+    assert "22초" in a.client.get(a.url()).content.decode()
+
+
+def test_hold_drop_restore_by_batch(two_tenants: tuple[Seat, Seat]) -> None:
+    a, b = two_tenants
+    _load(a)
+    with use_clock(FixedClock(T0)):
+        a.client.post(a.url(), {"text": BATCH})
+    first, second, third = _messages(a)
+    with use_clock(FixedClock(T0 + timedelta(seconds=10))):
+        assert a.client.post(a.url(f"m/{first.id}/"), {"action": "hold"}).status_code == 303
+        assert a.client.post(a.url(f"m/{third.id}/"), {"action": "skip"}).status_code == 303
+    page = a.client.get(a.url()).content.decode()
+    assert page.count('aria-label="원문"') == 2  # 보류는 남고 버린 건은 빠진다
+    assert 'aria-label="묶음 09:00"' in page  # 묶음 머리: 붙여넣은 시각(Asia/Seoul)
+    assert "버림 1" in page and "편옥자 되살리기" in page
+    assert ">보류<" in page
+
+    with use_clock(FixedClock(T0 + timedelta(seconds=30))):
+        assert a.client.post(a.url(f"m/{third.id}/"), {"action": "restore"}).status_code == 303
+        a.client.post(a.url(f"m/{third.id}/"), {"action": "skip"})
+    with use_clock(FixedClock(T0 + timedelta(seconds=40))):
+        assert a.client.post(a.url(f"m/{second.id}/"), _form(second)).status_code == 303
+    with with_tenant(a.tenant):
+        assert services.seconds_per_message(first.paste) is None  # 보류가 남아 있다
+    with use_clock(FixedClock(T0 + timedelta(seconds=100))):
+        assert a.client.post(a.url(f"m/{first.id}/"), _form(first)).status_code == 303
+    with with_tenant(a.tenant):
+        assert [m.state for m in _messages(a)] == ["confirmed", "confirmed", "skipped"]
+        # 보류 건은 확인된 시점(100초)에 센다, 버린 건은 뺀다: 100 ÷ 2
+        assert services.seconds_per_message(first.paste) == 50.0
+        actions = list(LedgerEntry.objects.values_list("action", flat=True))
+        assert actions.count("restored") == 1 and actions.count("held") == 1
+    assert b.client.post(a.url(f"m/{third.id}/"), {"action": "restore"}).status_code == 403
+    assert b.client.post(b.url(f"m/{third.id}/"), {"action": "restore"}).status_code == 404
 
 
 def test_missing_fields_keep_it_pending(two_tenants: tuple[Seat, Seat]) -> None:

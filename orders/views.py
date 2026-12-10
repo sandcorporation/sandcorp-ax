@@ -65,35 +65,47 @@ def _edits(post: QueryDict) -> services.Edits:
     )
 
 
-def _cards(ref: parser.Reference, failed: Card | None = None) -> list[Card]:
+@dataclass
+class Group:
+    """붙여넣은 묶음 하나: 확인 전·보류 건과 버린 건."""
+
+    paste: Paste
+    cards: list[Card] = field(default_factory=list)
+    dropped: list[Message] = field(default_factory=list)
+
+
+def _groups(ref: parser.Reference, failed: Card | None = None) -> list[Group]:
     rows = services.ledger_rows()
-    cards = []
-    for message in Message.objects.filter(state=Message.State.PENDING).select_related("paste"):
+    groups: dict[str, Group] = {}
+    for message in Message.objects.filter(state__in=Message.OPEN).select_related("paste"):
         if failed and failed.message.pk == message.pk:
             card = failed
         else:
             card = Card(message, services.current_draft(message))
         card.duplicates = {d.line: d.rows for d in parser.find_duplicates(ref, card.draft, rows)}
-        cards.append(card)
-    return cards
+        groups.setdefault(message.paste_id, Group(message.paste)).cards.append(card)
+    dropped = Message.objects.filter(paste_id__in=groups, state=Message.State.SKIPPED)
+    for message in dropped:
+        groups[message.paste_id].dropped.append(message)
+    return list(groups.values())
 
 
 def _page(
     request: HttpRequest, form: PasteForm, failed: Card | None = None, status: int = 200
 ) -> HttpResponse:
     ref = reference.current()
+    groups = _groups(ref, failed)
     context = {
         "tenant": current_tenant(),
         "flow": FlowSettings.current(),
         "can_manage": isinstance(check(current_principal(request), "member.manage"), Allowed),
         "form": form,
-        "cards": _cards(ref, failed),
+        "groups": groups,
+        "open_count": sum(len(g.cards) for g in groups),
         "failed": failed,
         "ref": ref,
         "kinds": parser.KIND_LABEL,
-        "decided": Message.objects.exclude(state=Message.State.PENDING).order_by("-decided_at")[
-            :20
-        ],
+        "decided": Message.objects.exclude(state__in=Message.OPEN).order_by("-decided_at")[:20],
         "median": services.median_seconds_per_message(),
     }
     return render(request, "orders/inbox.html", context, status=status)
@@ -112,6 +124,9 @@ def inbox(request: HttpRequest, slug: str) -> HttpResponse:
     return _page(request, form, status=400 if request.method == "POST" else 200)
 
 
+STEPS = {"skip": services.skip, "hold": services.hold, "restore": services.restore}
+
+
 @member_page("orders.confirm")
 def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
     message = get_object_or_404(Message, pk=message_id)
@@ -120,8 +135,9 @@ def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
         return HttpResponseRedirect(back)
     assert request.user.is_authenticated
     try:
-        if request.POST.get("action") == "skip":
-            services.skip(message.pk, request.user)
+        action = request.POST.get("action")
+        if action in STEPS:
+            STEPS[action](message.pk, request.user)
         else:
             services.confirm(message.pk, _edits(request.POST), request.user)
     except services.AlreadyDecided:

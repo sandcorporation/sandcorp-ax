@@ -170,7 +170,7 @@ def _save(row: parser.Row, message: Message) -> OrderLine:
 def confirm(message_id: str, edits: Edits, by: AbstractBaseUser) -> list[str]:
     """확인: 빈 칸이 있으면 `parser.MissingFields`. 돌려주는 값은 한 일 목록."""
     message = Message.objects.select_for_update().get(pk=message_id)
-    if message.state != Message.State.PENDING:
+    if message.state not in Message.OPEN:
         raise AlreadyDecided(message.state)
     ref, rows = reference.current(), ledger_rows()
     draft = apply_edits(current_draft(message), edits)
@@ -205,24 +205,59 @@ def confirm(message_id: str, edits: Edits, by: AbstractBaseUser) -> list[str]:
     return result.done
 
 
-@transaction.atomic
-def skip(message_id: str, by: AbstractBaseUser) -> None:
-    """주문 아님으로 넘김."""
+def _step(
+    message_id: str,
+    by: AbstractBaseUser,
+    *,
+    from_: tuple[str, ...],
+    to: str,
+    action: str,
+) -> None:
     message = Message.objects.select_for_update().get(pk=message_id)
-    if message.state != Message.State.PENDING:
+    if message.state not in from_:
         raise AlreadyDecided(message.state)
-    message.state, message.decided_at, message.decided_by_id = (
-        Message.State.SKIPPED,
-        now(),
-        by.pk,
-    )
+    decided = to in (Message.State.CONFIRMED, Message.State.SKIPPED)
+    message.state = to
+    message.decided_at, message.decided_by_id = (now(), by.pk) if decided else (None, None)
     message.save()
     LedgerEntry.objects.create(
-        at=message.decided_at,
+        action=action, actor_id=by.pk, paste_id=message.paste_id, message=message
+    )
+
+
+@transaction.atomic
+def skip(message_id: str, by: AbstractBaseUser) -> None:
+    """버림 — 확인함에서 빠지고 묶음의 「버림 n」에서 되살릴 수 있다."""
+    _step(
+        message_id,
+        by,
+        from_=Message.OPEN,
+        to=Message.State.SKIPPED,
         action=LedgerEntry.Action.SKIPPED,
-        actor_id=by.pk,
-        paste_id=message.paste_id,
-        message=message,
+    )
+
+
+@transaction.atomic
+def hold(message_id: str, by: AbstractBaseUser) -> None:
+    """보류 — 확인함에 남아 나중에 확인한다."""
+    _step(
+        message_id,
+        by,
+        from_=(Message.State.PENDING,),
+        to=Message.State.HELD,
+        action=LedgerEntry.Action.HELD,
+    )
+
+
+@transaction.atomic
+def restore(message_id: str, by: AbstractBaseUser) -> None:
+    """버린 건을 확인함으로 되살린다."""
+    _step(
+        message_id,
+        by,
+        from_=(Message.State.SKIPPED,),
+        to=Message.State.PENDING,
+        action=LedgerEntry.Action.RESTORED,
     )
 
 
@@ -230,20 +265,24 @@ def skip(message_id: str, by: AbstractBaseUser) -> None:
 
 
 def seconds_per_message(paste: Paste) -> float | None:
-    """(붙여넣기 ~ 마지막 확인) ÷ 건수, 원장 시각으로. 아직 남은 건이 있으면 None."""
-    entries = LedgerEntry.objects.filter(paste=paste)
-    pasted = entries.filter(action=LedgerEntry.Action.PASTED).first()
-    decided = entries.filter(
-        action__in=[LedgerEntry.Action.CONFIRMED, LedgerEntry.Action.SKIPPED]
-    ).order_by("at")
-    if pasted is None or not decided:
+    """(붙여넣기 ~ 마지막 확인) ÷ 확인한 건수, 원장 시각으로.
+
+    버린 건은 세지 않고, 보류했던 건은 확인된 시점에 센다. 아직 남은 건이 있으면 None.
+    """
+    messages = list(paste.messages.exclude(state=Message.State.SKIPPED))
+    if not messages or any(m.state != Message.State.CONFIRMED for m in messages):
         return None
-    count = int(pasted.data.get("messages", 0))
-    if decided.count() < count:
+    pasted = LedgerEntry.objects.filter(paste=paste, action=LedgerEntry.Action.PASTED).first()
+    last = (
+        LedgerEntry.objects.filter(
+            paste=paste, action=LedgerEntry.Action.CONFIRMED, message__in=messages
+        )
+        .order_by("at")
+        .last()
+    )
+    if pasted is None or last is None:
         return None
-    last = decided.last()
-    assert last is not None
-    return (last.at - pasted.at).total_seconds() / count
+    return (last.at - pasted.at).total_seconds() / len(messages)
 
 
 def median_seconds_per_message() -> float | None:

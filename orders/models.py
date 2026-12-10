@@ -34,8 +34,11 @@ class Message(TenantScoped):
 
     class State(models.TextChoices):
         PENDING = "pending", "확인 전"
+        HELD = "held", "보류"
         CONFIRMED = "confirmed", "확인함"
-        SKIPPED = "skipped", "넘김"
+        SKIPPED = "skipped", "버림"
+
+    OPEN = (State.PENDING, State.HELD)  # 확인함에 남는 단계
 
     id = models.CharField(primary_key=True, max_length=26, default=new_ulid, editable=False)
     paste = models.ForeignKey(Paste, on_delete=models.PROTECT, related_name="messages")
@@ -101,7 +104,9 @@ class LedgerEntry(TenantScoped):
     class Action(models.TextChoices):
         PASTED = "pasted", "붙여넣음"
         CONFIRMED = "confirmed", "확인함"
-        SKIPPED = "skipped", "주문 아님으로 넘김"
+        SKIPPED = "skipped", "버림"
+        HELD = "held", "보류"
+        RESTORED = "restored", "되살림"
         AI_SUGGESTED = "ai_suggested", "AI 후보"
         AI_LIMITED = "ai_limited", "AI 한도 넘음"
 

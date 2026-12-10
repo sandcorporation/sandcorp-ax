@@ -6,7 +6,15 @@
 <style>
 .cards { list-style:none; padding:0; margin:0; }
 .card { border:1px solid var(--line); border-radius:8px; padding:.75rem; margin:0 0 1rem; }
-.card h3 { font-size:1rem; margin:0 0 .5rem; }
+.card h4 { font-size:1rem; margin:0 0 .5rem; }
+.batch { margin:0 0 1.5rem; }
+.batch-head { display:flex; flex-wrap:wrap; align-items:baseline; gap:.25rem .75rem; margin:0 0 .5rem; }
+.batch-head h3 { margin:0; font-size:1.05rem; }
+.dropped summary { cursor:pointer; min-height:44px; display:inline-flex; align-items:center; }
+.dropped ul { list-style:none; margin:0; padding:.5rem .75rem; border:1px dashed var(--line); border-radius:8px; }
+.dropped li { display:flex; flex-wrap:wrap; align-items:center; gap:.25rem .5rem; overflow-wrap:anywhere; }
+form.inline { display:inline; }
+.chip { display:inline-block; margin:0 0 .25rem; padding:0 .5rem; border:1px solid currentColor; border-radius:999px; font-size:.85rem; }
 .card .pair { display:grid; gap:.75rem; }
 @media (min-width:48rem) { .card .pair { grid-template-columns:1fr 1.4fr; } }
 .original { margin:0; padding:.5rem .75rem; background:var(--soft); border-left:4px solid var(--line); white-space:pre-wrap; overflow-wrap:anywhere; }
@@ -26,16 +34,29 @@ legend { font-weight:600; }
 {% if flow.enabled %}<form method="post" class="stack" aria-label="붙여넣기">
 {% csrf_token %}
 {{ form.as_div }}
-<button type="submit"{% if not cards %} autofocus{% endif %}>올리기</button>
+<button type="submit"{% if not groups %} autofocus{% endif %}>올리기</button>
 </form>{% else %}<p role="status">흐름이 꺼져 있습니다.</p>{% endif %}
 
-<h2 id="pending-h">확인할 글 <span class="muted">{{ cards|length }}건</span></h2>
-{% if cards %}
-<ol class="cards" aria-labelledby="pending-h">
-{% for card in cards %}{% with m=card.message d=card.draft %}
+<h2>확인할 글 <span class="muted">{{ open_count }}건</span></h2>
+{% for g in groups %}{% with when=g.paste.pasted_at|date:"H:i" %}
+<section class="batch" aria-label="묶음 {{ when }}">
+<div class="batch-head">
+<h3>묶음 {{ when }}</h3>
+<span class="muted">{{ g.cards|length }}건</span>
+{% if g.dropped %}<details class="dropped">
+<summary>버림 {{ g.dropped|length }}</summary>
+<ul aria-label="버린 건">{% for x in g.dropped %}
+<li><s>{{ x.draft.sender|default:"보낸 사람 없음" }}</s> · {{ x.text|truncatechars:40 }}
+<form method="post" action="{% url 'orders:decide' slug=tenant.slug message_id=x.id %}">{% csrf_token %}<button type="submit" name="action" value="restore" class="plain" aria-label="{{ x.draft.sender|default:'보낸 사람 없음' }} 되살리기">되살리기</button></form></li>
+{% endfor %}</ul>
+</details>{% endif %}
+</div>
+<ol class="cards">
+{% for card in g.cards %}{% with m=card.message d=card.draft %}
 <li class="card">
 <article aria-labelledby="h-{{ m.id }}">
-<h3 id="h-{{ m.id }}">{{ d.sender|default:"보낸 사람 없음" }}{% if d.at %} · <time>{{ d.at }}</time>{% endif %} · {{ kinds|get:d.kind }}</h3>
+{% if m.state == "held" %}<p class="chip warn">보류</p>{% endif %}
+<h4 id="h-{{ m.id }}">{{ d.sender|default:"보낸 사람 없음" }}{% if d.at %} · <time>{{ d.at }}</time>{% endif %} · {{ kinds|get:d.kind }}</h4>
 <div class="pair">
 <blockquote class="original" aria-label="원문">{{ d.text }}</blockquote>
 <form method="post" action="{% url 'orders:decide' slug=tenant.slug message_id=m.id %}" aria-label="초안">
@@ -110,8 +131,9 @@ legend { font-weight:600; }
 {% if d.handoffs %}<ul class="notes">{% for h in d.handoffs %}<li>넘김: {{ h.to }} — {{ h.reason }}</li>{% endfor %}</ul>{% endif %}
 
 <div class="actions">
-<button type="submit" name="action" value="confirm"{% if forloop.first and not failed %} autofocus{% endif %}>확인</button>
-<button type="submit" name="action" value="skip" class="plain">주문 아님</button>
+<button type="submit" name="action" value="confirm"{% if forloop.first and forloop.parentloop.first and not failed %} autofocus{% endif %}>확인</button>
+{% if m.state == "pending" %}<button type="submit" name="action" value="hold" class="plain" formnovalidate>보류</button>{% endif %}
+<button type="submit" name="action" value="skip" class="plain" formnovalidate>버리기</button>
 </div>
 </form>
 </div>
@@ -119,13 +141,15 @@ legend { font-weight:600; }
 </li>
 {% endwith %}{% endfor %}
 </ol>
-{% else %}<p>확인할 글이 없습니다.</p>{% endif %}
+</section>
+{% endwith %}{% empty %}<p>확인할 글이 없습니다.</p>{% endfor %}
 
 <h2>확인한 글</h2>
 <p class="stat">건당 확인 시간(중앙값) <strong>{{ median|seconds }}</strong></p>
 {% if decided %}
 <ul>{% for m in decided %}
-<li><time datetime="{{ m.decided_at|date:'c' }}">{{ m.decided_at|date:'n/j H:i' }}</time> {{ m.get_state_display }} — <span class="paste-text">{{ m.text|truncatechars:60 }}</span></li>
+<li><time datetime="{{ m.decided_at|date:'c' }}">{{ m.decided_at|date:'n/j H:i' }}</time> {{ m.get_state_display }} — <span class="paste-text">{{ m.text|truncatechars:60 }}</span>{% if m.state == "skipped" %}
+<form method="post" action="{% url 'orders:decide' slug=tenant.slug message_id=m.id %}" class="inline">{% csrf_token %}<button type="submit" name="action" value="restore" class="plain" aria-label="{{ m.draft.sender|default:'보낸 사람 없음' }} 되살리기">되살리기</button></form>{% endif %}</li>
 {% endfor %}</ul>
 {% else %}<p>확인한 글이 없습니다.</p>{% endif %}
 {% endblock %}

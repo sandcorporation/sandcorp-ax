@@ -65,3 +65,37 @@ def test_keyboard_only_paste_and_confirm_at_390px(
     expect(page.get_by_text("확인할 글이 없습니다.")).to_be_visible()
     expect(page.get_by_role("listitem").filter(has_text="진딧물약 세병")).to_be_visible()
     _no_side_scroll(page)
+
+
+def test_keyboard_only_hold_drop_restore(page: Page, live_server: LiveServer, staff: Seat) -> None:
+    page.context.add_cookies(
+        [{"name": "sessionid", "value": staff.client.cookies["sessionid"].value,
+          "url": live_server.url}]
+    )  # fmt: skip
+    staff.client.post(staff.url(), {"text": BATCH})
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(staff.url())
+
+    first = page.get_by_role("article", name="선우길 · 새 주문")
+    expect(first.get_by_role("button", name="확인")).to_be_focused()
+    page.keyboard.press("Tab")
+    expect(first.get_by_role("button", name="보류")).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(first.get_by_text("보류", exact=True)).to_be_visible()
+
+    expect(first.get_by_role("button", name="확인")).to_be_focused()
+    page.keyboard.press("Tab")
+    expect(first.get_by_role("button", name="버리기")).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(page.get_by_role("article", name="선우길 · 새 주문")).to_have_count(0)
+
+    batch = page.get_by_role("region", name="묶음").first
+    batch.get_by_text("버림 1").focus()
+    page.keyboard.press("Enter")
+    dropped = batch.get_by_role("list", name="버린 건")
+    restore = dropped.get_by_role("button", name="선우길 되살리기")
+    page.keyboard.press("Tab")
+    expect(restore).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(page.get_by_role("article", name="선우길 · 새 주문")).to_be_visible()
+    _no_side_scroll(page)
