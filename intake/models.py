@@ -188,6 +188,9 @@ class FlowSettings(TenantScoped):
     # 메일 업무(관리자 「흐름 설정」): 고객사 문의 주소, 수동 전달을 받을 직원 주소 목록.
     inquiry_address = models.EmailField(blank=True)
     staff_addresses = models.JSONField(default=list, blank=True)
+    # 지금 쓰는 메일 길: 정의가 허용한 것(`FlowDef.inlets`·`outlets`) 중 하나. 빈 값: 안 고름.
+    mail_route = models.CharField(max_length=16, blank=True)
+    reply_route = models.CharField(max_length=16, blank=True)
 
     class Meta:
         constraints = [  # noqa: RUF012 — Django Meta
@@ -217,9 +220,11 @@ class FlowDef(TenantScoped):
     key = models.CharField(max_length=32)
     name = models.CharField(max_length=80)
     source = models.CharField(max_length=8, choices=Source.choices)
-    inlet = models.CharField(max_length=16, blank=True)  # 메일 받는 길(`mailgate.service.inlets`)
     target = models.CharField(max_length=16, choices=Target.choices)
-    outlet = models.CharField(max_length=16, blank=True)  # 메일 보내는 길(`outlets`)
+    # 관리자가 고를 수 있는 메일 길(`mailgate.service.InletKind`·`OutletKind` 값 목록).
+    # 받는 곳·보내는 곳을 바꿔도 남는다 — 관리자 설정이 쓰는 길은 빼지 못한다.
+    inlets = models.JSONField(default=list, blank=True)
+    outlets = models.JSONField(default=list, blank=True)
     # 칸: [{"id": "f1", "name": 칸 이름, "type": short·long·list, "values": [값…]}]
     fields = models.JSONField(default=list)
     ai = models.TextField(blank=True)  # AI 지시

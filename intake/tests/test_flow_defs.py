@@ -28,8 +28,10 @@ def _post(**extra: object) -> dict[str, object]:
         "action": "save",
         "name": "견적 문의",
         "key": "quote_mail",
-        "source": "mail:forward",
-        "target": "mail_reply:ours",
+        "source": "mail",
+        "inlets": ["forward"],
+        "target": "mail_reply",
+        "outlets": ["ours"],
         "fid": ["", ""],
         "fname": ["보낸 곳", "분류"],
         "ftype": ["short", "list"],
@@ -45,10 +47,7 @@ def test_operator_defines_a_flow_saved_off_with_an_inbound_address(
     a, b = two_tenants
     ops = _operator()
     page = ops.get("/ops/tenants/alpha/defs/new/").content.decode()
-    assert (
-        "메일 · 연결 메일함 · 연결 안 됨" in page
-        and "메일 답장 · 고객사 메일 계정 · 연결 안 됨" in page
-    )
+    assert "연결 메일함 · 연결 안 됨" in page and "고객사 메일 계정 · 연결 안 됨" in page
 
     r = ops.post("/ops/tenants/alpha/defs/new/", _post())
     assert r.status_code == 303 and r["Location"] == "/ops/tenants/alpha/defs/quote_mail/"
@@ -58,7 +57,14 @@ def test_operator_defines_a_flow_saved_off_with_an_inbound_address(
         d = FlowDef.objects.get()
         assert [f["id"] for f in d.fields] == ["f1", "f2"]
         assert d.fields[1]["values"] == ["견적", "재고"]
-        assert FlowSettings.current("quote_mail").enabled is False  # 저장은 꺼진 채로
+        s = FlowSettings.current("quote_mail")
+        assert s.enabled is False  # 저장은 꺼진 채로
+        assert (d.inlets, d.outlets, s.mail_route, s.reply_route) == (
+            ["forward"],
+            ["ours"],
+            "forward",
+            "ours",
+        )
         address = InboundAddress.objects.get(flow="quote_mail").address
     assert re.fullmatch(r"alpha-[a-z0-9]{8}@in\.example\.test", address)
     assert address in saved
@@ -72,7 +78,7 @@ def test_definition_errors_point_at_their_fields(two_tenants: tuple[Seat, Seat])
     ops = _operator()
     bad = _post(
         key="orders",
-        source="mail:mailbox",
+        inlets=["mailbox"],
         fname=["보낸 곳", "보낸 곳"],
         fvalues=["", ""],
     )
@@ -80,7 +86,7 @@ def test_definition_errors_point_at_their_fields(two_tenants: tuple[Seat, Seat])
     page = r.content.decode()
     assert r.status_code == 400 and "고칠 칸 4개" in page
     assert 'aria-describedby="e-key"' in page and "「orders」는 코드 업무" in page
-    assert 'aria-describedby="e-source"' in page and "연결 안 됨" in page
+    assert 'aria-describedby="e-inlets"' in page and "연결 메일함: 연결 안 됨" in page
     assert 'aria-describedby="e-fn1"' in page  # 둘째 칸 이름 겹침
     assert 'aria-invalid="true" aria-describedby="e-fv1"' not in page
     assert 'aria-describedby="e-fv1" aria-invalid="true"' in page  # 값 목록 비었음
@@ -161,5 +167,5 @@ def test_flow_settings_unique_per_flow_rolls_back_and_forward() -> None:
         assert c.fetchall() == [("orders",)]
         c.execute("UPDATE intake_flowsettings SET flow = ''")  # 고른 흐름이 없던 옛 줄
     executor.loader.build_graph()
-    executor.migrate([("intake", "0008_flow_settings_flow_unique")])
+    executor.migrate(executor.loader.graph.leaf_nodes())  # 0008 을 지나 마지막 판까지(뒤 시험의 표)
     assert list(FlowSettings._base_manager.values_list("flow", flat=True)) == ["orders"]

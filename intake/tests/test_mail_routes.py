@@ -1,0 +1,152 @@
+"""업무 정의 허용 경로와 관리자 경로 고르기(#102): 시나리오 16, 이전 마이그레이션 앞뒤·롤백."""
+
+from __future__ import annotations
+
+from collections.abc import Generator
+from typing import Any
+
+import pytest
+from django.contrib.auth.models import User
+from django.db import connection
+from django.db.migrations.executor import MigrationExecutor
+from django.test import Client
+from sandcorp_kit.core.context import with_tenant
+from sandcorp_kit.core.models import Tenant
+
+from accounts.testing import Seat, seat
+from intake import slack_link
+from intake.models import FlowDef, FlowSettings
+from intake.tests.slack_fake import FakeSlack
+from mailgate.fake import FakeMailService
+
+KEY = "quote_mail"
+PAGE = "settings/flow/"
+EDIT = f"/ops/tenants/alpha/defs/{KEY}/edit/"
+
+
+@pytest.fixture(autouse=True)
+def _slack() -> Generator[None]:
+    old = slack_link.use(FakeSlack())
+    yield
+    slack_link.use(old)
+
+
+@pytest.fixture(autouse=True)
+def _all_connected(monkeypatch: pytest.MonkeyPatch) -> None:
+    """메일함 연결(kit `mailbox`)이 아직 없으니 가짜 서비스가 모든 길을 연결된 것으로 준다."""
+    monkeypatch.setattr(FakeMailService, "connected_inlets", frozenset({"forward", "mailbox"}))
+    monkeypatch.setattr(FakeMailService, "connected_outlets", frozenset({"ours", "customer"}))
+
+
+def _operator() -> Client:
+    client = Client()
+    user = User.objects.create(username="ops@example.test", email="ops@example.test", is_staff=True)
+    client.force_login(user)
+    return client
+
+
+def _def(**extra: object) -> dict[str, object]:
+    base: dict[str, object] = {
+        "action": "save",
+        "name": "견적 문의",
+        "key": KEY,
+        "source": "mail",
+        "inlets": ["forward"],
+        "target": "mail_reply",
+        "outlets": ["ours"],
+        "fid": ["f1"],
+        "fname": ["보낸 곳"],
+        "ftype": ["short"],
+        "fvalues": [""],
+    }
+    return base | extra
+
+
+def _panel(who: Seat) -> str:
+    page = who.client.get(who.url(PAGE)).content.decode()
+    start = page.index(f'aria-labelledby="ml-{KEY}-h"')
+    return page[start : page.index("</section>", start)]
+
+
+def _save_routes(who: Seat, **routes: str) -> Any:
+    data = {"action": "mail_save", "flow": KEY, "inquiry": "help@example.com", "staff": ""}
+    return who.client.post(who.url(PAGE), data | routes)
+
+
+def _settings(who: Seat) -> FlowSettings:
+    with with_tenant(who.tenant):
+        return FlowSettings.current(KEY)
+
+
+def test_scenario_16_admin_sees_only_allowed_routes(db: None) -> None:
+    admin = seat("alpha", role="admin")
+    ops = _operator()
+    assert ops.post("/ops/tenants/alpha/defs/new/", _def()).status_code == 303
+
+    panel = _panel(admin)
+    assert 'name="mail_route" value="forward" checked' in panel
+    assert 'value="mailbox"' not in panel and "연결 메일함" not in panel
+    assert 'name="reply_route" value="ours" checked' in panel and 'value="customer"' not in panel
+    r = _save_routes(admin, mail_route="mailbox")  # 허용되지 않은 길
+    assert r.status_code == 400
+    assert 'aria-describedby="ml-quote_mail-mail_route-m" aria-invalid="true"' in r.content.decode()
+    assert _settings(admin).mail_route == "forward"
+
+    edit = _def(inlets=["forward", "mailbox"], outlets=["ours", "customer"])
+    assert ops.post(EDIT, edit).status_code == 303
+    panel = _panel(admin)
+    assert 'value="mailbox"' in panel and 'value="customer"' in panel
+    assert _save_routes(admin, mail_route="mailbox", reply_route="customer").status_code == 303
+    s = _settings(admin)
+    assert (s.mail_route, s.reply_route) == ("mailbox", "customer")
+
+
+def test_scenario_16_route_in_use_cannot_be_removed(db: None) -> None:
+    admin = seat("alpha", role="admin")
+    ops = _operator()
+    both = _def(inlets=["forward", "mailbox"], outlets=["ours", "customer"])
+    ops.post("/ops/tenants/alpha/defs/new/", both)
+    _save_routes(admin, mail_route="mailbox", reply_route="ours")
+
+    r = ops.post(EDIT, _def(inlets=["forward"], outlets=["customer"]))
+    page = r.content.decode()
+    assert r.status_code == 400 and "고칠 칸 2개" in page
+    assert 'aria-describedby="e-inlets"' in page and "「연결 메일함」 길은 관리자 설정이" in page
+    assert (
+        'aria-describedby="e-outlets"' in page and "「우리 발송 주소」 길은 관리자 설정이" in page
+    )
+
+    # 받는 곳·보내는 곳을 붙여넣기·엑셀로 바꿔도 쓰는 길은 못 뺀다
+    r = ops.post(EDIT, _def(source="paste", target="excel", inlets=[], outlets=[]))
+    assert r.status_code == 400 and "「연결 메일함」 길은 관리자 설정이" in r.content.decode()
+    with with_tenant(admin.tenant):
+        assert FlowDef.objects.get().inlets == ["forward", "mailbox"]
+
+    # 쓰지 않는 길은 뺄 수 있다
+    assert ops.post(EDIT, _def(inlets=["mailbox"], outlets=["ours"])).status_code == 303
+    assert 'value="forward"' not in _panel(admin)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_routes_migration_back_and_forward() -> None:
+    """롤백: 허용 목록의 첫 길을 옛 칸에. 앞으로: 메일 정의 {forward}·{ours}, 설정 그 둘."""
+    tenant = Tenant.objects.create(slug="mig", name="mig")
+    with with_tenant(tenant):
+        FlowDef.objects.create(
+            key="m", name="m", source="mail", target="mail_reply",
+            inlets=["mailbox", "forward"], outlets=["customer"], fields=[],
+        )  # fmt: skip
+        FlowDef.objects.create(key="p", name="p", inlets=["forward"], fields=[])
+        FlowSettings.objects.create(flow="m", mail_route="mailbox", reply_route="customer")
+    executor = MigrationExecutor(connection)
+    executor.migrate([("intake", "0009_mail_settings")])
+    with connection.cursor() as c:
+        c.execute("SELECT key, inlet, outlet FROM intake_flowdef ORDER BY key")
+        assert c.fetchall() == [("m", "mailbox", "customer"), ("p", "", "")]
+
+    executor.loader.build_graph()
+    executor.migrate(executor.loader.graph.leaf_nodes())
+    got = {d.key: (d.inlets, d.outlets) for d in FlowDef._base_manager.all()}
+    assert got == {"m": (["forward"], ["ours"]), "p": ([], [])}
+    s = FlowSettings._base_manager.get()
+    assert (s.mail_route, s.reply_route) == ("forward", "ours")

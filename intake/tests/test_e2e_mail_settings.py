@@ -24,9 +24,10 @@ def admin(transactional_db: None) -> Generator[Seat]:
     who = seat("alpha", role="admin")
     with with_tenant(who.tenant):
         FlowDef.objects.create(
-            key="quote_mail", name="견적 문의", source="mail", target="mail_reply"
-        )
-        FlowSettings(flow="quote_mail", enabled=False).save()
+            key="quote_mail", name="견적 문의", source="mail", target="mail_reply",
+            inlets=["forward", "mailbox"], outlets=["ours"],
+        )  # fmt: skip
+        FlowSettings(flow="quote_mail", enabled=False, mail_route="forward").save()
         inbound.issue("quote_mail")
     yield who
     slack_link.use(old)
@@ -45,8 +46,15 @@ def test_keyboard_only_mail_panel_at_390px(
     wide = page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
     assert wide <= 0, f"가로 스크롤 {wide}px"
 
-    form = page.get_by_role("form", name="견적 문의 주소")
-    form.get_by_role("textbox", name="문의 주소").focus()
+    form = page.get_by_role("form", name="견적 문의 경로·주소")
+    form.get_by_role("radio", name="전달 웹훅").focus()
+    page.keyboard.press("ArrowDown")
+    expect(form.get_by_role("radio", name="연결 메일함")).to_be_focused()
+    expect(form.get_by_role("radio", name="연결 메일함")).to_be_checked()
+    page.keyboard.press("Tab")
+    expect(form.get_by_role("radio", name="우리 발송 주소")).to_be_focused()
+    page.keyboard.press("Tab")
+    expect(form.get_by_role("textbox", name="문의 주소")).to_be_focused()
     page.keyboard.type("help@example.com")
     page.keyboard.press("Tab")
     expect(form.get_by_role("textbox", name="직원 주소")).to_be_focused()
@@ -55,6 +63,7 @@ def test_keyboard_only_mail_panel_at_390px(
     expect(form.get_by_role("button", name="저장")).to_be_focused()
     page.keyboard.press("Enter")
     expect(page.locator(".sc-savebar-text")).to_have_text("저장했습니다")
+    expect(form.get_by_role("radio", name="연결 메일함")).to_be_checked()  # 저장 뒤 다시 그린 화면
 
     page.get_by_role("button", name="받는 주소 복사").focus()
     page.keyboard.press("Enter")

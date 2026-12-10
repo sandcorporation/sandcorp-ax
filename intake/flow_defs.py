@@ -1,8 +1,9 @@
 """운영자 「업무 정의」: DB 업무 정의 새로 만들기·고치기와 받는 주소 발급.
 
 정의는 테넌트 소속이고 우리 운영자만 만든다. 고친 정의는 그 뒤 받는 건부터(`Paste.spec`).
-받는 곳·보내는 곳의 메일 길은 메일 서비스가 주는 길 목록(`mailgate.service.inlets`·`outlets`)에서
-고르고, 연결되지 않은 길은 「연결 안 됨」으로 고를 수 없다.
+받는 곳·보내는 곳 아래에 관리자가 고를 수 있는 메일 길(허용 받기·보내기 경로)을 고른다. 길 목록은
+메일 서비스가 준다(`mailgate.service.inlets`·`outlets`). 연결되지 않은 길은 「연결 안 됨」으로 고를
+수 없고, 관리자 설정이 지금 쓰는 길은 허용에서 뺄 수 없다.
 """
 
 from __future__ import annotations
@@ -33,9 +34,12 @@ NOT_CONNECTED = "연결 안 됨"
 SAVED_KEY = "ax_def_saved"
 
 
+IN_USE = "「{label}」 길은 관리자 설정이 쓰고 있어 뺄 수 없습니다."
+
+
 @dataclass(frozen=True)
 class Choice:
-    """받는 곳·보내는 곳 하나: 폼 값(`mail:forward` 꼴), 이름, 고를 수 있나."""
+    """받는 곳·보내는 곳·메일 길 하나: 폼 값, 이름, 고를 수 있나."""
 
     value: str
     label: str
@@ -49,17 +53,27 @@ def _routes(routes: tuple[mail.Route, ...] | None, labels: Mapping[Any, str]) ->
 
 
 def sources() -> list[Choice]:
-    configured = bool(getattr(settings, "AX_MAIL_SERVICE", ""))
-    routes = _routes(mail.inlets() if configured else None, mail.INLET_LABELS)
-    mails = [Choice(f"mail:{r.kind}", f"메일 · {r.label}", r.connected) for r in routes]
-    return [Choice("paste", "붙여넣기"), *mails]
+    return [Choice(v, str(label)) for v, label in FlowDef.Source.choices]
 
 
 def targets() -> list[Choice]:
-    configured = bool(getattr(settings, "AX_MAIL_SERVICE", ""))
-    routes = _routes(mail.outlets() if configured else None, mail.OUTLET_LABELS)
-    mails = [Choice(f"mail_reply:{r.kind}", f"메일 답장 · {r.label}", r.connected) for r in routes]
-    return [Choice("excel", "엑셀"), *mails]
+    return [Choice(v, str(label)) for v, label in FlowDef.Target.choices]
+
+
+def _configured() -> bool:
+    return bool(getattr(settings, "AX_MAIL_SERVICE", ""))
+
+
+def inlets() -> list[Choice]:
+    """허용 받기 경로 후보(`InletKind`)."""
+    routes = _routes(mail.inlets() if _configured() else None, mail.INLET_LABELS)
+    return [Choice(r.kind, r.label, r.connected) for r in routes]
+
+
+def outlets() -> list[Choice]:
+    """허용 보내기 경로 후보(`OutletKind`)."""
+    routes = _routes(mail.outlets() if _configured() else None, mail.OUTLET_LABELS)
+    return [Choice(r.kind, r.label, r.connected) for r in routes]
 
 
 @dataclass
@@ -85,15 +99,24 @@ class Draft:
     target: str = "excel"
     ai: str = ""
     rows: list[Row] = field(default_factory=lambda: [Row()])
+    inlets: list[str] = field(default_factory=list)
+    outlets: list[str] = field(default_factory=list)
 
     @classmethod
     def of(cls, d: FlowDef) -> Draft:
-        source = f"mail:{d.inlet}" if d.source == FlowDef.Source.MAIL else "paste"
-        target = f"mail_reply:{d.outlet}" if d.target == FlowDef.Target.MAIL_REPLY else "excel"
         rows = [
             Row(f["id"], f["name"], f["type"], ", ".join(f.get("values") or [])) for f in d.fields
         ]
-        return cls(d.name, d.key, source, target, d.ai, rows or [Row()])
+        return cls(
+            d.name,
+            d.key,
+            d.source,
+            d.target,
+            d.ai,
+            rows or [Row()],
+            list(d.inlets),
+            list(d.outlets),
+        )
 
     @classmethod
     def from_post(cls, post: QueryDict) -> Draft:
@@ -115,6 +138,8 @@ class Draft:
             target=str(post.get("target", "")),
             ai=str(post.get("ai", "")).strip(),
             rows=rows,
+            inlets=list(dict.fromkeys(post.getlist("inlets"))),
+            outlets=list(dict.fromkeys(post.getlist("outlets"))),
         )
 
 
@@ -133,13 +158,11 @@ def validate(draft: Draft, *, editing: FlowDef | None = None) -> dict[str, str]:
         elif FlowDef.objects.filter(key=draft.key).exists():
             errors["key"] = f"「{draft.key}」 키를 이미 씁니다. 다른 키를 쓰세요."
     for name, choices in (("source", sources()), ("target", targets())):
-        chosen = next((c for c in choices if c.value == getattr(draft, name)), None)
-        if chosen is None:
+        if getattr(draft, name) not in {c.value for c in choices}:
             errors[name] = "고르세요."
-        elif not chosen.connected:
-            errors[name] = f"{chosen.label}: {NOT_CONNECTED}"
-    if draft.source.startswith("mail:") and not settings.AX_MAIL_INBOUND_DOMAIN:
+    if draft.source == FlowDef.Source.MAIL and not settings.AX_MAIL_INBOUND_DOMAIN:
         errors["source"] = "받는 주소 도메인이 설정되지 않았습니다."
+    errors |= _routes_errors(draft, editing)
     if not draft.rows:
         errors["rows"] = "칸을 하나 이상 두세요."
     seen: set[str] = set()
@@ -153,6 +176,45 @@ def validate(draft: Draft, *, editing: FlowDef | None = None) -> dict[str, str]:
             errors[f"ft{i}"] = "종류를 고르세요."
         elif row.type == "list" and not row.value_list():
             errors[f"fv{i}"] = "값 목록이 비었습니다. 쉼표로 나눠 넣으세요."
+    return errors
+
+
+def _route_error(
+    chosen: list[str], choices: list[Choice], *, needed: bool, before: list[str], in_use: str
+) -> str:
+    known = {c.value: c for c in choices}
+    for value in chosen:
+        c = known.get(value)
+        if c is None:
+            return "고를 수 없는 길입니다."
+        if not c.connected and value not in before:  # 이미 허용한 길은 연결이 끊겨도 남긴다
+            return f"{c.label}: {NOT_CONNECTED}"
+    if in_use and in_use in before and in_use not in chosen:
+        label = known[in_use].label if in_use in known else in_use
+        return IN_USE.format(label=label)
+    if needed and not chosen:
+        return "하나 이상 고르세요."
+    return ""
+
+
+def _routes_errors(draft: Draft, editing: FlowDef | None) -> dict[str, str]:
+    """허용 경로 칸 오류. 관리자 설정이 쓰는 길은 받는 곳·보내는 곳을 바꿔도 빼지 못한다."""
+    s = FlowSettings.current(editing.key) if editing else None
+    pairs = (
+        ("inlets", inlets(), draft.source == FlowDef.Source.MAIL, "mail_route"),
+        ("outlets", outlets(), draft.target == FlowDef.Target.MAIL_REPLY, "reply_route"),
+    )
+    errors = {}
+    for name, choices, needed, route in pairs:
+        error = _route_error(
+            getattr(draft, name),
+            choices,
+            needed=needed,
+            before=list(getattr(editing, name)) if editing else [],
+            in_use=getattr(s, route) if s else "",
+        )
+        if error:
+            errors[name] = error
     return errors
 
 
@@ -175,23 +237,22 @@ def _fields(rows: list[Row], before: list[dict[str, Any]]) -> list[dict[str, Any
 @transaction.atomic
 def save(draft: Draft, editing: FlowDef | None = None) -> FlowDef:
     """검사를 마친 값을 저장. 새 정의는 꺼짐으로, 메일로 받으면 받는 주소가 없을 때 발급."""
-    source, _, inlet = draft.source.partition(":")
-    target, _, outlet = draft.target.partition(":")
     d = editing or FlowDef(key=draft.key)
-    d.name, d.source, d.inlet, d.target, d.outlet, d.ai = (
-        draft.name,
-        source,
-        inlet,
-        target,
-        outlet,
-        draft.ai,
-    )
+    d.name, d.source, d.target, d.ai = draft.name, draft.source, draft.target, draft.ai
+    d.inlets, d.outlets = draft.inlets, draft.outlets
     d.fields = _fields(draft.rows, list(d.fields or []))
     d.updated_at = now()
     d.save()
+    s = FlowSettings.current(d.key)
     if editing is None:
-        FlowSettings.objects.create(flow=d.key, enabled=False)
-    if source == FlowDef.Source.MAIL and inbound.active(d.key) is None:
+        s.enabled = False
+    # 관리자가 아직 고르지 않았으면(또는 허용에서 빠졌으면) 허용된 첫 길
+    if s.mail_route not in d.inlets:
+        s.mail_route = d.inlets[0] if d.inlets else ""
+    if s.reply_route not in d.outlets:
+        s.reply_route = d.outlets[0] if d.outlets else ""
+    s.save()
+    if d.source == FlowDef.Source.MAIL and inbound.active(d.key) is None:
         inbound.issue(d.key)
     return d
 
@@ -234,6 +295,8 @@ def _form(
         "editing": editing,
         "sources": sources(),
         "targets": targets(),
+        "inlets": inlets(),
+        "outlets": outlets(),
         "types": TYPES,
         "flows": flow_rows(),
     }
@@ -302,15 +365,26 @@ def show_def(request: HttpRequest, slug: str, key: str) -> HttpResponse:
         d = FlowDef.objects.filter(key=key).first()
         if d is None:
             raise Http404
-        draft = Draft.of(d)
         context = {
             "tenant": tenant,
             "d": d,
-            "source": next((c.label for c in sources() if c.value == draft.source), ""),
-            "target": next((c.label for c in targets() if c.value == draft.target), ""),
+            "source": _shown(
+                d.get_source_display(), d.inlets if d.source == "mail" else [], mail.INLET_LABELS
+            ),
+            "target": _shown(
+                d.get_target_display(),
+                d.outlets if d.target == "mail_reply" else [],
+                mail.OUTLET_LABELS,
+            ),
             "settings": FlowSettings.current(d.key),
             "address": inbound.active(d.key),
             "flows": flow_rows(),
             "saved": request.session.pop(SAVED_KEY, ""),
         }
         return render(request, "intake/ops_def_saved.html", context)
+
+
+def _shown(base: str, allowed: list[str], labels: Mapping[Any, str]) -> str:
+    """「메일 · 전달 웹훅, 연결 메일함」 꼴. 허용 경로가 없으면 이름만."""
+    names = ", ".join(labels.get(k, k) for k in allowed)
+    return f"{base} · {names}" if names else base

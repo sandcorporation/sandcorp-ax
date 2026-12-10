@@ -157,7 +157,8 @@ def _disconnect(request: HttpRequest, settings: FlowSettings) -> HttpResponse:
 def _mail_invalid(
     request: HttpRequest, settings: FlowSettings, key: str, errors: dict[str, str]
 ) -> HttpResponse:
-    draft = {"inquiry": request.POST.get("inquiry", ""), "staff": request.POST.get("staff", "")}
+    keep = ("inquiry", "staff", "mail_route", "reply_route")
+    draft = {k: str(request.POST[k]) for k in keep if k in request.POST}
     mail = mail_settings.panels(key, draft if "inquiry" in request.POST else None)
     for p in mail:
         if p.d.key == key:
@@ -172,9 +173,13 @@ def _mail_save(request: HttpRequest, settings: FlowSettings) -> HttpResponse:
     )
     if not inquiry and mine.enabled:
         errors.setdefault("inquiry", mail_settings.NEED_INQUIRY)
+    mail_route = str(request.POST.get("mail_route", mine.mail_route))
+    reply_route = str(request.POST.get("reply_route", mine.reply_route))
+    errors |= mail_settings.check_routes(d, mail_route, reply_route)
     if errors:
         return _mail_invalid(request, settings, d.key, errors)
     mine.inquiry_address, mine.staff_addresses = inquiry, staff
+    mine.mail_route, mine.reply_route = mail_route, reply_route
     mine.save()
     shell.notify(request, "저장했습니다")
     return HttpResponseRedirect(request.path, status=303)
