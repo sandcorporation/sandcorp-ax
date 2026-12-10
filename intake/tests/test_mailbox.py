@@ -237,7 +237,7 @@ def test_folders_by_kind_not_name_and_subfolder_path(admin: Seat, fakes: FakePro
         assert r.status_code == 400 and "폴더를 고르세요." in r.content.decode()
     body = admin.client.get(admin.url(FLOW)).content.decode()
     assert '<option value="de-q">Posteingang / Anfragen</option>' in body
-    assert "폴더가 많아 일부만 보입니다" not in body
+    assert '<p class="sc-field-hint" role="status" data-truncated hidden>' in body
     assert admin.client.post(admin.url(FLOW), post | {"folder": "de-q"}).status_code == 303
     s = _settings(admin)
     assert (s.mailbox_folder_id, s.mailbox_folder_name) == ("de-q", "Posteingang / Anfragen")
@@ -252,7 +252,10 @@ def test_truncated_folder_list_says_only_some_shown(
     cut = [Folder("f1", "Inbox", "root", ("Inbox",), "inbox", truncated=True)]
     monkeypatch.setattr(service, "list_folders", lambda _line: cut)
     body = admin.client.get(admin.url(FLOW)).content.decode()
-    assert '<p class="sc-field-hint" role="status">폴더가 많아 일부만 보입니다</p>' in body
+    assert (
+        '<p class="sc-field-hint" role="status" data-truncated>폴더가 많아 일부만 보입니다</p>'
+        in body
+    )
 
 
 def test_scenario_3_add_read_then_pick_folder(admin: Seat, fakes: FakeProviders) -> None:
@@ -453,7 +456,7 @@ def test_folder_stays_shown_while_connection_needs_reconnect(
     body = admin.client.get(admin.url(FLOW)).content.decode()
     assert f"{HELP.mail} · Outlook (다시 연결 필요)</option>" in body
     assert f'<option value="{ASK}" selected>받은 편지함 / 문의</option>' in body
-    assert "연결을 먼저 고르세요" not in body
+    assert '<option value="">연결을 먼저 고르세요</option>' not in body
     assert "받기 멈춤 · 다시 연결하면 이 폴더에서 다시 받습니다" in body
     assert "<strong>메일 연결을 다시 해야 합니다</strong>" in body
 

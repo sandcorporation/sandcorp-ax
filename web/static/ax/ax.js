@@ -134,3 +134,31 @@ document.addEventListener("change", (event) => {
 document.addEventListener("DOMContentLoaded", () => {
   for (const box of document.querySelectorAll("[data-route]")) if (box.closest("form")) showRouteFields(box.closest("form"));
 });
+
+// 연결 칸을 바꾸면 그 연결의 범위 글·폴더 칸(후보·받기 권한 단추)을 바로 다시 그린다(#168).
+// 연결마다의 칸은 화면이 `.mb-inlet` 안 JSON 으로 싣는다 — 저장 오류 뒤에도 새로고침 없이 고른다.
+document.addEventListener("change", (event) => {
+  const select = event.target;
+  if (!(select instanceof HTMLSelectElement) || select.name !== "mailbox" || !select.form) return;
+  const box = select.form.querySelector(".mb-inlet");
+  const scope = document.getElementById(select.getAttribute("aria-describedby"));
+  const data = box && JSON.parse(box.querySelector('script[type="application/json"]').textContent);
+  const view = data && data[select.value];
+  if (scope && scope.classList.contains("sc-field-hint") && data) scope.textContent = view ? view.scope : "";
+  if (!view) return;
+  box.querySelector('[data-inlet="read"]').hidden = !view.needs_read;
+  box.querySelector('[data-inlet="pick"]').hidden = view.needs_read;
+  const folder = box.querySelector('select[name="folder"]');
+  const picked = folder.value || folder.dataset.picked;
+  folder.replaceChildren(
+    new Option(view.folders.length ? "고르세요" : view.empty, ""),
+    ...view.folders.map(([id, name]) => new Option(name, id, false, id === picked)),
+  );
+  folder.disabled = !view.folders.length;
+  folder.removeAttribute("aria-invalid");
+  const note = document.getElementById(folder.getAttribute("aria-describedby"));
+  note.className = "sc-field-hint";
+  note.removeAttribute("role");
+  note.textContent = view.hint;
+  box.querySelector("[data-truncated]").hidden = !view.truncated;
+});
