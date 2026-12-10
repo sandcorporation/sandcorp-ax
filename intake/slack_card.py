@@ -49,6 +49,7 @@ class Case:
     at: datetime | None = None
     ok_label: str = LABELS["confirm"]
     kind: str = ""
+    sender: str = ""  # 원문 보낸 사람 — 거래처 미정일 때 첫 줄에 함께
 
     @property
     def special(self) -> bool:
@@ -104,13 +105,19 @@ def _buttons(case: Case) -> tuple[Button, ...]:
     return ()
 
 
+def _who(case: Case) -> str:
+    if case.customer:
+        return case.customer
+    return f"{NO_CUSTOMER} · {case.sender}" if case.sender else NO_CUSTOMER
+
+
 def _card(case: Case, status: str, buttons: tuple[Button, ...]) -> Shape:
     items = [escape(i) for i in case.items[:SHOWN_ITEMS]]
     if (rest := len(case.items) - SHOWN_ITEMS) > 0:
         items.append(f"외 {rest}")
     kind = [escape(case.kind)] if case.special and case.kind else []
     lines = (
-        f"*{escape(case.customer) or NO_CUSTOMER}*",
+        f"*{escape(_who(case))}*",
         *kind,
         *items,
         escape(status),
