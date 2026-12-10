@@ -71,3 +71,36 @@ def test_blank_line_separated_texts_from_different_customers_split() -> None:
 def test_blank_line_inside_one_text_stays_one() -> None:
     one = "사장님 안녕하세요\n\n박말순이요 상토 삼십포 보내주세요\n\n감사합니다"
     assert P.split_paste(one, ref()) == [one]
+
+
+def test_browser_paste_with_crlf_still_splits() -> None:
+    parts = P.split_paste(THREE.replace("\n", "\r\n"), ref())
+    assert len(parts) == 3
+    drafts = [P.parse(ref(), p, today=TODAY) for p in parts]
+    assert [d.customer.code for d in drafts] == [
+        _code("박말순"),
+        _code("두물 마늘작목반"),
+        _code("편옥자"),
+    ]
+
+
+def test_blank_line_texts_without_names_stay_one() -> None:
+    raw = "상토 삼십포 보내주세요\r\n\r\n진딧물약 세병도요"
+    assert len(P.split_paste(raw, ref())) == 1
+
+
+@pytest.mark.parametrize(
+    ("text", "code", "qty"),
+    [
+        ("들찬 복합비료 21-17-17 두포 보내주세요", "F01", 2),
+        ("들찬 복합비료 21-17-17 보내주세요", "F01", None),
+        ("고추 지주대 120cm 세묶음", "M04", 3),
+        ("들찬 NK 웃거름 18-0-16 5포", "F02", 5),
+    ],
+)
+def test_numbers_inside_product_names_are_not_quantities(
+    text: str, code: str, qty: int | None
+) -> None:
+    """품목 이름(목록 이름 그대로)에 든 숫자는 수량이 아니다(#71)."""
+    (line,) = P.parse(ref(), text, today=TODAY).lines
+    assert (line.code, line.qty) == (code, qty)

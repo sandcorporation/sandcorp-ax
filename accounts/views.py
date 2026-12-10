@@ -1,5 +1,7 @@
 """첫 화면과 운영자 관리 화면(테넌트·첫 관리자 만들기)."""
 
+from urllib.parse import urlencode
+
 from django import forms
 from django.conf import settings
 from django.contrib.auth.models import User
@@ -19,17 +21,25 @@ from intake import shell
 from intake.money import usd
 from intake.ops import NOT_AI, LimitForm, flow_summary, limit_initial, set_monthly_limit
 
+# 키트 소셜 콜백은 시작 때 `next` 가 없으면 JSON 을 돌려준다 — 화면 링크는 늘 돌아갈 곳을 준다.
+HOME_LOGIN_URL = f"{settings.LOGIN_URL}?{urlencode({'next': '/'})}"
+
 
 def home(request: HttpRequest) -> HttpResponse:
     user = request.user
     if not isinstance(user, User):
-        return render(request, "accounts/home.html", {"tenants": []})
+        return render(request, "accounts/home.html", {"tenants": [], "login_url": HOME_LOGIN_URL})
     tenants = members.active_tenants(user)
     invites = members.open_invites(user.email)
     operator = members.is_operator(user)
     if len(tenants) == 1 and not invites and not operator:
         return redirect("intake:inbox", slug=tenants[0].slug)
-    context = {"tenants": tenants, "invites": invites, "operator": operator}
+    context = {
+        "tenants": tenants,
+        "invites": invites,
+        "operator": operator,
+        "login_url": HOME_LOGIN_URL,
+    }
     return render(request, "accounts/home.html", context)
 
 

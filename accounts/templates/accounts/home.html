@@ -4,11 +4,11 @@
 <div class="sc-panel-section" style="gap: var(--space-3); align-items: flex-start">
 {% if not request.user.is_authenticated %}
 <h1 id="home-h" class="sc-page-head-title">AX</h1>
-<a class="sc-btn" href="{{ login_url|default:'/kit/auth/social/sandcorp/start/' }}">로그인</a>
+<a class="sc-btn" href="{{ login_url }}">로그인</a>
 {% elif not tenants and not invites and not operator %}
 <h1 id="home-h" class="sc-page-head-title">이 계정은 아직 어느 회사에도 초대되지 않았습니다</h1>
 <p>{{ request.user.email }} 으로 들어왔습니다. 받은 초대 메일의 주소로 로그인하거나, 회사 관리자에게 초대를 요청하세요.</p>
-<a class="ax-link" href="{{ login_url|default:'/kit/auth/social/sandcorp/start/' }}">다른 계정으로 로그인</a>
+<a class="ax-link" href="{{ login_url }}">다른 계정으로 로그인</a>
 {% else %}
 <h1 id="home-h" class="sc-page-head-title">AX</h1>
 {% if invites %}<h2 class="sc-panel-title">받은 초대</h2>

@@ -241,3 +241,26 @@ def test_cancel_writes_only_changed_cells(two_tenants: tuple[Seat, Seat]) -> Non
         assert helper.tick() == 1
     row = excel.saved["주문장부"][2]
     assert (row["H"], row["F"], row["D"], row["G"]) == ("취소", 5, "박말순(농원)", "봉")
+
+
+def test_writes_page_marks_old_line_of_changed_order(two_tenants: tuple[Seat, Seat]) -> None:
+    """쓰기 상태: 바뀐 주문의 옛 줄은 「바뀜」, 주문 id 는 화면 글에 없다(#70)."""
+    a, _ = two_tenants
+    _setup(a)
+    excel = FakeExcel({"주문장부": {1: HEADER}})
+    helper = Helper(LocalServer(a.tenant), excel, {"orders": ORDERS})
+    first = _say(a, "[박말순] [오전 7:00] 석회고토 다섯포", timedelta())
+    with use_clock(FixedClock(T0 + timedelta(minutes=1))):
+        assert helper.tick() == 1
+    change = _say(a, "[박말순] [오전 9:00] 석회고토 세포로 바꿔줘요", timedelta(minutes=2))
+    assert change.draft["kind"] == "change"
+    with use_clock(FixedClock(T0 + timedelta(minutes=3))):
+        assert helper.tick() == 1
+        page = a.client.get(a.url("writes/")).content.decode()
+    with with_tenant(a.tenant):
+        line_id = OrderLine.objects.values_list("ref", flat=True).get()
+    assert line_id not in page
+    old = page.split(f'id="w-{first.id}"', 1)[1].split("</li>", 1)[0]
+    new = page.split(f'id="w-{change.id}"', 1)[1].split("</li>", 1)[0]
+    assert 'ax-dot">바뀜<' in old
+    assert 'ax-dot">완료<' in new

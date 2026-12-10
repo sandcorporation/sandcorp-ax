@@ -160,6 +160,7 @@ a.ax-row{text-decoration:none}
 .ax-nav .sc-sidenav-heading{display:none}
 }
 @media (max-width:1180px){.ax-flow{display:none}.ax-nav{align-items:center}}
+@media (min-width:1181px){.ax-menu-open{display:none}}
 
 /* 한글 라벨: mono·넓은 자간 대신 본문 글꼴 */
 .ax-root .sc-field-label,.ax-root .sc-sidenav-heading,.ax-root .sc-table th,.ax-root .sc-stat-label,.ax-root .sc-list-meta,.ax-root .sc-badge,.ax-root .sc-chip{font-family:var(--font-sans);letter-spacing:0;text-transform:none}
@@ -167,7 +168,8 @@ a.ax-row{text-decoration:none}
 
 /* 터치: 누를 것은 44px — 단추·칩·메뉴·줄·링크·체크칸 */
 @media (max-width:720px),(pointer:coarse){
-.ax-root .sc-btn--sm,.ax-root .sc-chip,.ax-opt,.ax-check,.ax-root .sc-sidenav-item,.ax-row,.ax-root summary{min-height:2.75rem}
+.ax-root .sc-icon-btn{min-width:2.75rem}
+.ax-root .sc-icon-btn,.ax-root .sc-btn--sm,.ax-root .sc-chip,.ax-opt,.ax-check,.ax-root .sc-sidenav-item,.ax-row,.ax-root summary{min-height:2.75rem}
 .ax-root a:not(.sc-btn):not(.ax-row):not(.sc-sidenav-item){display:inline-flex;align-items:center;min-height:2.75rem}
 .ax-root input[type=checkbox],.ax-root input[type=radio]{width:1.5rem;height:1.5rem}
 .ax-root label:has(> input[type=checkbox]),.ax-root label:has(> input[type=radio]){display:flex;align-items:center;min-height:2.75rem}

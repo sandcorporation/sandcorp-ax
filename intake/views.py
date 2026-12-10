@@ -288,6 +288,7 @@ WRITE_STATES = {
     "waiting": ("대기", "warning"),
     "writing": ("쓰는 중", "info"),
     "done": ("완료", "success"),
+    "changed": ("바뀜", "neutral"),
     "manual": ("닫힘", "neutral"),
 }
 
@@ -298,7 +299,7 @@ def _reason(write: Write) -> str:
         return str(result.get("error") or "도우미가 쓰지 못했습니다.")
     if write.status == Write.Status.MISMATCH:
         if result.get("duplicate"):
-            return f"엑셀에 같은 id 두 줄 · {', '.join(map(str, result['duplicate']))}"
+            return "엑셀에 겹친 줄이 있어 쓰지 않았습니다."
         return "엑셀 줄이 확인한 값과 다릅니다."
     if write.status == Write.Status.MANUAL:
         return "엑셀에 직접 넣음 · 되돌릴 수 없음"
@@ -312,6 +313,24 @@ def _state(write: Write) -> str:
     return str(write.status)
 
 
+def _changed(items: list[Write]) -> set[int]:
+    """완료한 쓰기 가운데 뒤에 확인한 건이 같은 줄을 다시 쓴 것(바뀐 주문의 옛 줄)."""
+    out: set[int] = set()
+    for w in items:
+        if w.status != Write.Status.DONE or w.message.decided_at is None:
+            continue
+        mine = set(map(str, w.lines))
+        if any(
+            o.pk != w.pk
+            and o.message.decided_at is not None
+            and o.message.decided_at > w.message.decided_at
+            and mine & set(map(str, o.lines))
+            for o in items
+        ):
+            out.add(w.pk)
+    return out
+
+
 def _writes_page(request: HttpRequest, status: int = 200, notice: str = "") -> HttpResponse:
     flow = flows.current()
     today = timezone.localdate(now())
@@ -321,9 +340,10 @@ def _writes_page(request: HttpRequest, status: int = 200, notice: str = "") -> H
         .order_by("-updated_at")
     )
     order = list(WRITE_STATES)
+    changed = _changed(list(items))
     rows = []
     for w in items:
-        state = _state(w)
+        state = "changed" if w.pk in changed else _state(w)
         label, tone = WRITE_STATES[state]
         card = flows.Card(w.message, w.message.draft)
         rows.append(

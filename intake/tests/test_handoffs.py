@@ -39,3 +39,16 @@ def test_held_message_goes_to_handoffs_and_can_be_marked_done(
         assert a.client.post(a.url(f"m/{second.id}/"), _form(second)).status_code == 303
     with with_tenant(a.tenant):
         assert not Handoff.objects.filter(to=Handoff.HELD, done_at=None).exists()
+
+
+def test_held_handoff_customer_follows_list_title(two_tenants: tuple[Seat, Seat]) -> None:
+    """넘길 일 줄의 거래처는 목록 줄 제목과 같은 규칙: 초안 거래처 → 후보 → 보낸 사람(#69)."""
+    a, _ = two_tenants
+    _load(a)
+    with use_clock(FixedClock(T0)):
+        a.client.post(a.url(), {"text": "사장님 박말순이요 상토 삼십포 내일 보내주세요"})
+        (m,) = _messages(a)
+        a.client.post(a.url(f"m/{m.id}/"), {"action": "hold"})
+    with with_tenant(a.tenant):
+        assert Handoff.objects.get(message=m).customer == "박말순"
+    assert "거래처 없음" not in a.client.get(a.url("handoffs/")).content.decode()

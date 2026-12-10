@@ -1,6 +1,7 @@
 """배포 점검: 운영 설정은 환경 변수만으로 `kit_check --deploy` 를 지나야 한다."""
 
 import ast
+import importlib
 import os
 import re
 import runpy
@@ -68,7 +69,8 @@ def _env_example() -> dict[str, str]:
 
 def test_every_setting_and_compose_key_is_listed_in_env_example() -> None:
     read = set(re.findall(r'env\.(?:text|flag|items)\("([A-Z0-9_]+)"', _SETTINGS.read_text()))
-    compose = set(re.findall(r"\$\{([A-Z0-9_]+)", (_ROOT / "docker-compose.prod.yml").read_text()))
+    prod = (_ROOT / "docker-compose.prod.yml").read_text()
+    compose = set(re.findall(r"(?<!\$)\$\{([A-Z0-9_]+)", prod))  # $${..} 는 컨테이너 셸 몫
     keys = _env_example()
     assert read | compose <= set(keys)
     assert set(keys.values()) == {""}  # 키 이름만 둔다
@@ -77,9 +79,16 @@ def test_every_setting_and_compose_key_is_listed_in_env_example() -> None:
 def test_deploy_checks_after_migrate() -> None:
     text = (_ROOT / "deploy" / "deploy.sh").read_text()
     assert text.index("manage.py migrate --noinput") < text.index("manage.py kit_check --deploy")
+    assert text.index("up -d --wait db") < text.index("manage.py migrate --noinput")
 
 
-_RUNS = [("", 0, 4), ("migrate", 1, 2), ("up", 2, 4)]
+_RUNS = [
+    ("", 0, 5),
+    ("pull db web worker", 1, 1),
+    ("up -d --wait db", 1, 2),
+    ("migrate", 1, 3),
+    ("up -d --wait web", 2, 5),
+]
 
 
 @pytest.mark.parametrize(("failing", "code", "calls"), _RUNS)
@@ -97,7 +106,7 @@ def test_deploy_script(tmp_path: Path, failing: str, code: int, calls: int) -> N
         "CALLS": str(log),
         "FAILING": failing,
         "APP_IMAGE": "registry.example.test/app:abc",
-        "DEPLOY_DIR": str(tmp_path),
+        "AX_DEPLOY_DIR": str(tmp_path),
         "COMPOSE_PROJECT_NAME": "from-library",
         "COMPOSE_FILE": "from-library.yml",
     }
@@ -112,6 +121,49 @@ def test_deploy_script(tmp_path: Path, failing: str, code: int, calls: int) -> N
     assert all(line.startswith(prefix) for line in lines)
 
 
+def test_deploy_script_stops_without_its_own_deploy_dir(tmp_path: Path) -> None:
+    """전역 DEPLOY_DIR(다른 서비스 것)이 있어도 AX_DEPLOY_DIR 이 없으면 docker 를 부르지 않는다."""
+    docker = tmp_path / "docker"
+    docker.write_text(f"#!/bin/sh\ntouch {tmp_path}/called\n")
+    docker.chmod(0o755)
+    env = {
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "APP_IMAGE": "registry.example.test/app:abc",
+        "DEPLOY_DIR": str(tmp_path),
+    }
+    script = _ROOT / "deploy" / "deploy.sh"
+    run = subprocess.run(
+        ["bash", str(script)], env=env, check=False, capture_output=True, text=True
+    )
+    assert (run.returncode, run.stderr.strip()) == (1, "AX_DEPLOY_DIR 없음")
+    assert not (tmp_path / "called").exists()
+
+
+def _healthcheck_host(monkeypatch: pytest.MonkeyPatch, allowed: str) -> str:
+    """web healthcheck 의 python 줄을 돌려 보낸 Host 머리를 받는다(서버 없이)."""
+    request = importlib.import_module("urllib.request")  # 컨테이너 안 줄이 쓰는 모듈을 가린다
+    prod = (_ROOT / "docker-compose.prod.yml").read_text()
+    found = re.search(r'test: \["CMD", "python", "-c", "(.+)"\]', prod)
+    assert found
+    sent: list[Any] = []
+    monkeypatch.setattr(request, "urlopen", lambda req, timeout: sent.append(req))
+    monkeypatch.setenv("DJANGO_ALLOWED_HOSTS", allowed)
+    exec(found[1], {})
+    (req,) = sent
+    assert req.full_url == "http://127.0.0.1:8000/healthz"
+    return str(req.get_header("Host"))
+
+
+@pytest.mark.parametrize(
+    ("allowed", "host"),
+    [("ax.example.test,other.example.test", "ax.example.test"), (".example.test", "example.test")],
+)
+def test_web_healthcheck_sends_first_allowed_host(
+    monkeypatch: pytest.MonkeyPatch, allowed: str, host: str
+) -> None:
+    assert _healthcheck_host(monkeypatch, allowed) == host
+
+
 def _images(name: str, pattern: str) -> list[str]:
     return re.findall(pattern, (_ROOT / name).read_text(), flags=re.M)
 
@@ -120,10 +172,11 @@ def test_outside_images_are_pinned_by_digest() -> None:
     dockerfile = _images("Dockerfile", r"^(?:FROM|COPY --from=)\s*(\S*[:/]\S*)")
     compose = _images("compose.yaml", r"^\s*image:\s*(\S+)")
     ci_db = _images("scripts/ci/db.sh", r"^image=(\S+)")
-    assert (len(dockerfile), len(compose), len(ci_db)) == (3, 1, 1)
-    for image in dockerfile + compose + ci_db:
+    prod_db = _images("docker-compose.prod.yml", r"^\s*image:\s*([^$\s]+)$")
+    assert (len(dockerfile), len(compose), len(ci_db), len(prod_db)) == (3, 1, 1, 1)
+    for image in dockerfile + compose + ci_db + prod_db:
         assert re.search(r":[\w.-]+@sha256:[0-9a-f]{64}$", image), image
-    assert compose == ci_db  # 로컬과 CI 의 DB 가 같다
+    assert compose == ci_db == prod_db  # 로컬·CI·운영의 DB 가 같다
     buildkit = _images(".github/workflows/release.yml", r"driver-opts: image=(\S+)")
     assert buildkit
     for image in buildkit:

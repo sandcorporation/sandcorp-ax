@@ -146,21 +146,45 @@ class LinkPicker:
         return sum(1 for code, _ in self.links if code in self.pool)
 
 
-def _link_picker(
-    ref: parser.Reference, draft: parser.Draft, rows: list[parser.Row], options: list[str]
-) -> LinkPicker:
+class LinkIndex:
+    """확인함 한 번 그리는 동안의 장부: 거래처별로 한 번 묶고, 같은 (거래처, 처리, 말한 품목)
+    후보는 초안이 몇이든 한 번만 만든다."""
+
+    def __init__(self, ref: parser.Reference, rows: Sequence[parser.Row]) -> None:
+        self.ref = ref
+        self.by_code: dict[str, list[parser.Row]] = {}
+        for r in rows:
+            for code in [r.customer_code] if r.customer_code else r.customer_cands:
+                self.by_code.setdefault(code, []).append(r)
+        self._probes: dict[tuple[str, str, tuple[str, ...]], tuple[list[parser.Link], str]] = {}
+
+    def probe(self, draft: parser.Draft, code: str, kind: str) -> tuple[list[parser.Link], str]:
+        key = (code, kind, tuple(draft.mentioned_codes))
+        if key not in self._probes:
+            one = replace(
+                draft,
+                kind=kind,  # type: ignore[arg-type]
+                customer=parser.CustomerPick(code),
+                selected_links=[],
+                links=[],
+            )
+            probe = parser.refresh_links(self.ref, one, self.by_code.get(code, []))
+            self._probes[key] = (probe.links, probe.link_note)
+        return self._probes[key]
+
+
+def _link_picker(index: LinkIndex, draft: parser.Draft, options: list[str]) -> LinkPicker:
     shown = draft.kind in LINK_KINDS
     kind = draft.kind if shown else "change"
     pool = [draft.customer.code] if draft.customer.code else list(options)
-    codes = dict.fromkeys([*pool, *(r.customer_code for r in rows if r.customer_code)])
+    codes = dict.fromkeys([*pool, *index.by_code])
     links: list[tuple[str, parser.Link]] = []
     note = ""
     for code in codes:
-        one = replace(draft, kind=kind, customer=parser.CustomerPick(code), selected_links=[])
-        probe = parser.refresh_links(ref, one, rows)
-        links += [(code, link) for link in probe.links]
-        if code in pool and probe.links and probe.link_note:
-            note = probe.link_note
+        found, link_note = index.probe(draft, code, kind)
+        links += [(code, link) for link in found]
+        if code in pool and found and link_note:
+            note = link_note
     empty = "이 거래처의 장부 주문이 없음" if kind == "inquiry" else "연결할 미출고 주문이 없음"
     selected = draft.selected_links if shown else []
     return LinkPicker(shown, links, pool, selected, note, empty)
@@ -195,6 +219,7 @@ class OrderFlow(flows.Flow):
     def cards(self, messages: Sequence[Message], failed: flows.Card | None) -> list[flows.Card]:
         ref, rows = reference.current(), services.ledger_rows()
         by_id = {r.id: r for r in rows}
+        index = LinkIndex(ref, rows)
         picks = dispatch.picks()
         out: list[flows.Card] = []
         for message in messages:
@@ -210,7 +235,7 @@ class OrderFlow(flows.Flow):
             }
             customers = [*(card.message.ai or {}).get("customer", []), *draft.customer.candidates]
             card.extra["customer_options"] = list(dict.fromkeys(customers))
-            card.extra["picker"] = _link_picker(ref, draft, rows, card.extra["customer_options"])
+            card.extra["picker"] = _link_picker(index, draft, card.extra["customer_options"])
             card.extra["duplicates"] = {
                 d.line: d.rows for d in parser.find_duplicates(ref, draft, rows)
             }
