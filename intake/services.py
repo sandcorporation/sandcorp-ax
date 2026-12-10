@@ -38,8 +38,13 @@ def receive_paste(text: str, by: AbstractBaseUser) -> Paste:
 
 
 @transaction.atomic
-def confirm(message_id: str, post: QueryDict, by: AbstractBaseUser) -> flows.Confirmed:
-    """확인: 빈 칸이 있으면 흐름이 `flows.Missing` 을 낸다."""
+def confirm(
+    message_id: str, post: QueryDict, by: AbstractBaseUser, *, via: str = "web"
+) -> flows.Confirmed:
+    """확인: 빈 칸이 있으면 흐름이 `flows.Missing` 을 낸다. 원장 줄에 어느 문으로 왔는지(`via`).
+
+    엑셀 쓰기 일감·카드 갱신까지 함께 하려면 `intake.confirming.confirm` 을 쓴다.
+    """
     message = Message.objects.select_for_update().select_related("paste").get(pk=message_id)
     if message.state not in Message.OPEN:
         raise AlreadyDecided(message.state)
@@ -67,6 +72,7 @@ def confirm(message_id: str, post: QueryDict, by: AbstractBaseUser) -> flows.Con
             "writes": result.writes,
             "done": result.done,
             "handoffs": [{"to": h.to, "reason": h.reason} for h in result.handoffs],
+            "via": via,
         },
     )
     return result

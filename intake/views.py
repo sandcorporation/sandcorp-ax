@@ -19,7 +19,7 @@ from sandcorp_kit.perm.check import current_principal
 from accounts.access import member_api, member_page
 from connector import writes
 from connector.models import Job, Write
-from intake import ai, flows, report, services, shell
+from intake import ai, confirming, flows, report, services, shell
 from intake.models import FlowSettings, Handoff, Message, Paste
 
 
@@ -239,9 +239,7 @@ def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
                 if not flows.of(message).rework(locked, request.POST, action):
                     return HttpResponse(status=400)
         else:
-            with transaction.atomic():
-                services.confirm(message.pk, request.POST, request.user)
-                writes.enqueue(message.pk)
+            confirming.confirm(message.pk, request.POST, request.user, via="web")
     except services.AlreadyDecided:
         return HttpResponseRedirect(back, status=303)
     except (writes.StillWriting, writes.NotOpen, writes.Duplicated) as e:
