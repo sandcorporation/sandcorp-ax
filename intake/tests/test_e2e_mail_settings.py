@@ -1,6 +1,7 @@
 """흐름 설정 메일 칸 e2e: 키보드만으로 경로·연결·폴더·주소 저장, 복사·다시 발급 창,
 390px 가로 스크롤 없음(#89·#103). 받는 주소·직원 주소 도움말은 칸 설명으로 읽힌다(#128).
-켜기 오류 뒤 초점은 문의 주소 칸, 저장·켜기 뒤엔 누른 단추에 남는다(#130)."""
+켜기 오류 뒤 초점은 문의 주소 칸, 폴더 오류 뒤엔 폴더 칸(#147),
+저장·켜기 뒤엔 누른 단추에 남는다(#130)."""
 
 from __future__ import annotations
 
@@ -86,7 +87,8 @@ def test_keyboard_only_mail_panel_at_390px(
 
     folder = form.get_by_role("combobox", name="폴더")  # 연결을 고르면 폴더 칸이 열린다
     expect(folder).to_have_accessible_description("폴더를 고르세요.")
-    folder.focus()
+    expect(folder).to_be_focused()  # 폴더 오류로 저장 실패 → 폴더 칸으로(#147)
+    expect(page.get_by_role("alert")).to_have_text(["폴더를 고르세요."])
     page.keyboard.press("ArrowDown")
     page.keyboard.press("Tab")
     expect(

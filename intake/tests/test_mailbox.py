@@ -287,6 +287,31 @@ def test_scenario_3_add_read_then_pick_folder(admin: Seat, fakes: FakeProviders)
     assert "<dt>범위</dt><dd>보내기 · 받기</dd>" in body and "문의 응대 (받기·보내기)" in body
 
 
+def test_save_error_focuses_the_first_wrong_mailbox_field(
+    admin: Seat, fakes: FakeProviders
+) -> None:
+    """저장 실패면 초점(`data-focus`)은 오류 난 첫 칸 하나, 오류 alert 도 하나(#147)."""
+    connect(admin, fakes)
+    connect(admin, fakes, provider="google", account="cs")
+    with_read(admin, fakes)
+    help_id, cs_id = line(admin).pk, line(admin, CS.mail).pk
+    _mail_flow(admin)
+    post = {"action": "mail_save", "flow": "ask", "inquiry": HELP.mail, "staff": "",
+            "reply_route": "ours", "mail_route": "mailbox"}  # fmt: skip
+    cases: tuple[tuple[dict[str, str], str], ...] = (
+        ({"mailbox": help_id}, 'name="folder" aria-describedby="ml-ask-folder-m"'
+                               ' aria-invalid="true" data-focus'),
+        ({}, 'name="mailbox" aria-describedby="ml-ask-mbx-m" aria-invalid="true" data-focus'),
+        ({"mailbox": cs_id}, 'name="mail_route" value="mailbox" checked data-focus'),
+        ({"mailbox": help_id, "folder": ASK, "inquiry": "x"},
+         'aria-invalid="true" data-focus>'),  # 문의 주소 칸은 그대로
+    )  # fmt: skip
+    for extra, focused in cases:
+        body = admin.client.post(admin.url(FLOW), post | extra).content.decode()
+        assert focused in body, extra
+        assert body.count("data-focus") == 1 and body.count('role="alert"') == 1, extra
+
+
 def test_extend_with_other_account_is_refused(admin: Seat, fakes: FakeProviders) -> None:
     connect(admin, fakes)
     body = with_read(admin, fakes, account="sales")
