@@ -130,8 +130,9 @@ def answered_pastes(ids: set[str]) -> list[str]:
 
 def _outgoing(write: Write, reply: ReplyMail) -> mail.OutgoingMail:
     message = write.message
-    flow = flows.of(message)
-    outlet: mail.OutletKind = flow.outlet if isinstance(flow, ConfigFlow) else "ours"
+    # 보내는 길은 관리자가 고른 `FlowSettings.reply_route`(#102). 안 고른 옛 건은 우리 발송 주소.
+    mine = FlowSettings.current(message.paste.flow)
+    outlet: mail.OutletKind = "customer" if mine.reply_route == "customer" else "ours"
     head = MailHead.objects.filter(paste_id=message.paste_id).first()
     headers = {HEADER: str(write.pk)}
     if head is not None and head.message_id:
@@ -144,7 +145,7 @@ def _outgoing(write: Write, reply: ReplyMail) -> mail.OutgoingMail:
         to=reply.to,
         subject=reply.subject,
         text=reply.text,
-        reply_to=FlowSettings.current(message.paste.flow).inquiry_address,
+        reply_to=mine.inquiry_address,
         headers=headers,
         message_id=f"<{reply.message_id}>",
         via=outlet,

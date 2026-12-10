@@ -16,7 +16,7 @@ from sandcorp_kit.core.models import Outbox
 from accounts.testing import Seat
 from connector import replies
 from connector.models import ReplyMail, Write
-from intake.models import FlowDef, MailHead, Message
+from intake.models import FlowSettings, MailHead, Message
 from intake.tests import test_mail_in
 from intake.tests.test_mail_in import (
     CUSTOMER,
@@ -184,7 +184,9 @@ def test_unavailable_goes_back_to_waiting_rejected_is_failed_with_reason(
 def test_unconnected_outlet_is_failed_not_sent(desk: tuple[Seat, Seat]) -> None:
     a, _ = desk
     with with_tenant(a.tenant):
-        FlowDef.objects.filter(key=KEY).update(outlet="customer")
+        mine = FlowSettings.current(KEY)
+        mine.reply_route = "customer"
+        mine.save()
     _confirm(a, _case(a))
     _work()
     assert (_write(a).status, FakeSent.objects.count()) == ("failed", 0)

@@ -293,7 +293,6 @@ class FlowDef(TenantScoped):
             "name": self.name,
             "source": self.source,
             "target": self.target,
-            "outlet": self.outlet,
             "fields": self.fields,
             "ai": self.ai,
         }
