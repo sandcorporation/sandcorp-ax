@@ -92,7 +92,7 @@ def test_blocked_member_is_out_from_next_request_until_restored(
 
     r = a.client.post(a.url("members/"), {"action": "restore", "membership": membership.pk})
     assert r.status_code == 303
-    assert _state(a, staff.user.email) == "들어옴"
+    assert _state(a, staff.user.email) == "사용 중"
     assert staff.client.get(a.url()).status_code == 200
 
 

@@ -1,4 +1,4 @@
-"""확인함 틀의 모델. 모두 `TenantScoped` — 기본 매니저가 문맥 테넌트로 거른다.
+"""확인할 건 틀의 모델. 모두 `TenantScoped` — 기본 매니저가 문맥 테넌트로 거른다.
 
 원장(`LedgerEntry`)은 기록하는 곳이다. 정본은 고객사의 기존 도구(엑셀)다. 흐름마다 다른 값
 (초안 칸·확인 결과)은 JSON 으로 담고, 흐름 고유의 표는 흐름 앱에 둔다.
@@ -37,10 +37,10 @@ class Message(TenantScoped):
     class State(models.TextChoices):
         PENDING = "pending", "확인 전"
         HELD = "held", "보류"
-        CONFIRMED = "confirmed", "확인함"
+        CONFIRMED = "confirmed", "확인됨"
         SKIPPED = "skipped", "버림"
 
-    OPEN = (State.PENDING, State.HELD)  # 확인함에 남는 단계
+    OPEN = (State.PENDING, State.HELD)  # 확인할 건에 남는 단계
 
     id = models.CharField(primary_key=True, max_length=26, default=new_ulid, editable=False)
     paste = models.ForeignKey(Paste, on_delete=models.PROTECT, related_name="messages")
@@ -70,7 +70,7 @@ class LedgerEntry(TenantScoped):
 
     class Action(models.TextChoices):
         PASTED = "pasted", "붙여넣음"
-        CONFIRMED = "confirmed", "확인함"
+        CONFIRMED = "confirmed", "확인됨"
         SKIPPED = "skipped", "버림"
         HELD = "held", "보류"
         RESTORED = "restored", "되살림"
@@ -120,7 +120,7 @@ class Handoff(TenantScoped):
         settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
     )
 
-    HELD = "보류"  # 확인함에서 보류한 건의 넘길 곳
+    HELD = "보류"  # 확인할 건에서 보류한 건의 넘길 곳
 
     class Meta:
         ordering = ("-at", "-id")

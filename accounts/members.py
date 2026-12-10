@@ -109,7 +109,7 @@ def active_tenants(user: AbstractBaseUser) -> list[Tenant]:
     return sorted((m.tenant for m in rows), key=lambda t: t.name)
 
 
-STATUS_LABEL = {"invited": "초대됨", "active": "들어옴", "disabled": "막힘"}
+STATUS_LABEL = {"invited": "초대됨", "active": "사용 중", "disabled": "막힘"}
 NO_INVITE = "초대 없음"
 """invited 멤버십인데 열린 초대 행이 없다 — 첫 화면에 받을 초대가 없어 「초대됨」이 아니다."""
 EXPIRED = "초대 만료"

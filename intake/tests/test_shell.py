@@ -13,7 +13,7 @@ def test_menu_lists_every_screen_the_member_can_open(two_tenants: tuple[Seat, Se
     owner, _ = two_tenants
     staff = seat("alpha", role="staff")
     mine = _nav(staff.client.get(staff.url()).content.decode())
-    assert mine == ["확인함", "쓰기 상태", "넘길 일", "배차표", "단가 확인 필요"]
+    assert mine == ["확인할 건", "쓰기 상태", "넘길 일", "배차표", "단가 확인 필요"]
     for href in re.findall(
         r'class="sc-sidenav-item" href="([^"]+)"', staff.client.get(staff.url()).content.decode()
     ):

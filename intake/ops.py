@@ -21,7 +21,7 @@ from intake.money import limit_usd, monthly_limit, usd
 
 
 class FlowForm(forms.Form):
-    flow = forms.ChoiceField(label="접수 흐름", choices=(), required=False)
+    flow = forms.ChoiceField(label="업무 흐름", choices=(), required=False)
     enabled = forms.BooleanField(label="흐름 켜기", required=False)
     ai_enabled = forms.BooleanField(label="AI 후보", required=False)
     ai_skip = forms.MultipleChoiceField(
@@ -47,7 +47,7 @@ def flow_summary() -> list[tuple[str, str]]:
     chosen = flows.get(flow.flow)
     skip = [f.label for f in chosen.fields if f.name in flow.ai_skip]
     return [
-        ("접수 흐름", chosen.label),
+        ("업무 흐름", chosen.label),
         ("흐름", "켜짐" if flow.enabled else "꺼짐"),
         ("AI 후보", "켜짐" if flow.ai_enabled else "꺼짐"),
         (NOT_AI, ", ".join(skip) or "없음"),

@@ -120,4 +120,4 @@ def test_keyboard_cancel_invite_with_confirm_and_block_at_390px(
     _no_side_scroll(page)
     row.get_by_role("button", name=f"{staff.user.email} 되살리기").focus()
     page.keyboard.press("Enter")
-    expect(row).to_contain_text("들어옴")
+    expect(row).to_contain_text("사용 중")

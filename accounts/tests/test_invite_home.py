@@ -60,4 +60,4 @@ def test_orphan_reinvite_then_login_joins(two_tenants: tuple[Seat, Seat]) -> Non
     client = _login(orphan.email)
     (invite,) = members.open_invites(orphan.email)
     assert client.post(f"/invites/{invite.pk}/accept/").status_code == 303
-    assert client.get("/")["Location"] == a.url()  # 한 회사뿐이면 그 확인함으로
+    assert client.get("/")["Location"] == a.url()  # 한 회사뿐이면 그 확인할 건으로

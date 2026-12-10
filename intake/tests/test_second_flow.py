@@ -1,5 +1,5 @@
 """틀이 주문에 묶여 있지 않은지: 시험에서만 쓰는 둘째 흐름(견적 요청 접수, 칸 둘, 출력 없음)으로
-붙여넣기 → 확인함 → 확인 → 쓰기 상태 → 원장을 돈다. 화면 틀(메뉴·칸)도 같은 틀로 그려진다.
+붙여넣기 → 확인할 건 → 확인 → 쓰기 상태 → 원장을 돈다. 화면 틀(메뉴·칸)도 같은 틀로 그려진다.
 """
 
 from collections.abc import Iterator, Sequence
@@ -79,7 +79,7 @@ def test_quote_flow_runs_through_the_frame(quotes: Seat, two_tenants: tuple[Seat
     assert 'name="who" value="한빛상사"' in inbox
     assert f'<textarea id="{m.id}-what" name="what"' in inbox  # 긴 칸은 여러 줄
     nav = inbox[inbox.index('aria-label="주요 메뉴"') : inbox.index("</nav>")]
-    for label in ("확인함", "쓰기 상태", "넘길 일", "설정"):  # 틀의 자리
+    for label in ("확인할 건", "쓰기 상태", "넘길 일", "설정"):  # 틀의 자리
         assert f'<span class="sc-sidenav-label">{label}</span>' in nav
     assert "배차표" not in inbox and "단가 확인 필요" not in inbox  # 출력물·확인 필요 보기 없음
     assert "견적 요청 접수 흐름" in inbox

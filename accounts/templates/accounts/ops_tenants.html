@@ -13,7 +13,7 @@
 {% if tenants %}<div class="sc-table-scroll"><table class="sc-table">
 <thead><tr><th scope="col">이름</th><th scope="col">주소 이름</th><th scope="col">상태</th><th scope="col">첫 관리자 초대</th></tr></thead>
 <tbody>{% for t, invite in tenants %}<tr><td><a class="ax-link" href="{% url 'ops_flow' slug=t.slug %}">{{ t.name }}</a></td><td class="ax-mono">{{ t.slug }}</td><td>{{ t.get_status_display }}</td><td>{% if invite %}{{ invite.email }}
-<form method="post" class="ax-inline">{% csrf_token %}<input type="hidden" name="tenant" value="{{ t.slug }}"><button type="submit" name="action" value="resend" class="sc-btn sc-btn--secondary sc-btn--sm" aria-label="{{ t.name }} 첫 관리자 초대 다시 보내기">다시 보내기</button></form>{% else %}들어옴{% endif %}</td></tr>{% endfor %}</tbody>
+<form method="post" class="ax-inline">{% csrf_token %}<input type="hidden" name="tenant" value="{{ t.slug }}"><button type="submit" name="action" value="resend" class="sc-btn sc-btn--secondary sc-btn--sm" aria-label="{{ t.name }} 첫 관리자 초대 다시 보내기">다시 보내기</button></form>{% else %}사용 중{% endif %}</td></tr>{% endfor %}</tbody>
 </table></div>
 {% else %}<p class="ax-hint">테넌트가 없습니다.</p>{% endif %}
 </section>

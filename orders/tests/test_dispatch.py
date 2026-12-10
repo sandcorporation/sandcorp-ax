@@ -81,7 +81,7 @@ def test_round_sheets_print_and_reprint(two_tenants: tuple[Seat, Seat]) -> None:
     board = _board(a)
     assert _chip("오전", 1) in board and "박말순" in board  # 엑셀 회차 칸
     assert _chip("미정", 1) in board
-    assert "주문장부 미기록" in _board(a, "")
+    assert "엑셀에 아직 안 씀" in _board(a, "")
 
     sheet_url = _post(
         a, timedelta(hours=1), **{f"round-{unwritten}": "오후", "action": "print:오전"}

@@ -1,4 +1,4 @@
-"""주문 접수 흐름: 확인함 틀(`intake`)에 꽂는 자리.
+"""주문 흐름: 확인할 건 틀(`intake`)에 꽂는 자리.
 
 초안 칸(거래처·품목·수량·배송일), 파서, 후보(거래처·품목·「저번 거」·중복·단가), 변경·취소,
 배송 문의 답, 엑셀 주문장부 쓰기 칸과 원래 줄(id) 찾기, 배차(출력)를 맡는다.
@@ -42,7 +42,7 @@ MAX_LINES = 20
 
 
 def edits(post: QueryDict) -> services.Edits:
-    """확인함에서 사람이 고른·고친 값. 「이 줄 빼기」를 고른 줄은 뺀다."""
+    """확인할 건에서 사람이 고른·고친 값. 「이 줄 빼기」를 고른 줄은 뺀다."""
     kind = post.get("kind", "other")
     count = min(int(post.get("lines", "0") or 0), MAX_LINES)
     return services.Edits(
@@ -147,7 +147,7 @@ class LinkPicker:
 
 
 class LinkIndex:
-    """확인함 한 번 그리는 동안의 장부: 거래처별로 한 번 묶고, 같은 (거래처, 처리, 말한 품목)
+    """확인할 건 한 번 그리는 동안의 장부: 거래처별로 한 번 묶고, 같은 (거래처, 처리, 말한 품목)
     후보는 초안이 몇이든 한 번만 만든다."""
 
     def __init__(self, ref: parser.Reference, rows: Sequence[parser.Row]) -> None:
@@ -192,7 +192,7 @@ def _link_picker(index: LinkIndex, draft: parser.Draft, options: list[str]) -> L
 
 class OrderFlow(flows.Flow):
     key = "orders"
-    label = "주문 접수"
+    label = "주문"
     kinds = parser.KIND_LABEL
     fields = (
         flows.Field("customer", "거래처"),

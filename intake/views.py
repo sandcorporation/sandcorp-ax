@@ -1,4 +1,4 @@
-"""직원 확인함 화면과 API(`/t/<slug>/…`). 건마다 그릴 칸·확인은 테넌트가 고른 흐름이 맡는다."""
+"""직원 확인할 건 화면과 API(`/t/<slug>/…`). 건마다 그릴 칸·확인은 테넌트가 고른 흐름이 맡는다."""
 
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ class PasteForm(forms.Form):
 
 @dataclass
 class Row:
-    """확인함 왼쪽 줄 하나(확인 전·보류 건)."""
+    """확인할 건 왼쪽 줄 하나(확인 전·보류 건)."""
 
     card: flows.Card
     no: int
@@ -409,7 +409,7 @@ def report_pdf(request: HttpRequest, slug: str) -> HttpResponse:
 
 @member_api("intake.read")
 def api_ai(request: HttpRequest, slug: str) -> HttpResponse:
-    """확인함 폴링: 아직 AI 후보를 묻는 묶음 수."""
+    """확인할 건 폴링: 아직 AI 후보를 묻는 묶음 수."""
     return JsonResponse({"working": ai.working()})
 
 

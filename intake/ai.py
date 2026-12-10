@@ -1,6 +1,6 @@
 """AI 단계: 흐름이 물을 칸을 정하면 후보를 묻고, 월 한도·비용을 원장에 남긴다.
 
-후보는 확인함에 「AI 후보」로만 보이고 칸을 채우지 않는다. 테넌트 설정의 「AI가 하지 않는 일」
+후보는 확인할 건에 「AI 후보」로만 보이고 칸을 채우지 않는다. 테넌트 설정의 「AI가 하지 않는 일」
 칸은 묻지 않는다. 월 한도는 키트 규칙 `ai.monthly.cost`(테넌트별 값) — 넘으면 후보 없이 흐름
 초안만 남고, 그달 처음 넘었을 때 테넌트 관리자에게 메일을 보낸다.
 
@@ -30,7 +30,7 @@ from intake.models import FlowSettings, LedgerEntry, Message, Paste
 
 ADMIN_ROLES = ("owner", "admin")
 TOPIC = "intake.ai.suggest"
-ATTEMPTS = 3  # 1분·5분 뒤 다시 — 그래도 안 되면 확인함에 「후보 없음」으로 남는다
+ATTEMPTS = 3  # 1분·5분 뒤 다시 — 그래도 안 되면 확인할 건에 「후보 없음」으로 남는다
 
 
 def admin_emails() -> list[str]:
@@ -64,8 +64,8 @@ def _limited(paste: Paste, message: Message, run: AiRun, rest: list[str]) -> Non
     if first:
         tenant = current_tenant()
         sent = mailing.send(
-            "AI 사용 한도를 넘었습니다",
-            f"{tenant.name}: {month} AI 후보 한도를 넘어 이번 달은 초안만 나옵니다.",
+            "월 AI 한도를 넘었습니다",
+            f"{tenant.name}: {month} 월 AI 한도를 넘어 이번 달은 AI 후보 없이 초안만 나옵니다.",
             admin_emails(),
             target_type="intake.ledgerentry",
             target_id=entry.pk,
@@ -170,12 +170,12 @@ class SuggestHandler:
         return outbox.Seen.NOT_FOUND
 
     def failed(self, row: Outbox, error: str) -> None:
-        return None  # 건은 확인 전 그대로 — 확인함이 일감 상태로 이유를 보인다
+        return None  # 건은 확인 전 그대로 — 확인할 건이 일감 상태로 이유를 보인다
 
 
 @dataclass(frozen=True)
 class Status:
-    """확인함 건 하나의 AI 단계. `working` — 아직 묻는 중, `reason` — 후보를 못 받은 까닭."""
+    """확인할 건 하나의 AI 단계. `working` — 아직 묻는 중, `reason` — 후보를 못 받은 까닭."""
 
     working: bool = False
     reason: str = ""

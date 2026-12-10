@@ -3,7 +3,7 @@ from django.apps import AppConfig
 
 class IntakeConfig(AppConfig):
     name = "intake"
-    verbose_name = "확인함"
+    verbose_name = "확인할 건"
 
     def ready(self) -> None:
         from sandcorp_kit.core import outbox
