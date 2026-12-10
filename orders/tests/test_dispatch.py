@@ -130,7 +130,7 @@ def test_round_sheets_print_and_reprint(two_tenants: tuple[Seat, Seat]) -> None:
 
 
 def test_driver_is_saved_shown_again_and_printed(two_tenants: tuple[Seat, Seat]) -> None:
-    """기사 칸(#64): 자유 글로 넣고 저장 → 다시 열어도 남고 출력에 나온다. 다른 테넌트 줄 id 는 404."""
+    """기사 칸(#64): 넣고 저장 → 다시 열어도 남고 출력에 나온다. 남의 줄 id 는 404."""
     a, b = two_tenants
     with with_tenant(a.tenant):
         snapshots.receive("orders", "h", [{"row": 2, "id": "XL1", "values": SHEET_ROW}])
