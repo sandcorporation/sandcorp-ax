@@ -1,13 +1,16 @@
 """첫 화면과 운영자 관리 화면(테넌트·첫 관리자 만들기)."""
 
 from django import forms
+from django.conf import settings
 from django.contrib.auth.models import User
-from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
+from django.contrib.auth.views import redirect_to_login
+from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect
 from django.shortcuts import redirect, render
+from django.views.decorators.http import require_POST
 from sandcorp_kit.core.context import current_tenant
 from sandcorp_kit.core.models import Tenant
 
-from accounts import members
+from accounts import members, tenancy
 from accounts.access import member_page, operator_page
 from accounts.models import Invite
 from intake.ops import flow_summary
@@ -17,20 +20,37 @@ def home(request: HttpRequest) -> HttpResponse:
     user = request.user
     if not isinstance(user, User):
         return render(request, "accounts/home.html", {"tenants": []})
-    members.accept_pending(user)
     tenants = members.active_tenants(user)
-    if len(tenants) == 1 and not user.is_staff:
+    invites = members.open_invites(user.email)
+    operator = members.is_operator(user)
+    if len(tenants) == 1 and not invites and not operator:
         return redirect("intake:inbox", slug=tenants[0].slug)
-    return render(request, "accounts/home.html", {"tenants": tenants})
+    context = {"tenants": tenants, "invites": invites, "operator": operator}
+    return render(request, "accounts/home.html", context)
+
+
+@require_POST
+def accept_invite(request: HttpRequest, invite_id: int) -> HttpResponse:
+    """초대 받아들이기 — 로그인한 사람이 자기 메일의 열린 초대를 누를 때만."""
+    user = request.user
+    if not isinstance(user, User):
+        return redirect_to_login("/", settings.LOGIN_URL)
+    if members.accept_open(user, invite_id) is None:
+        raise Http404
+    return HttpResponseRedirect("/", status=303)
 
 
 class TenantForm(forms.Form):
     name = forms.CharField(label="고객사 이름", max_length=200)
-    slug = forms.SlugField(label="주소 이름", max_length=63)
+    slug = forms.RegexField(
+        label="주소 이름",
+        regex=rf"^{tenancy.SLUG}$",
+        error_messages={"invalid": "영문 소문자·숫자·하이픈(-)만 씁니다."},
+    )
     admin_email = forms.EmailField(label="첫 관리자 메일")
 
     def clean_slug(self) -> str:
-        slug: str = self.cleaned_data["slug"].lower()
+        slug: str = self.cleaned_data["slug"]
         if Tenant.objects.filter(slug=slug).exists():
             raise forms.ValidationError("이미 있는 주소 이름입니다.")
         return slug

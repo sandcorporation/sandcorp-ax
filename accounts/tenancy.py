@@ -9,7 +9,9 @@ import re
 from django.http import HttpRequest
 from sandcorp_kit.core.tenancy import TenantCandidate
 
-_PATH = re.compile(r"^/t/([a-z0-9][a-z0-9-]{0,62})/")
+SLUG = r"[a-z0-9][a-z0-9-]{0,62}"
+"""주소 이름 꼴 — 고객사 만들기 폼도 이것으로 검사한다."""
+_PATH = re.compile(rf"^/t/({SLUG})/")
 
 
 def from_path(request: HttpRequest) -> TenantCandidate | None:

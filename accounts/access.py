@@ -10,6 +10,8 @@ from django.core.exceptions import PermissionDenied
 from django.http import HttpRequest, HttpResponse
 from sandcorp_kit.perm.check import current_principal, require
 
+from accounts import members
+
 type View[**P] = Callable[Concatenate[HttpRequest, P], HttpResponse]
 
 
@@ -44,11 +46,13 @@ def member_api[**P](scope: str) -> Callable[[View[P]], View[P]]:
 
 
 def operator_page[**P](view: View[P]) -> View[P]:
+    """운영자 화면: 로그인 메일이 지금 운영자 목록에 있어야 한다(첫 로그인 때 켠 값은 안 믿는다)."""
+
     @wraps(view)
     def guarded(request: HttpRequest, /, *args: P.args, **kwargs: P.kwargs) -> HttpResponse:
         if not request.user.is_authenticated:
             return redirect_to_login(request.get_full_path(), settings.LOGIN_URL)
-        if not getattr(request.user, "is_staff", False):
+        if not members.is_operator(request.user):
             raise PermissionDenied
         return view(request, *args, **kwargs)
 

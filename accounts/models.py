@@ -5,12 +5,7 @@ from __future__ import annotations
 from django.conf import settings
 from django.db import models
 from sandcorp_kit.core.clock import now
-from sandcorp_kit.core.ids import token_urlsafe
 from sandcorp_kit.core.models import TenantScoped
-
-
-def _token() -> str:
-    return token_urlsafe(24)
 
 
 class Invite(TenantScoped):
@@ -21,7 +16,6 @@ class Invite(TenantScoped):
 
     email = models.EmailField()
     role = models.CharField(max_length=16, choices=Role.choices, default=Role.STAFF)
-    token = models.CharField(max_length=64, unique=True, default=_token, editable=False)
     invited_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
     )

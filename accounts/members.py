@@ -25,7 +25,12 @@ def operator_emails() -> frozenset[str]:
 
 
 def is_operator(user: AbstractBaseUser) -> bool:
-    return bool(getattr(user, "is_staff", False))
+    """지금 운영자 목록(`AX_OPERATOR_EMAILS`)에 그 로그인 메일이 있나 — 요청마다 본다.
+
+    `is_staff` 는 화면 표시용 그림자일 뿐이다. 목록에서 빼면 다음 요청부터 운영자 화면이 닫힌다.
+    """
+    email = str(getattr(user, "email", "") or "").strip().lower()
+    return bool(email) and email in operator_emails()
 
 
 def open_invites(email: str) -> list[Invite]:
@@ -54,15 +59,20 @@ def accept(invite: Invite, user: User) -> Membership:
     return membership
 
 
-def accept_pending(user: User) -> int:
-    invites = open_invites(user.email)
-    for invite in invites:
-        accept(invite, user)
-    return len(invites)
+def accept_open(user: User, invite_id: int) -> Invite | None:
+    """사용자가 누른 초대 하나를 받아들인다 — 그 사람 메일의 열린 초대일 때만."""
+    for invite in open_invites(user.email):
+        if invite.pk == invite_id:
+            accept(invite, user)
+            return invite
+    return None
 
 
 def on_first_social_login(profile: SocialProfile) -> User | None:
-    """`AUTH["ON_FIRST_SOCIAL_LOGIN"]` — 확인된 메일에 열린 초대가 있거나 운영자일 때만 가입."""
+    """`AUTH["ON_FIRST_SOCIAL_LOGIN"]` — 확인된 메일에 열린 초대가 있거나 운영자일 때만 가입.
+
+    초대는 여기서 받아들이지 않는다. 첫 화면에서 사용자가 「받아들이기」를 눌러야 들어간다.
+    """
     email = profile.email.strip().lower()
     if not email or not profile.email_verified:
         return None
@@ -76,8 +86,6 @@ def on_first_social_login(profile: SocialProfile) -> User | None:
     if operator and not user.is_staff:  # 초대가 먼저 만든 계정
         user.is_staff = True
         user.save(update_fields=["is_staff"])
-    for invite in invites:
-        accept(invite, user)
     return user
 
 

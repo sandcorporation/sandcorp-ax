@@ -9,6 +9,7 @@ from sandcorp_kit.core.models import Membership
 from sandcorp_kit.perm.roles import role_keys
 
 from accounts import members
+from accounts.models import Invite
 from accounts.testing import Seat, assert_closed, assert_isolated
 
 NEW = "newbie@alpha.example.test"
@@ -31,13 +32,17 @@ def test_invite_mail_then_login_joins_only_that_tenant(two_tenants: tuple[Seat, 
 
     user = members.on_first_social_login(_profile(NEW))
     assert user is not None
+    client = Client()
+    client.force_login(user)
+    assert client.get("/").status_code == 200  # 받은 초대 목록
+    with with_tenant(a.tenant):
+        invite = Invite.objects.get(email=NEW)
+    assert client.post(f"/invites/{invite.pk}/accept/").status_code == 303
     membership.refresh_from_db()
     assert membership.status == "active"
     with with_tenant(a.tenant):
         assert role_keys(membership) == ["staff"]
     assert [t.slug for t in members.active_tenants(user)] == ["alpha"]
-    client = Client()
-    client.force_login(user)
     assert client.get(a.url()).status_code == 200
     assert client.get(b.url()).status_code == 403
     assert client.get(a.url("members/")).status_code == 403  # 직원은 초대 못 함

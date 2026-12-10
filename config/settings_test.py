@@ -56,3 +56,4 @@ STATIC_URL = "/static/"
 # CI 가 마이그레이션 적용본을 되살려 둔 템플릿 DB 이름. 있으면 시험 DB 를 그것에서 복제한다.
 if template := os.environ.get("TEST_DB_TEMPLATE"):
     globals()["DATABASES"]["default"]["TEST"] = {"TEMPLATE": template}
+AX_OPERATOR_EMAILS = ["ops@example.test"]  # 시험 운영자
