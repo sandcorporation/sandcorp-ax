@@ -157,15 +157,11 @@ def first_admin_invite(tenant: Tenant) -> Invite | None:
 
 
 @transaction.atomic
-def create_tenant(
-    *, slug: str, name: str, admin_email: str, by: AbstractBaseUser | None, home_url: str = ""
-) -> Tenant:
-    """테넌트와 첫 관리자(소유자) 초대. `home_url` 이 있으면 커밋 뒤 초대 메일."""
+def create_tenant(*, slug: str, name: str, admin_email: str, by: AbstractBaseUser | None) -> Tenant:
+    """테넌트와 첫 관리자(소유자) 초대. 초대 메일은 부른 쪽이 커밋 뒤 `send_invite` 로."""
     tenant = Tenant.objects.create(slug=slug, name=name)
     with with_tenant(tenant):
-        made = invite(admin_email, Invite.Role.OWNER, by)
-    if home_url:
-        transaction.on_commit(lambda: send_invite(made, home_url), robust=True)
+        invite(admin_email, Invite.Role.OWNER, by)
     return tenant
 
 
