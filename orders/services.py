@@ -98,7 +98,9 @@ def ledger() -> tuple[list[parser.Row], set[str]]:
         rows[key].mismatch = True
     manual = writes.manual_lines()
     for line in OrderLine.objects.exclude(ref__in=manual):
-        rows.setdefault(line.ref, _line_row(line))
+        row = rows.setdefault(line.ref, _line_row(line))
+        # 엑셀에 쓴 줄: 주문장부에 누가·언제·출처 열이 없으면 사본엔 빈 값 — 확인 기록으로 채운다.
+        row.at, row.by, row.source = row.at or line.at, row.by or line.by, row.source or line.source
     for line_id in printing.printed(rows):
         rows[line_id].printed = True
     for line_id, text in printing.changes(rows).items():
