@@ -15,7 +15,7 @@
 <td>{{ r.driver }}</td>
 <td{% if r.cancelled %} class="ax-struck"{% endif %}><strong>{{ r.customer }}</strong>{% if r.village %} · {{ r.village }}{% endif %}{% if r.phone %}<div class="ax-mono">{{ r.phone }}</div>{% endif %}</td>
 <td{% if r.cancelled %} class="ax-struck"{% endif %}>{{ r.item }} {{ r.qty }}{% if r.note %}<div class="ax-muted">{{ r.note }}</div>{% endif %}</td>
-<td><span class="ax-marks">{% if r.cancelled %}<span class="sc-badge sc-badge--danger">취소</span>{% endif %}{% if r.unwritten %}<span class="sc-badge sc-badge--warning">주문장부 미기록</span>{% endif %}</span></td>
+<td><span class="ax-marks">{% if r.cancelled %}<span class="sc-badge sc-badge--danger">취소</span>{% endif %}{% if r.unwritten %}<span class="sc-badge sc-badge--warning">주문장부 미기록</span>{% endif %}{% if r.pending %}<span class="sc-badge sc-badge--warning">엑셀 반영 전</span>{% endif %}</span></td>
 </tr>{% endfor %}</tbody>
 </table>
 </div>{% else %}<section class="ax-empty" aria-labelledby="p-empty"><h2 id="p-empty" class="sc-panel-title">실린 주문이 없습니다</h2></section>{% endif %}

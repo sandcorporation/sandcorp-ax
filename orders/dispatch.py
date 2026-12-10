@@ -44,6 +44,7 @@ class Line:
     row: parser.DispatchRow
     round: str
     unwritten: bool
+    pending: bool = False  # 앱에서 고쳤고 엑셀엔 아직 — 앱 값을 보인다
 
 
 @dataclass
@@ -85,12 +86,14 @@ def next_day(today: date) -> date:
 
 def board(day: date) -> Board:
     rows, sheet = services.ledger(twins=True)
+    pending = services.unsynced(rows, sheet)
     chosen = picks()
     lines = [
         Line(
             d,
             round_of(parser.Row(id=d["id"], received_at="", seq=d["seq"]), chosen),
             d["id"] not in sheet,
+            d["id"] in pending,
         )
         for d in parser.dispatch_rows(reference.current(), rows, day.isoformat())
     ]
@@ -120,7 +123,9 @@ def print_round(day: date, round_: str, by: AbstractBaseUser) -> Printout:
     if not any(not x.row["cancelled"] for x in lines):
         raise NothingToLoad(round_)
     ids = [x.row["id"] for x in lines]
-    rows: list[dict[str, Any]] = [{**x.row, "unwritten": x.unwritten} for x in lines]
+    rows: list[dict[str, Any]] = [
+        {**x.row, "unwritten": x.unwritten, "pending": x.pending} for x in lines
+    ]
     return printing.print_group(FLOW, day, round_, ids, rows, by)
 
 

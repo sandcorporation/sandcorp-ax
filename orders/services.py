@@ -114,6 +114,26 @@ def ledger(twins: bool = False) -> tuple[list[parser.Row], set[str]]:
     return every, sheet
 
 
+def unsynced(rows: list[parser.Row], sheet: set[str]) -> set[str]:
+    """엑셀 사본에 있는 줄 중 앱에서 고쳤는데 아직 엑셀에 반영되지 않은 줄을 앱 값으로 바꾼다.
+
+    회차·기사·출고·출력 표시는 사본 줄 것을 둔다. 바꾼 줄 id 들을 돌려준다(겹친 줄은 건너뛴다).
+    """
+    pending = writes.pending_lines(SHEET) & sheet
+    lines = {x.ref: x for x in OrderLine.objects.filter(ref__in=pending)}
+    out: set[str] = set()
+    for i, row in enumerate(rows):
+        line = lines.get(row.id)
+        if line is None or row.mismatch:
+            continue
+        new = _line_row(line)
+        new.seq, new.driver, new.shipped = row.seq, row.driver, row.shipped
+        new.printed, new.alert = row.printed, row.alert
+        rows[i] = new
+        out.add(row.id)
+    return out
+
+
 def ledger_rows() -> list[parser.Row]:
     return ledger()[0]
 

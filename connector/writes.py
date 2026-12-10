@@ -10,11 +10,12 @@ from typing import Any
 
 from django.contrib.auth.base_user import AbstractBaseUser
 from django.db import transaction
+from django.db.models import Q
 from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.errors import Conflict
 
 from connector import jobs, snapshots
-from connector.models import Job, Write
+from connector.models import Job, Snapshot, Write
 from intake import flows
 from intake.models import LedgerEntry, Message
 
@@ -144,6 +145,21 @@ def manual_lines() -> set[str]:
     """「직접 넣음」으로 닫힌 쓰기의 줄 id — 사람이 엑셀에 손으로 넣었으니 미기록 줄이 아니다."""
     out: set[str] = set()
     for lines in Write.objects.filter(status=W.MANUAL).values_list("lines", flat=True):
+        out.update(str(x) for x in lines)
+    return out
+
+
+def pending_lines(sheet: str) -> set[str]:
+    """엑셀 사본에 아직 반영되지 않은 쓰기의 줄 id.
+
+    대기·실패·불일치 쓰기의 줄, 그리고 완료됐어도 그 시트의 마지막 사본보다 늦게 끝난 쓰기의 줄.
+    """
+    snapshot = Snapshot.objects.filter(sheet=sheet).first()
+    done = Q(status=W.DONE)
+    if snapshot is not None:
+        done &= Q(updated_at__gt=snapshot.read_at)
+    out: set[str] = set()
+    for lines in Write.objects.filter(Q(status__in=OPEN) | done).values_list("lines", flat=True):
         out.update(str(x) for x in lines)
     return out
 
