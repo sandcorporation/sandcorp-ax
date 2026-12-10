@@ -50,6 +50,7 @@ def confirm(message_id: str, post: QueryDict, by: AbstractBaseUser) -> flows.Con
         by.pk,
     )
     message.save()
+    _close_held(message, by)
     for h in result.handoffs:
         Handoff.objects.create(
             message=message, at=message.decided_at, to=h.to, customer=h.customer,
@@ -89,6 +90,15 @@ def _step(
     LedgerEntry.objects.create(
         action=action, actor_id=by.pk, paste_id=message.paste_id, message=message
     )
+    if decided:
+        _close_held(message, by)
+
+
+def _close_held(message: Message, by: AbstractBaseUser) -> None:
+    """보류했던 건을 확인·버리면 그 건의 보류 넘길 일도 처리함."""
+    Handoff.objects.filter(message=message, to=Handoff.HELD, done_at=None).update(
+        done_at=message.decided_at, done_by_id=by.pk
+    )
 
 
 @transaction.atomic
@@ -113,6 +123,20 @@ def hold(message_id: str, by: AbstractBaseUser) -> None:
         to=Message.State.HELD,
         action=LedgerEntry.Action.HELD,
     )
+    message = Message.objects.get(pk=message_id)
+    Handoff.objects.create(
+        message=message,
+        to=Handoff.HELD,
+        customer=str(message.draft.get("sender") or ""),
+        text=message.text,
+        reason="확인함에서 보류",
+    )
+
+
+@transaction.atomic
+def mark_handoff_done(handoff_id: int, by: AbstractBaseUser) -> None:
+    """넘길 일 처리함 표시(이미 표시한 것은 그대로)."""
+    Handoff.objects.filter(pk=handoff_id, done_at=None).update(done_at=now(), done_by_id=by.pk)
 
 
 @transaction.atomic

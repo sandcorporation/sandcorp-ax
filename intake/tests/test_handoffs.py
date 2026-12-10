@@ -1,0 +1,38 @@
+"""넘길 일: 보류한 건이 오고, 처리함 표시를 한다(#31)."""
+
+from sandcorp_kit.core.clock import FixedClock, use_clock
+from sandcorp_kit.core.context import with_tenant
+
+from accounts.testing import Seat
+from intake.models import Handoff
+from orders.tests.test_confirm_box import BATCH, T0, _form, _load, _messages
+
+
+def test_held_message_goes_to_handoffs_and_can_be_marked_done(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    a, b = two_tenants
+    _load(a)
+    with use_clock(FixedClock(T0)):
+        a.client.post(a.url(), {"text": BATCH})
+        first, second, _ = _messages(a)
+        a.client.post(a.url(f"m/{first.id}/"), {"action": "hold"})
+        a.client.post(a.url(f"m/{second.id}/"), {"action": "hold"})
+
+    page = a.client.get(a.url("handoffs/")).content.decode()
+    assert "<strong>보류</strong>" in page and "상토 삼십포" in page and "진딧물약 세병" in page
+    with with_tenant(a.tenant):
+        held = Handoff.objects.get(message=first)
+    assert (held.customer, held.done_at) == ("선우길", None)
+
+    assert b.client.post(b.url("handoffs/"), {"id": str(held.pk)}).status_code == 404
+    with use_clock(FixedClock(T0)):
+        assert a.client.post(a.url("handoffs/"), {"id": str(held.pk)}).status_code == 303
+    page = a.client.get(a.url("handoffs/")).content.decode()
+    assert page.count('<span class="ok">처리함</span>') == 1
+    assert page.count(">처리함 표시</button>") == 1  # 아직 안 한 것만 단추
+
+    with use_clock(FixedClock(T0)):  # 보류했던 건을 확인하면 그 넘길 일도 처리함
+        assert a.client.post(a.url(f"m/{second.id}/"), _form(second)).status_code == 303
+    with with_tenant(a.tenant):
+        assert not Handoff.objects.filter(to=Handoff.HELD, done_at=None).exists()

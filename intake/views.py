@@ -144,7 +144,15 @@ def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
 
 @member_page("intake.paste")
 def handoffs(request: HttpRequest, slug: str) -> HttpResponse:
-    items = Handoff.objects.exclude(to="접수 확인").select_related("message")[:100]
+    if request.method == "POST":
+        assert request.user.is_authenticated
+        raw = request.POST.get("id", "")
+        handoff = get_object_or_404(Handoff, pk=int(raw) if raw.isdigit() else 0)
+        services.mark_handoff_done(handoff.pk, request.user)
+        return HttpResponseRedirect(request.path, status=303)
+    shown = Handoff.objects.exclude(to="접수 확인").select_related("message", "done_by")
+    done = shown.exclude(done_at=None).order_by("-done_at")
+    items = [*shown.filter(done_at=None)[:100], *done[:50]]
     return render(request, "intake/handoffs.html", tab_context(request, items))
 
 
