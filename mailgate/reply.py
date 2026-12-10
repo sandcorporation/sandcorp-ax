@@ -10,6 +10,10 @@ DB 없는 순수 함수다. 화면·웹훅·Outbox 처리기·주기 lookup 은 
 - `Looked(result)` — 주기 작업의 `MailService.lookup` 결과(`sent`·`failed`·`unknown`).
 - `RESEND` — 다시 보내기(늘 새 Outbox 행이라 대기로 돌아간다).
 - `MARK_SENT` — 직접 보냄 표시.
+- `CUT` — 보내는 연결 메일함을 끊었다(대기 답장은 곧바로 실패, 이유 「연결 끊음」).
+
+다시 보내기의 예외 간선(`may_resend`): 서비스가 받지 않아 실패한 판(`rejected`)은 다시 보내지 않는다
+— 이유가 「연결 끊음」일 때만, **보내는 곳을 바꾼** 새 판으로 허용한다(같은 연결은 거부).
 
 반송·수신 거부가 보냄 확인(`done`·lookup `sent`)보다 먼저 와도 된다: 보내는 중 → 반송, 그 뒤의
 보냄 확인은 그대로(오류 아님). 반송·수신 거부 뒤의 `unknown`(보냈는지 모름)도 반송이 더 확실하니
@@ -78,10 +82,21 @@ class MarkSent:
     pass
 
 
+@dataclass(frozen=True, slots=True)
+class Cut:
+    pass
+
+
 RESEND = Resend()
 MARK_SENT = MarkSent()
+CUT = Cut()
 
-type Event = OutboxMoved | Delivered | Looked | Resend | MarkSent
+type Event = OutboxMoved | Delivered | Looked | Resend | MarkSent | Cut
+
+LOST = "연결 끊김"
+"""보내는 연결이 `needs_reconnect` — 일시 실패로 다시 시도하고, 8번째에 실패(dead)의 이유."""
+CUT_REASON = "연결 끊음"
+"""보내는 연결을 끊었다(`disconnected`) — 서비스가 받지 않은 실패(`rejected`)의 이유."""
 
 
 class BadMove(ValueError):
@@ -131,6 +146,7 @@ _EDGES: dict[Event, dict[ReplyState, ReplyState]] = {
     Looked("unknown"): {_S.UNKNOWN: _S.UNKNOWN},
     RESEND: {s: _S.QUEUED for s in (_S.FAILED, _S.UNKNOWN, *_BOUNCED_OR_COMPLAINED)},
     MARK_SENT: {s: _S.SENT for s in (_S.UNKNOWN, *_BOUNCED_OR_COMPLAINED)},
+    CUT: {_S.QUEUED: _S.FAILED},
 }
 
 EVENTS: tuple[Event, ...] = tuple(_EDGES)
@@ -143,3 +159,13 @@ def reply_next(state: ReplyState, event: Event) -> ReplyState:
     if edges is None or state not in edges:
         raise BadMove(state, event)
     return edges[state]
+
+
+def may_resend(state: ReplyState, *, rejected: bool, reason: str, same_outlet: bool) -> bool:
+    """다시 보내기를 받아들이나 — `RESEND` 간선이 있고, 서비스가 받지 않은 실패면
+    「연결 끊음」이면서 보내는 곳(길·연결)을 바꿨을 때만."""
+    if state not in _EDGES[RESEND]:
+        return False
+    if state is _S.FAILED and rejected:
+        return reason == CUT_REASON and not same_outlet
+    return True

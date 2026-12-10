@@ -200,12 +200,17 @@ def test_excel_write_needs_job(desk: tuple[Seat, Seat]) -> None:
         Write.objects.create(message_id=m.pk, target=Write.Target.EXCEL)
 
 
-def test_migration_rolls_back_and_forward(desk: tuple[Seat, Seat]) -> None:
-    executor = MigrationExecutor(connection)
-    executor.migrate([("connector", "0002_initial")])
+def _columns(table: str) -> set[str]:
     with connection.cursor() as c:
-        c.execute("SELECT count(*) FROM connector_write")
-        assert c.fetchone() == (0,)
+        return {col.name for col in connection.introspection.get_table_description(c, table)}
+
+
+def test_migration_rolls_back_and_forward(desk: tuple[Seat, Seat]) -> None:
+    """마지막 연결 판(0005 보내는 곳) 하나만 오간다 — 앞 판들은 그 티켓에서 시험했다(CPU 한도)."""
+    executor = MigrationExecutor(connection)
+    executor.migrate([("connector", "0004_reply_failures")])
+    assert not {"route", "connection_id", "account"} & _columns("connector_replymail")
     executor.loader.build_graph()
     executor.migrate(executor.loader.graph.leaf_nodes())
+    assert {"route", "connection_id", "account"} <= _columns("connector_replymail")
     assert ReplyMail._base_manager.count() == 0

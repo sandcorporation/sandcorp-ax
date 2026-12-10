@@ -15,6 +15,7 @@ from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.http import Http404
 from sandcorp_kit.core.context import current_tenant
+from sandcorp_kit.mailbox.models import MailConnection
 
 from intake import mailbox_link
 from intake.mailbox_link import Connection, Folder
@@ -201,10 +202,15 @@ def _sender(reply_route: str, c: Connection | None) -> str:
     return conf.AX_MAIL_FROM or "—"
 
 
-def sender(flow_key: str) -> str:
-    """그 업무의 답장을 보내는 계정(쓰기 상태 답장 줄) — 연결 계정이면 「주소 · Outlook」."""
-    s = FlowSettings.current(flow_key)
-    return _sender(s.reply_route, mailbox_link.find(s.mailbox_id) if s.mailbox_id else None)
+def reply_sender(route: str, account: str, connection_id: str) -> str:
+    """답장 한 판을 보낸 계정 — 판에 적힌 길·계정(`ReplyMail`). 연결이면 「주소 · Outlook」."""
+    if route != "customer":
+        return conf.AX_MAIL_FROM or "—"
+    line = MailConnection.objects.filter(pk=connection_id).first() if connection_id else None
+    label = next(
+        (v for k, v in mailbox_link.PROVIDER_LABELS.items() if line and k == line.provider), ""
+    )
+    return " · ".join(filter(None, (account or "—", label)))
 
 
 def mail_flow(key: str) -> tuple[FlowDef, FlowSettings]:

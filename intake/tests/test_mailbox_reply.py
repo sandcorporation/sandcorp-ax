@@ -1,0 +1,291 @@
+"""연결 계정으로 답장(#106).
+
+시나리오 6(같은 연결로 받은 건 → 같은 스레드)·7(전달로 받은 건 → 새 메일 + 이음 머리)·
+10·11(다시 연결 필요 중 재시도, 다시 연결되면 이어 보냄, 8번째 「연결 끊김」)·
+14(끊음 → 대기 답장 「연결 끊음」, 다시 보내기는 다른 보내는 곳으로만),
+Graph 403 가름, 보낸 뒤 끊김, 반송 매칭.
+
+공급자는 키트 가짜(`FakeServer` — 「가짜 메일함 보기」 `show` 가 있는 검토 환경 서버와 같은 것)이고
+Outbox 는 워커 한 번(`worker.run_once`)씩, 시각은 `FixedClock` 으로 당긴다.
+"""
+
+from __future__ import annotations
+
+import email
+import email.policy
+from collections.abc import Iterator
+from email.message import EmailMessage
+from typing import cast
+
+import pytest
+from sandcorp_kit.core import worker
+from sandcorp_kit.core.clock import FixedClock, clock, use_clock
+from sandcorp_kit.core.context import with_tenant
+from sandcorp_kit.core.models import Outbox
+from sandcorp_kit.core.outbox import RETRY_MINUTES
+from sandcorp_kit.mailbox.fake_server import FakeServer
+from sandcorp_kit.mailbox.models import MailConnection
+from sandcorp_kit.mailbox.outbound import use_network
+from sandcorp_kit.mailbox.testing import FakeProviders
+
+from accounts.testing import Seat, seat
+from connector import replies
+from connector.models import Write
+from intake.models import FlowSettings, MailHead, Message
+from intake.tests.mailbox_kit import ASK, HELP, INBOX, PAGE, RECORDED, SALES
+from intake.tests.test_mailbox_in import CUSTOMER, KEY, T0, _flow, _heads, _linked, _poll, _put
+from mailgate.models import FakeSent
+from mailgate.reply import CUT_REASON, LOST
+
+ANSWER = "견적서를 보내 드리겠습니다."
+
+
+@pytest.fixture
+def server() -> Iterator[FakeServer]:
+    server = FakeServer(
+        RECORDED, {"help": (HELP, "microsoft", ""), "sales": (SALES, "microsoft", "")}
+    )
+    with use_clock(FixedClock(T0)), use_network(server.fakes.network):
+        for account in ("help", "sales"):
+            server.fakes.put_folder(account, INBOX, "Inbox")
+            server.fakes.put_folder(account, ASK, "문의")
+        yield server
+
+
+@pytest.fixture
+def admin(db: None) -> Seat:
+    return seat("alpha", role="admin")
+
+
+def _ready(
+    who: Seat, fakes: FakeProviders, *, forward: bool = False
+) -> tuple[MailConnection, Message]:
+    """받기·보내기 둘 다 연결 메일함인 업무에 건 하나. `forward` 면 그 건을 전달로 받은 건으로
+    (전달 웹훅 머리처럼 References 가 있다)."""
+    line = _linked(who, fakes)
+    _flow(who, line)
+    with with_tenant(who.tenant):
+        FlowSettings.objects.filter(flow=KEY).update(reply_route="customer")
+    _put(fakes, message_id="<q1@example.com>")
+    assert _poll(who).cases == 1
+    head = _heads(who)[0]
+    with with_tenant(who.tenant):
+        if forward:
+            MailHead.objects.filter(pk=head.pk).update(
+                route="forward", connection_id="", provider_id="", thread_id="",
+                references="<q0@example.com>",
+            )  # fmt: skip
+        return line, Message.objects.get(paste=head.paste)
+
+
+def _confirm(who: Seat, m: Message) -> None:
+    form = {"action": "confirm", "f1": "김고객", "f2": CUSTOMER, "f4": ANSWER}
+    assert who.client.post(who.url(f"m/{m.pk}/"), form).status_code == 303
+
+
+def _work() -> None:
+    worker.run_once("test")
+
+
+def _write(who: Seat) -> Write:
+    with with_tenant(who.tenant):
+        return Write.objects.select_related("reply").get()
+
+
+def _row(write: Write) -> Outbox:
+    return Outbox.objects.filter(topic=replies.TOPIC, payload__write=write.pk).latest("created_at")
+
+
+def _mime(fakes: FakeProviders, i: int = -1) -> EmailMessage:
+    raw = fakes.sent[i].mime
+    return email.message_from_bytes(raw, policy=email.policy.default)
+
+
+def _page(who: Seat) -> str:
+    return who.client.get(who.url(f"w/{KEY}/writes/")).content.decode()
+
+
+def _tick(minutes: float) -> None:
+    now = clock()
+    assert isinstance(now, FixedClock)
+    now.advance(minutes * 60)
+
+
+def test_scenario_6_same_connection_replies_in_same_thread(admin: Seat, server: FakeServer) -> None:
+    fakes = server.fakes
+    line, m = _ready(admin, fakes)
+    received = fakes.folders[HELP][ASK].mails[0]
+    _confirm(admin, m)
+    write = _write(admin)
+    assert (write.reply.route, write.reply.connection_id, write.reply.account) == (
+        "customer", line.pk, HELP.mail,
+    )  # fmt: skip
+    assert not fakes.sent  # 웹 요청은 공급자를 부르지 않는다
+
+    _work()
+    sent = fakes.sent[0]
+    assert sent.reply_to == received["id"]  # Graph `reply` — 받은 메시지에 답
+    assert FakeSent.objects.count() == 0  # 우리 발송 길은 쓰지 않는다
+    mime = _mime(fakes)
+    assert mime["From"].addresses[0].addr_spec == HELP.mail and mime["To"] == CUSTOMER
+    assert mime["In-Reply-To"] == "<q1@example.com>"
+    # 키트 받기 머리에 References 가 없다(kit#357) — 받은 메일의 Message-ID 만 잇는다.
+    assert mime["References"] == "<q1@example.com>"
+    assert mime["X-AX-Reply"] == str(write.pk)
+    assert mime.get_content().strip() == ANSWER
+
+    shown = cast(dict[str, dict[str, object]], server.show()["accounts"])["help"]
+    out = cast(list[dict[str, object]], shown["sent"])
+    assert [(h["message_id"], h["to"]) for h in out] == [
+        (f"<{write.reply.message_id}>", [CUSTOMER])
+    ]
+    box = fakes.sentbox[HELP][0]
+    assert box["conversationId"] == received["conversationId"]  # 같은 스레드
+    assert _write(admin).status == "sent"
+    assert f'보낸 계정 <span class="ax-mono">{HELP.mail} · Outlook</span>' in _page(admin)
+
+
+def test_scenario_7_forwarded_case_is_new_mail_with_thread_headers(
+    admin: Seat, server: FakeServer
+) -> None:
+    fakes = server.fakes
+    _, m = _ready(admin, fakes, forward=True)
+    received = fakes.folders[HELP][ASK].mails[0]
+    _confirm(admin, m)
+    _work()
+
+    assert fakes.sent[0].reply_to is None  # 새 메일(`sendMail`)
+    mime = _mime(fakes)
+    assert (mime["In-Reply-To"], mime["References"]) == (
+        "<q1@example.com>",
+        "<q0@example.com> <q1@example.com>",
+    )
+    assert mime["Subject"] == "Re: 견적 문의"
+    assert fakes.sentbox[HELP][0]["conversationId"] != received["conversationId"]
+    assert _write(admin).status == "sent"
+
+
+def test_scenarios_10_11_reconnect_needed_retries_then_resumes(
+    admin: Seat, server: FakeServer
+) -> None:
+    fakes = server.fakes
+    line, m = _ready(admin, fakes)
+    _confirm(admin, m)
+    fakes.tamper.update(send_status=403, graph_code="ErrorAccessDenied")  # 동의 철회
+    _work()
+
+    line.refresh_from_db()
+    write = _write(admin)
+    assert line.status == "needs_reconnect" and not fakes.sent
+    assert (write.status, write.reply.reason, write.reply.rejected) == ("waiting", LOST, False)
+    assert f"받는 이 {CUSTOMER} · {LOST}" in _page(admin)
+
+    _tick(RETRY_MINUTES[0])
+    _work()  # 아직 끊김 — 공급자를 부르지 않고 다시 대기
+    assert _write(admin).status == "waiting" and _row(write).attempts == 2
+
+    with with_tenant(admin.tenant):  # 같은 계정으로 다시 연결
+        MailConnection.objects.filter(pk=line.pk).update(status="connected", access_token="")
+    _tick(RETRY_MINUTES[1])
+    _work()
+    write = _write(admin)
+    assert (write.status, write.reply.reason) == ("sent", "") and len(fakes.sent) == 1
+
+
+def test_reconnect_needed_eighth_failure_is_dead_lost(admin: Seat, server: FakeServer) -> None:
+    fakes = server.fakes
+    line, m = _ready(admin, fakes)
+    with with_tenant(admin.tenant):
+        MailConnection.objects.filter(pk=line.pk).update(status="needs_reconnect")
+    _confirm(admin, m)
+    for minutes in (0, *RETRY_MINUTES):
+        _tick(minutes)
+        _work()
+    write = _write(admin)
+    assert (write.status, write.reply.reason, write.reply.rejected) == ("failed", LOST, False)
+    assert _row(write).status == "dead" and not fakes.sent
+
+
+def test_scenario_14_disconnect_rejects_waiting_reply_resend_elsewhere_only(
+    admin: Seat, server: FakeServer
+) -> None:
+    fakes = server.fakes
+    line, m = _ready(admin, fakes)
+    _confirm(admin, m)
+    r = admin.client.post(admin.url(PAGE), {"action": "disconnect", "id": line.pk})
+    assert r.status_code == 303
+    write = _write(admin)
+    assert (write.status, write.reply.reason, write.reply.rejected) == ("failed", CUT_REASON, True)
+    _work()  # 남은 Outbox 행은 손대지 않고 끝난다
+    assert _write(admin).status == "failed" and not fakes.sent
+    page = _page(admin)
+    assert "답장 다시 보내기" in page
+
+    # 같은 연결로는 거부 — 끊기는 보내는 곳을 우리 발송 주소로 되돌리지만, 그 전 설정이라면
+    with with_tenant(admin.tenant):
+        FlowSettings.objects.filter(flow=KEY).update(reply_route="customer", mailbox_id=line.pk)
+    r = admin.client.post(admin.url(f"m/{m.pk}/"), {"action": "reply_resend"})
+    assert "보내는 곳을 바꾼 뒤" in r.content.decode()
+    assert _write(admin).status == "failed"
+
+    with with_tenant(admin.tenant):  # 보내는 곳을 우리 발송 주소로 바꾼 뒤
+        FlowSettings.objects.filter(flow=KEY).update(reply_route="ours", mailbox_id="")
+    admin.client.post(admin.url(f"m/{m.pk}/"), {"action": "reply_resend"})
+    write = _write(admin)
+    assert (write.status, write.reply.edition, write.reply.route) == ("waiting", 2, "ours")
+    _work()
+    assert _write(admin).status == "sent" and FakeSent.objects.count() == 1
+
+
+def test_handler_on_disconnected_connection_rejects_cut(admin: Seat, server: FakeServer) -> None:
+    fakes = server.fakes
+    line, m = _ready(admin, fakes)
+    _confirm(admin, m)
+    with with_tenant(admin.tenant):
+        MailConnection.objects.filter(pk=line.pk).update(status="disconnected")
+    _work()
+    write = _write(admin)
+    assert (write.status, write.reply.reason, write.reply.rejected) == ("failed", CUT_REASON, True)
+    assert not fakes.sent
+
+
+def test_send_as_denied_rejects_only_this_call(admin: Seat, server: FakeServer) -> None:
+    fakes = server.fakes
+    line, m = _ready(admin, fakes)
+    _confirm(admin, m)
+    fakes.tamper.update(send_status=403, graph_code="ErrorSendAsDenied")
+    _work()
+
+    line.refresh_from_db()
+    write = _write(admin)
+    assert line.status == "connected"  # 다시 연결 아님 — 이 호출만 거부
+    assert (write.status, write.reply.rejected) == ("failed", True)
+    assert "HTTP 403" in write.reply.reason
+    assert f"{CUSTOMER} · {write.reply.reason}" in _page(admin)
+
+
+def test_send_lost_after_request_is_unknown_not_resent(admin: Seat, server: FakeServer) -> None:
+    fakes = server.fakes
+    _, m = _ready(admin, fakes)
+    _confirm(admin, m)
+    fakes.tamper["send_reply_lost"] = True
+    _work()
+    write = _write(admin)
+    assert write.status == "unknown" and len(fakes.sent) == 1
+    assert _row(write).status == "unknown"
+
+
+def test_graph_bounce_matches_by_recipient_thread_and_hour(admin: Seat, server: FakeServer) -> None:
+    fakes = server.fakes
+    _, m = _ready(admin, fakes)
+    _confirm(admin, m)
+    _work()
+    assert _write(admin).status == "sent"
+
+    _tick(30)  # Graph 가 Message-ID 를 바꿨다 — 머리 + 보낸 시각 ±1시간으로
+    fakes.put_dsn(
+        "help", INBOX, received_at=clock().now(), original_message_id="<graph-made@example.com>",
+        original_to=(CUSTOMER,), failed=(CUSTOMER,), original_in_reply_to="<q1@example.com>",
+    )  # fmt: skip
+    assert _poll(admin).bounced == 1
+    assert _write(admin).status == "bounced"

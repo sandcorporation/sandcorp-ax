@@ -20,6 +20,7 @@ from sandcorp_kit.mailbox.models import MailConnection
 from sandcorp_kit.mailbox.testing import FakeProviders
 
 from accounts.testing import Seat, seat
+from connector import replies
 from intake import mail_settings, mailbox_page
 from intake.models import FlowDef, FlowSettings, MailboxAlert
 from intake.tests.mailbox_kit import (
@@ -184,7 +185,9 @@ def test_scenario_3_add_read_then_pick_folder(admin: Seat, fakes: FakeProviders)
     s = _settings(admin)
     assert (s.mail_route, s.reply_route, s.mailbox_folder_name) == ("mailbox", "customer", "문의")
     with with_tenant(admin.tenant):
-        assert mail_settings.sender("ask") == f"{HELP.mail} · Outlook"
+        out = replies.outlet("ask")
+        assert out == {"route": "customer", "connection_id": help_id, "account": HELP.mail}
+        assert mail_settings.reply_sender(**out) == f"{HELP.mail} · Outlook"
 
     other = post | {"flow": "order", "mailbox": help_id, "folder": ASK}
     r = admin.client.post(admin.url(FLOW), other)

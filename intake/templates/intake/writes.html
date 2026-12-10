@@ -10,7 +10,7 @@
 {% for r in rows %}{% with m=r.write.message %}
 <li id="w-{{ m.id }}" class="ax-wrow{% if r.state == 'failed' or r.state == 'bounced' or r.state == 'complained' %} ax-wrow--danger{% elif r.state == 'mismatch' %} ax-wrow--mis{% elif r.state == 'done' or r.state == 'manual' or r.state == 'changed' or r.state == 'sent' %} ax-wrow--dim{% endif %}">
 <div class="ax-wrow-top"><span class="sc-badge {% if r.tone == 'mis' %}ax-badge--mis{% else %}sc-badge--{{ r.tone }}{% endif %} ax-dot">{{ r.label }}</span><span class="ax-wrow-who">{{ r.name }}</span><span>{{ r.summary }}</span><span class="ax-wrow-meta">확인 <span class="ax-mono">{{ m.decided_at|date:"H:i" }}</span>{% if m.decided_by %} {{ m.decided_by.get_full_name|default:m.decided_by.email }}{% endif %}</span></div>
-{% if r.reason %}<span class="ax-wrow-reason">{{ r.reason }}{% if sender %} · 보낸 계정 <span class="ax-mono">{{ sender }}</span>{% endif %}</span>{% endif %}
+{% if r.reason %}<span class="ax-wrow-reason">{{ r.reason }}{% if r.sender %} · 보낸 계정 <span class="ax-mono">{{ r.sender }}</span>{% endif %}</span>{% endif %}
 {% if r.can_act and ask != m.id %}<span class="ax-wrow-acts">
 {% if r.state == "failed" or r.state == "mismatch" %}<form method="post" action="{% url 'intake:decide' slug=tenant.slug message_id=m.id %}" class="ax-inline">{% csrf_token %}<input type="hidden" name="next" value="writes"><button type="submit" name="action" value="resend" class="sc-btn sc-btn--secondary sc-btn--sm" aria-label="{{ r.name }} 다시 보내기">다시 보내기</button></form>{% endif %}
 <a class="sc-btn sc-btn--secondary sc-btn--sm" href="?ask={{ m.id }}" aria-label="{{ r.name }} 엑셀에 직접 넣음으로 닫기">엑셀에 직접 넣음</a>

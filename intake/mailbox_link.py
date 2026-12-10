@@ -23,6 +23,7 @@ from sandcorp_kit.mailbox import service
 from sandcorp_kit.mailbox.models import MailConnection
 from sandcorp_kit.perm.check import current_principal
 
+from connector import replies
 from intake.models import MailboxPoll
 from intake.slack_cases import person
 
@@ -199,9 +200,11 @@ def outcome(request: HttpRequest) -> Outcome | None:
 
 
 def disconnect(request: HttpRequest, connection_id: str) -> None:
-    """키트 끊기 — 토큰을 지운다(Google 은 철회도). 상태는 disconnected."""
+    """키트 끊기 — 토큰을 지운다(Google 은 철회도). 상태는 disconnected. 그 연결로 보낼 대기
+    답장은 곧바로 실패(「연결 끊음」) — 다시 보내기는 보내는 곳을 바꾼 뒤에만."""
     with suppress(NotFound, Conflict):  # 이미 끊겼다
         service.disconnect(current_principal(request), connection_id)
+    replies.cut(connection_id)
 
 
 def _returned(

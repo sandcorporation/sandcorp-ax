@@ -1,9 +1,14 @@
 """문의 메일 답장: 쓰기(`Write` target=mail_reply)·`ReplyMail`·Outbox `intake.reply` 처리기.
 
 확인(`intake.confirming.confirm`)과 같은 트랜잭션에서 `enqueue` 가 답장 줄과 Outbox 행을 쓴다 —
-웹 요청은 메일 서비스를 부르지 않는다. 워커가 처리기(`ReplyHandler`)로 업무 정의의 보내는 길
-(`OutletKind`)에 보낸다. 보낸 이 이름은 고객사(테넌트 이름), `Reply-To` 는 그 업무의 문의 주소,
-`In-Reply-To`·`References` 는 받은 메일을 잇고, `X-AX-Reply` 머리가 우리 답장임을 알린다.
+웹 요청은 메일 서비스를 부르지 않는다. 워커가 처리기(`ReplyHandler`)로 판에 적힌 보내는 길
+(`ReplyMail.route` — 판을 만들 때의 `FlowSettings.reply_route`)에 보낸다. 보낸 이 이름은
+고객사(테넌트 이름), `Reply-To` 는 그 업무의 문의 주소, `In-Reply-To`·`References` 는 받은 메일을
+잇고, `X-AX-Reply` 머리가 우리 답장임을 알린다.
+
+`customer` 면 그 연결 메일함으로(`connector.mailbox_out`, 명세 #101): 다시 연결이 필요하면 보내지
+않고 일시 실패(8번째 「연결 끊김」), 끊었으면 받지 않음(「연결 끊음」 — 보내는 곳을 바꾼 다시
+보내기만).
 
 답장 상태는 `mailgate.reply.reply_next` 로만 옮긴다. 쓰기 줄의 상태 값은 `Write.Status` 다
 (대기 = `queued`, 나머지는 `ReplyState` 와 같은 값).
@@ -25,8 +30,10 @@ from sandcorp_kit.core.context import current_tenant, with_tenant
 from sandcorp_kit.core.errors import NeedsHuman, Rejected, Transient
 from sandcorp_kit.core.ids import new_ulid
 from sandcorp_kit.core.models import Outbox
+from sandcorp_kit.mailbox.models import MailConnection
 from sandcorp_kit.mailbox.provider import DsnReport
 
+from connector import mailbox_out
 from connector.models import ReplyMail, Write
 from intake import flows
 from intake.config_flow import ConfigFlow, is_address
@@ -34,6 +41,9 @@ from intake.models import FlowSettings, LedgerEntry, MailHead, Message
 from mailgate import service as mail
 from mailgate.models import BlockedAddress
 from mailgate.reply import (
+    CUT,
+    CUT_REASON,
+    LOST,
     MARK_SENT,
     RESEND,
     BadMove,
@@ -43,6 +53,7 @@ from mailgate.reply import (
     OutboxMoved,
     OutboxStatus,
     ReplyState,
+    may_resend,
     reply_next,
 )
 from mailgate.service import Lookup
@@ -162,6 +173,20 @@ def _due() -> tuple[datetime, str]:
     raise Refused(f"하루 {DAILY_LIMIT}통 상한이 {HORIZON_DAYS}일 뒤까지 찼습니다.")
 
 
+def outlet(flow_key: str) -> dict[str, str]:
+    """판을 만들 때의 보내는 곳 — 관리자가 고른 `reply_route`(#102)와 그 연결·계정 주소.
+    안 고른 옛 업무는 우리 발송 주소."""
+    mine = FlowSettings.current(flow_key)
+    if mine.reply_route != "customer":
+        return {"route": "ours", "connection_id": "", "account": ""}
+    line = MailConnection.objects.filter(pk=mine.mailbox_id).first() if mine.mailbox_id else None
+    return {
+        "route": "customer",
+        "connection_id": mine.mailbox_id,
+        "account": line.address if line else "",
+    }
+
+
 def _queue(write: Write, reply: ReplyMail) -> None:
     due, why = _due()
     if why:
@@ -191,6 +216,7 @@ def enqueue(message: Message, flow: ConfigFlow) -> Write:
         subject=_subject(head)[:998],
         text=text,
         message_id=_new_message_id(),
+        **outlet(message.paste.flow),
     )
     _queue(write, reply)
     return write
@@ -216,12 +242,10 @@ def answered_pastes(ids: set[str]) -> list[str]:
     return list(found.values_list("write__message__paste_id", flat=True))
 
 
-def _outgoing(write: Write, reply: ReplyMail) -> mail.OutgoingMail:
-    message = write.message
-    # 보내는 길은 관리자가 고른 `FlowSettings.reply_route`(#102). 안 고른 옛 건은 우리 발송 주소.
-    mine = FlowSettings.current(message.paste.flow)
-    outlet: mail.OutletKind = "customer" if mine.reply_route == "customer" else "ours"
-    head = MailHead.objects.filter(paste_id=message.paste_id).first()
+def _outgoing(write: Write, reply: ReplyMail, head: MailHead | None) -> mail.OutgoingMail:
+    """이 판의 메일. 보내는 길·계정은 판에 적힌 것(`ReplyMail.route`·`account`)."""
+    mine = FlowSettings.current(write.message.paste.flow)
+    outlet: mail.OutletKind = "customer" if reply.route == "customer" else "ours"
     headers = {HEADER: str(write.pk)}
     if head is not None and head.message_id:
         theirs = f"<{_mid(head.message_id)}>"
@@ -229,7 +253,7 @@ def _outgoing(write: Write, reply: ReplyMail) -> mail.OutgoingMail:
         headers["References"] = " ".join(filter(None, (head.references.strip(), theirs)))
     return mail.OutgoingMail(
         from_name=current_tenant().name,
-        from_addr=settings.AX_MAIL_FROM,
+        from_addr=reply.account if outlet == "customer" else settings.AX_MAIL_FROM,
         to=reply.to,
         subject=reply.subject,
         text=reply.text,
@@ -289,9 +313,15 @@ def resend(
     """
     write = _open(message_id)
     reply, state = write.reply, state_of(write)
-    if state is ReplyState.FAILED:
-        if reply.rejected:
+    now_out = outlet(write.message.paste.flow)
+    same = (now_out["route"], now_out["connection_id"]) == (reply.route, reply.connection_id)
+    if not may_resend(state, rejected=reply.rejected, reason=reply.reason, same_outlet=same):
+        if state is ReplyState.FAILED and reply.reason == CUT_REASON:
+            raise Refused("끊은 연결로는 다시 보내지 않습니다. 보내는 곳을 바꾼 뒤 다시 보내세요.")
+        if state is ReplyState.FAILED and reply.rejected:
             raise Refused(f"메일 서비스가 받지 않아 다시 보내지 않습니다: {reply.reason}")
+        raise Refused("지금은 다시 보낼 수 없습니다.")
+    if state is ReplyState.FAILED:
         address = reply.to
     elif state in (ReplyState.BOUNCED, ReplyState.COMPLAINED):
         address = to.strip()
@@ -316,6 +346,7 @@ def resend(
         sent_at=None,
         unknown_since=None,
         looked_at=None,
+        **now_out,
     )
     _queue(write, reply)
     _ledger(write, LedgerEntry.Action.REPLY_RESENT, by, edition=reply.edition, to=address)
@@ -334,6 +365,21 @@ def mark_sent(message_id: str, by: AbstractBaseUser, *, admin: bool = False) -> 
     _apply(write, MARK_SENT)
     _ledger(write, LedgerEntry.Action.REPLY_MARKED, by, edition=write.reply.edition)
     return write
+
+
+def cut(connection_id: str) -> int:
+    """연결을 끊었다(문맥 테넌트) — 그 연결로 보낼 대기 답장을 곧바로 실패(「연결 끊음」,
+    받지 않음)로. 남은 Outbox 행은 처리기가 지금 판이 대기가 아니라 손대지 않는다. 옮긴 수."""
+    moved = 0
+    pks = ReplyMail.objects.filter(
+        connection_id=connection_id, route="customer", write__status=W.WAITING
+    ).values_list("write_id", flat=True)
+    for pk in list(pks):
+        with transaction.atomic():
+            write = _lock(pk)
+            if write is not None and write.reply.connection_id == connection_id:
+                moved += _apply(write, CUT, reason=CUT_REASON, rejected=True)
+    return moved
 
 
 def on_delivery(events: list[mail.DeliveryEvent]) -> None:
@@ -467,7 +513,17 @@ class ReplyHandler:
         try:
             if blocked(reply.to) is not None:
                 raise mail.SendRejected(f"{reply.to} 은(는) 막힌 주소입니다.")
-            mail.service().send(_outgoing(write, reply))
+            self._send(write, reply)
+        except mailbox_out.Disconnected as e:
+            _note_locked(write.pk, edition, reason=CUT_REASON, rejected=True)
+            raise Rejected(CUT_REASON) from e
+        except mailbox_out.Reconnect as e:
+            # 보내지 않았다 — 일시 실패로 돌려 키트 간격표(1·5·15·60·180·360·720분)대로 다시.
+            # 그 안에 다시 연결되면 다음 시도에 보내고, 8번째면 실패(이유 「연결 끊김」).
+            _note_locked(write.pk, edition, reason=LOST)
+            if row.attempts < row.max_attempts:
+                _move(write.pk, edition, OutboxMoved("pending"))
+            raise Transient(LOST) from e
         except (mail.SendRejected, mail.NotConnected) as e:
             reason = str(e)[:500] or type(e).__name__
             _note_locked(write.pk, edition, reason=reason, rejected=True)
@@ -479,6 +535,23 @@ class ReplyHandler:
                 _move(write.pk, edition, OutboxMoved("pending"))
             raise Transient(str(e) or "메일 서비스에 닿지 못함") from e
         _move(write.pk, edition, OutboxMoved("done"))
+
+    def _send(self, write: Write, reply: ReplyMail) -> None:
+        head = MailHead.objects.filter(paste_id=write.message.paste_id).first()
+        out = _outgoing(write, reply, head)
+        if reply.route != "customer":
+            mail.service().send(out)
+            return
+        # 같은 연결로 받은 건은 받은 메시지에 답한다(Graph `reply`, 같은 스레드).
+        thread: str | None = None
+        if (
+            head is not None
+            and head.route == MailHead.Route.MAILBOX
+            and head.connection_id == reply.connection_id
+            and head.provider_id
+        ):
+            thread = head.provider_id
+        mailbox_out.send(reply.connection_id, out, reply_to=thread)
 
     def lookup(self, row: Outbox) -> outbox.Seen:
         """임대가 끝난 행 — 서비스에 우리 `Message-ID` 를 묻는다. 실패면 다시 보낸다."""
