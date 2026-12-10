@@ -14,6 +14,8 @@ from typing import Any
 from django.contrib.auth.base_user import AbstractBaseUser
 from django.http import QueryDict
 
+from axhelper.loop import norm
+from connector import snapshots
 from intake import flows
 from intake.models import Message
 from orders import ai, dispatch, parser, reference, services
@@ -89,6 +91,14 @@ def cells(line: OrderLine) -> dict[str, Any]:
         "check": line.asked,
         "note": line.note,
     }
+
+
+def write_cells(line: OrderLine, sheet: dict[str, Any] | None) -> dict[str, Any]:
+    """쓰기 일감에 실을 칸. 엑셀 사본에 있는 줄은 사본과 다른 칸만 — 손 편집한 칸을 덮지 않는다."""
+    full = cells(line)
+    if sheet is None:
+        return full
+    return {k: v for k, v in full.items() if k != "id" and norm(v) != norm(sheet.get(k))}
 
 
 OK_LABEL = {
@@ -266,7 +276,8 @@ class OrderFlow(flows.Flow):
 
     def write_rows(self, ids: Sequence[str]) -> list[dict[str, Any]]:
         lines = OrderLine.objects.filter(ref__in=list(ids)).order_by("ref")
-        return [{"id": x.ref, "cells": cells(x)} for x in lines]
+        sheet = snapshots.values(services.SHEET, [x.ref for x in lines])
+        return [{"id": x.ref, "cells": write_cells(x, sheet.get(x.ref))} for x in lines]
 
     def on_snapshot(self, sheet: str, rows: list[dict[str, Any]]) -> None:
         if sheet in ("customers", "products"):
