@@ -83,6 +83,7 @@ class LedgerEntry(TenantScoped):
         WRITE_MANUAL = "write_manual", "엑셀에 직접 넣음"
         GROUPED = "grouped", "출력 묶음 정함"
         PRINTED = "printed", "출력"
+        DRIVER = "driver", "기사 정함"
 
     at = models.DateTimeField(default=now)
     action = models.CharField(max_length=32, choices=Action.choices)
@@ -129,10 +130,11 @@ class Handoff(TenantScoped):
 
 
 class PrintMark(TenantScoped):
-    """출력 표시: 항목 id 별 고른 출력 묶음, 마지막 출력 시각, 출력 뒤 바뀐 내용."""
+    """출력 표시: 항목 id 별 고른 출력 묶음·기사, 마지막 출력 시각, 출력 뒤 바뀐 내용."""
 
     item_id = models.CharField(max_length=64)
     group = models.CharField(max_length=16, blank=True)
+    driver = models.CharField(max_length=40, blank=True)
     printed_at = models.DateTimeField(null=True, blank=True)
     changed = models.CharField(max_length=200, blank=True)
 
