@@ -538,18 +538,36 @@ def handoffs(request: HttpRequest, slug: str) -> HttpResponse:
         who = f"{handoff.to} {handoff.customer}".strip()
         if request.POST.get("action") == "reopen":
             services.reopen_handoff(handoff.pk)
-            shell.notify(request, f"{who} 처리함 표시를 되돌렸습니다.")
+            shell.notify(request, f"{who} 넘겼음 표시를 되돌렸습니다.")
         else:
             services.mark_handoff_done(handoff.pk, request.user)
-            shell.notify(request, f"{who} 처리함으로 표시했습니다.", reopen=handoff.pk)
+            shell.notify(request, f"{who} 넘겼음으로 표시했습니다.", reopen=handoff.pk)
         return HttpResponseRedirect(request.path, status=303)
     shown = Handoff.objects.exclude(to="접수 확인").select_related(
-        "message", "message__decided_by", "done_by"
+        "message", "message__paste", "message__decided_by", "done_by"
     )
     done = shown.exclude(done_at=None).order_by("-done_at")
-    items = [*shown.filter(done_at=None)[:100], *done[:50]]
+    items = [_handoff_row(h) for h in [*shown.filter(done_at=None)[:100], *done[:50]]]
     return render(
         request, "intake/handoffs.html", shell.context(request, "handoffs") | {"items": items}
+    )
+
+
+@dataclass
+class HandoffRow:
+    h: Handoff
+    case: str  # 「n번 이름」
+    case_url: str
+    case_state: str
+
+
+def _handoff_row(h: Handoff) -> HandoffRow:
+    """넘길 일 줄의 건 링크: 확인할 건에 남은 건은 그 건, 닫힌 건은 그 업무의 쓰기 상태."""
+    m = h.message
+    flow = flows.of(m)
+    url = shell.flow_url("inbox", flow) + f"?m={m.pk}" if m.state in Message.OPEN else ""
+    return HandoffRow(
+        h, flows.label_of(m), url or shell.flow_url("writes", flow), m.get_state_display()
     )
 
 

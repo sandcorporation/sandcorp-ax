@@ -27,18 +27,21 @@ def test_held_message_goes_to_handoffs_and_can_be_marked_done(
     with with_tenant(a.tenant):
         held = Handoff.objects.get(message=first)
     assert (held.customer, held.done_at) == ("선우길", None)
+    assert f'<a href="/t/{a.tenant.slug}/w/orders/?m={first.id}">1번 선우길</a> · 건 보류' in page
 
     assert b.client.post(b.url("handoffs/"), {"id": str(held.pk)}).status_code == 404
     with use_clock(FixedClock(T0)):
         assert a.client.post(a.url("handoffs/"), {"id": str(held.pk)}).status_code == 303
     page = a.client.get(a.url("handoffs/")).content.decode()
-    assert page.count('<span class="ok">처리함</span>') == 1
-    assert page.count(">처리함 표시</button>") == 1  # 아직 안 한 것만 단추
+    assert page.count('<span class="ok">넘겼음</span>') == 1
+    assert page.count(">넘겼음 표시</button>") == 1  # 아직 안 한 것만 단추
 
     with use_clock(FixedClock(T0)):  # 보류했던 건을 확인하면 그 넘길 일도 처리함
         assert a.client.post(a.url(f"m/{second.id}/"), _form(second)).status_code == 303
     with with_tenant(a.tenant):
         assert not Handoff.objects.filter(to=Handoff.HELD, done_at=None).exists()
+    page = a.client.get(a.url("handoffs/")).content.decode()
+    assert f'<a href="/t/{a.tenant.slug}/w/orders/writes/">2번 반영순</a> · 건 확인됨' in page
 
 
 def test_held_handoff_customer_follows_list_title(two_tenants: tuple[Seat, Seat]) -> None:
@@ -73,7 +76,7 @@ def test_marked_done_can_be_undone(two_tenants: tuple[Seat, Seat]) -> None:
     with use_clock(FixedClock(T0)):
         a.client.post(a.url("handoffs/"), form)
     page = a.client.get(a.url("handoffs/")).content.decode()
-    assert "보류 선우길 처리함으로 표시했습니다." in page
+    assert "보류 선우길 넘겼음으로 표시했습니다." in page
     assert page.count(reopen % held.pk) == 2  # 알림과 처리한 줄
     assert ">되돌리기</button>" in page
 
@@ -83,8 +86,8 @@ def test_marked_done_can_be_undone(two_tenants: tuple[Seat, Seat]) -> None:
         held.refresh_from_db()
     assert (held.done_at, held.done_by) == (None, None)
     page = a.client.get(a.url("handoffs/")).content.decode()
-    assert "보류 선우길 처리함 표시를 되돌렸습니다." in page
-    assert reopen % held.pk not in page and ">처리함 표시</button>" in page
+    assert "보류 선우길 넘겼음 표시를 되돌렸습니다." in page
+    assert reopen % held.pk not in page and ">넘겼음 표시</button>" in page
 
     with use_clock(FixedClock(T0)):
         a.client.post(a.url("handoffs/"), form)
