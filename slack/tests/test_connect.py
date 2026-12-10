@@ -58,8 +58,10 @@ def _callback(client: Client, **query: str) -> str:
     return page.content.decode()
 
 
-def _connect(who: Seat, team: str = TEAM, code: str = "code-1") -> str:
-    found = fake.grant(code, team, bot_token=f"xoxb-{team}-{code}", channels=("C1", "C2"))
+def _connect(who: Seat, team: str = TEAM, code: str = "code-1", name: str = "") -> str:
+    found = fake.grant(
+        code, team, bot_token=f"xoxb-{team}-{code}", channels=("C1", "C2"), team_name=name
+    )
     found.names.update({"C1": "주문-접수", "C2": "ax-관리"})
     return _callback(who.client, code=code, state=_start(who))
 
@@ -106,6 +108,12 @@ def test_connect_shows_workspace_and_who(admin: Seat) -> None:
     assert "admin" in body  # 연결한 사람
     assert '<option value="C1"># 주문-접수</option>' in body
     assert HEAD_FOCUSED in body  # 허락에서 돌아오면 초점은 Slack 칸 제목(#120)
+
+
+def test_workspace_shows_team_name(admin: Seat) -> None:
+    body = _connect(admin, name="한빛상사")
+    assert "<strong>한빛상사</strong>" in body
+    assert f"<strong>{TEAM}</strong>" not in body
 
 
 def test_cancel_leaves_connect_again(admin: Seat) -> None:

@@ -36,7 +36,7 @@ class KitSlack:
         user = get_user_model().objects.filter(pk=by).first() if by else None
         return Connection(
             _STATES.get(row.status, "none"),
-            workspace=row.team_id,
+            workspace=row.team_name or row.team_id,  # 이름이 없던 옛 줄은 team id
             by=person(user) if user else "",
             at=row.installed_at,
         )

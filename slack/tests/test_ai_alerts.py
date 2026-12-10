@@ -24,7 +24,7 @@ from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.core.principal import Principal
 from sandcorp_kit.core.tenancy import session_principal
 from sandcorp_kit.perm.effective import with_scopes
-from sandcorp_kit.slack import fake, posting, service
+from sandcorp_kit.slack import fake, service
 from sandcorp_kit.slack.models import SlackCard
 from sandcorp_kit.usage.limits import set_limit
 
@@ -33,7 +33,7 @@ from intake import ai as intake_ai
 from intake.models import LedgerEntry
 from orders import reference
 from slack.cards import LIMIT
-from slack.models import CardDrop, SlackChannels
+from slack.models import SlackChannels
 
 DATA = Path(__file__).parents[2] / "orders" / "tests" / "data" / "reference.json"
 T0 = datetime(2026, 4, 14, 0, 0, tzinfo=UTC)
@@ -165,15 +165,35 @@ def _failed(page: str) -> str:
     return page.split("<dt>Slack 알림 실패</dt><dd>", 1)[1].split("</dd>", 1)[0]
 
 
+def _expired(at: datetime, target: str) -> None:
+    """문맥 테넌트에 만료로 버린 카드 줄 하나(kit 가 `CARD_EXPIRES_AFTER` 로 쓰는 칸)."""
+    installation = service.connected_installation()
+    SlackCard.objects.create(
+        installation=installation,
+        target_kind=LIMIT,
+        target_id=target,
+        channel=ADMIN,
+        expired_at=at,
+    )
+
+
 def test_operator_sees_dropped_alerts_in_last_24_hours(a: Seat) -> None:
     b = seat("bravo")
     with with_tenant(a.tenant):
         for hours in (30, 20, 1):
-            CardDrop.objects.create(
-                at=T0 - timedelta(hours=hours), card_id="x", topic=posting.TOPIC_POST
-            )
+            _expired(T0 - timedelta(hours=hours), f"x{hours}")
+        SlackCard.objects.create(  # 올라간 카드는 세지 않는다
+            installation=service.connected_installation(),
+            target_kind=LIMIT,
+            target_id="up",
+            channel=ADMIN,
+            ts="1.1",
+            posted_at=T0,
+        )
+    fake.workspace("xoxb-T0BRAVO", "T0BRAVO", channels=(ADMIN,))
     with with_tenant(b.tenant):
-        CardDrop.objects.create(at=T0, card_id="y", topic=posting.TOPIC_POST)
+        service.store_installation(b.tenant, team_id="T0BRAVO", bot_token="xoxb-T0BRAVO")
+        _expired(T0, "y")
     ops = _operator()
     with use_clock(FixedClock(T0)):
         page = ops.get("/ops/tenants/alpha/flow/").content.decode()
