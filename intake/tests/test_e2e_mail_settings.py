@@ -2,7 +2,8 @@
 390px 가로 스크롤 없음(#89·#103). 받는 주소·직원 주소 도움말은 칸 설명으로 읽힌다(#128).
 연결 메일함을 고르면 연결·폴더 칸이 바로 보여 한 번 저장으로 끝난다(#157).
 켜기 오류 뒤 초점은 문의 주소 칸(#147),
-저장·켜기 뒤엔 누른 단추에 남는다(#130). 저장 오류 뒤 연결을 바꿔도 폴더 칸이 따라온다(#168)."""
+저장·켜기 뒤엔 누른 단추에 남고 결과 알림이 그 단추의 설명으로 읽힌다(#130·#172).
+저장 오류 뒤 연결을 바꿔도 폴더 칸이 따라온다(#168)."""
 
 from __future__ import annotations
 
@@ -138,11 +139,16 @@ def test_keyboard_focus_stays_after_switch_and_save(
     page.keyboard.press("Enter")
     expect(page.locator(".sc-savebar-text")).to_have_text("저장했습니다")
     expect(form.get_by_role("button", name="저장")).to_be_focused()
+    # 결과 알림은 초점 받은 자리의 설명으로 읽힌다(#172)
+    expect(form.get_by_role("button", name="저장")).to_have_accessible_description("저장했습니다")
 
     page.get_by_role("button", name="켜기").focus()
     page.keyboard.press("Enter")
     expect(page.locator(".sc-savebar-text")).to_have_text("견적 문의 켰습니다")
     expect(page.get_by_role("button", name="끄기")).to_be_focused()
+    expect(page.get_by_role("button", name="끄기")).to_have_accessible_description(
+        "견적 문의 켰습니다"
+    )
 
 
 def test_connection_change_after_save_error_redraws_folder(
