@@ -128,6 +128,13 @@ def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
             return _page(request, PasteForm(), status=400, notice=notice)
         if action in STEPS:
             STEPS[action](message.pk, request.user)
+        elif action and action != "confirm":
+            with transaction.atomic():
+                locked = Message.objects.select_for_update().get(pk=message.pk)
+                if locked.state not in Message.OPEN:
+                    raise services.AlreadyDecided(locked.state)
+                if not flows.of(message).rework(locked, request.POST, action):
+                    return HttpResponse(status=400)
         else:
             with transaction.atomic():
                 services.confirm(message.pk, request.POST, request.user)

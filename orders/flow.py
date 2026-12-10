@@ -36,10 +36,13 @@ def _number(raw: str) -> parser.Number | None:
         return None
 
 
+MAX_LINES = 20
+
+
 def edits(post: QueryDict) -> services.Edits:
-    """확인함에서 사람이 고른·고친 값."""
+    """확인함에서 사람이 고른·고친 값. 「이 줄 빼기」를 고른 줄은 뺀다."""
     kind = post.get("kind", "other")
-    count = int(post.get("lines", "0") or 0)
+    count = min(int(post.get("lines", "0") or 0), MAX_LINES)
     return services.Edits(
         kind=kind if kind in parser.KIND_LABEL else "other",  # type: ignore[arg-type]
         customer=post.get("customer") or None,
@@ -48,13 +51,16 @@ def edits(post: QueryDict) -> services.Edits:
                 code=post.get(f"code-{i}") or None,
                 qty=_number(str(post.get(f"qty-{i}", ""))),
                 unit=str(post.get(f"unit-{i}", "")).strip() or None,
+                at=i,
             )
-            for i in range(min(count, 20))
+            for i in range(count)
+            if not post.get(f"drop-{i}")
         ],
         delivery_date=str(post.get("delivery_date", "")),
         note=str(post.get("note", "")).strip(),
         selected_links=post.getlist("link"),
-        dup_ok={i: post.getlist(f"dup-{i}") for i in range(min(count, 20))},
+        dup_ok={i: post.getlist(f"dup-{i}") for i in range(count)},
+        lines_posted=count > 0,
     )
 
 
@@ -115,6 +121,7 @@ class OrderFlow(flows.Flow):
         flows.Field("qty", "수량"),
     )
     card_template = "orders/_card.html"
+    card_actions_template = "orders/_card_actions.html"
     tabs = (
         flows.Tab("orders:prices", "단가 확인", "prices"),
         flows.Tab("orders:dispatch", "배차", "dispatch"),
@@ -170,6 +177,21 @@ class OrderFlow(flows.Flow):
             return services.confirm(message, edits(post), by)
         except parser.MissingFields as e:
             raise flows.Missing([{"field": m["field"], "msg": m["msg"]} for m in e.missing]) from e
+
+    def rework(self, message: Message, post: QueryDict, action: str) -> bool:
+        """「줄 더하기」: 지금 고친 값(뺀 줄 포함)을 남기고 빈 줄 하나를 더한다."""
+        if action != "add_line":
+            return False
+        change = edits(post)
+        draft = services.apply_edits(services.current_draft(message), change)
+        if len(draft.lines) < MAX_LINES:
+            draft.lines.append(parser.Line())
+        hints = message.ai.get("lines") if isinstance(message.ai, dict) else None
+        if isinstance(hints, list) and change.lines_posted:  # AI 후보도 남은 줄을 따라간다
+            message.ai["lines"] = [hints[e.at] if e.at < len(hints) else {} for e in change.lines]
+        message.draft = parser.draft_to_dict(draft)
+        message.save(update_fields=["draft", "ai"])
+        return True
 
     def write_rows(self, ids: Sequence[str]) -> list[dict[str, Any]]:
         lines = OrderLine.objects.filter(ref__in=list(ids)).order_by("ref")

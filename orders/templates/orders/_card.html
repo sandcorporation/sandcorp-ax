@@ -41,6 +41,7 @@
 <div class="warn">장부에 같은 주문</div>
 {% for r in dups %}<label class="check"><input type="checkbox" name="dup-{{ forloop.parentloop.counter0 }}" value="{{ r.id }}"{% if r.id in line.dup_ok %} checked{% endif %}> 따로 넣기 — {{ r.summary }} ({{ r.origin }})</label>{% endfor %}
 {% endif %}{% endwith %}
+{% if d.lines|length > 1 %}<label class="check"><input type="checkbox" name="drop-{{ forloop.counter0 }}" value="1"> {{ forloop.counter }}줄 빼기</label>{% endif %}
 </fieldset>
 {% endfor %}
 

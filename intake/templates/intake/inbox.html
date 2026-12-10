@@ -78,6 +78,7 @@ legend { font-weight:600; }
 <button type="submit" name="action" value="confirm"{% if forloop.first and forloop.parentloop.first and not failed %} autofocus{% endif %}>확인</button>
 {% if m.state == "pending" %}<button type="submit" name="action" value="hold" class="plain" formnovalidate>보류</button>{% endif %}
 <button type="submit" name="action" value="skip" class="plain" formnovalidate>버리기</button>
+{% if flow_def.card_actions_template %}{% include flow_def.card_actions_template %}{% endif %}
 </div>
 </form>
 </div>
