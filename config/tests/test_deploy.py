@@ -97,7 +97,7 @@ def test_deploy_script(tmp_path: Path, failing: str, code: int, calls: int) -> N
         "CALLS": str(log),
         "FAILING": failing,
         "APP_IMAGE": "registry.example.test/app:abc",
-        "DEPLOY_DIR": str(tmp_path),
+        "AX_DEPLOY_DIR": str(tmp_path),
         "COMPOSE_PROJECT_NAME": "from-library",
         "COMPOSE_FILE": "from-library.yml",
     }
@@ -110,6 +110,24 @@ def test_deploy_script(tmp_path: Path, failing: str, code: int, calls: int) -> N
         f" --project-directory {tmp_path} "
     )
     assert all(line.startswith(prefix) for line in lines)
+
+
+def test_deploy_script_stops_without_its_own_deploy_dir(tmp_path: Path) -> None:
+    """전역 DEPLOY_DIR(다른 서비스 것)이 있어도 AX_DEPLOY_DIR 이 없으면 docker 를 부르지 않는다."""
+    docker = tmp_path / "docker"
+    docker.write_text(f"#!/bin/sh\ntouch {tmp_path}/called\n")
+    docker.chmod(0o755)
+    env = {
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "APP_IMAGE": "registry.example.test/app:abc",
+        "DEPLOY_DIR": str(tmp_path),
+    }
+    script = _ROOT / "deploy" / "deploy.sh"
+    run = subprocess.run(
+        ["bash", str(script)], env=env, check=False, capture_output=True, text=True
+    )
+    assert (run.returncode, run.stderr.strip()) == (1, "AX_DEPLOY_DIR 없음")
+    assert not (tmp_path / "called").exists()
 
 
 def _images(name: str, pattern: str) -> list[str]:
