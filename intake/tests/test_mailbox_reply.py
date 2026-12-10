@@ -34,7 +34,7 @@ from sandcorp_kit.mailbox.testing import FakeProviders
 from accounts.testing import Seat, seat
 from connector import replies
 from connector.models import Write
-from intake.models import FlowSettings, MailHead, Message
+from intake.models import FlowDef, FlowSettings, MailHead, Message
 from intake.tests.mailbox_kit import ASK, HELP, INBOX, PAGE, RECORDED, SALES
 from intake.tests.test_mailbox_in import CUSTOMER, KEY, T0, _flow, _heads, _linked, _poll, _put
 from mailgate.models import FakeSent
@@ -238,6 +238,27 @@ def test_scenario_14_disconnect_rejects_waiting_reply_resend_elsewhere_only(
     assert (write.status, write.reply.edition, write.reply.route) == ("waiting", 2, "ours")
     _work()
     assert _write(admin).status == "sent" and FakeSent.objects.count() == 1
+
+
+def test_cut_resend_needs_connection_when_flow_only_allows_customer(
+    admin: Seat, server: FakeServer
+) -> None:
+    fakes = server.fakes
+    line, m = _ready(admin, fakes)
+    with with_tenant(admin.tenant):  # 보내기는 연결 메일함만 허용 — 끊어도 우리 발송으로 못 돌린다
+        FlowDef.objects.filter(key=KEY).update(outlets=["customer"])
+    _confirm(admin, m)
+    r = admin.client.post(admin.url(PAGE), {"action": "disconnect", "id": line.pk})
+    assert r.status_code == 303
+    with with_tenant(admin.tenant):
+        s = FlowSettings.objects.get(flow=KEY)
+    assert (s.reply_route, s.mailbox_id) == ("customer", "")
+
+    r = admin.client.post(admin.url(f"m/{m.pk}/"), {"action": "reply_resend"})
+    assert r.status_code == 409 and "보내는 곳 메일함 연결이 필요합니다" in r.content.decode()
+    write = _write(admin)
+    assert (write.status, write.reply.edition, write.reply.reason) == ("failed", 1, CUT_REASON)
+    assert not fakes.sent
 
 
 def test_handler_on_disconnected_connection_rejects_cut(admin: Seat, server: FakeServer) -> None:

@@ -303,6 +303,13 @@ def _unknown_gate(write: Write, *, admin: bool, sure: bool) -> None:
         raise Refused("「두 번 갈 수 있습니다」 확인을 거치지 않았습니다.")
 
 
+def _connected(connection_id: str) -> bool:
+    """보내는 곳으로 고른 연결이 있고 지금 연결됨인가 — 끊기·다시 연결 필요면 다시 보내지 않는다."""
+    return bool(connection_id) and MailConnection.objects.filter(
+        pk=connection_id, status="connected"
+    ).exists()
+
+
 @transaction.atomic
 def resend(
     message_id: str, by: AbstractBaseUser, *, to: str = "", admin: bool = False, sure: bool = False
@@ -322,6 +329,8 @@ def resend(
         if state is ReplyState.FAILED and reply.rejected:
             raise Refused(f"메일 서비스가 받지 않아 다시 보내지 않습니다: {reply.reason}")
         raise Refused("지금은 다시 보낼 수 없습니다.")
+    if now_out["route"] == "customer" and not _connected(now_out["connection_id"]):
+        raise Refused("보내는 곳 메일함 연결이 필요합니다. 메일함을 연결해 고른 뒤 다시 보내세요.")
     if state is ReplyState.FAILED:
         address = reply.to
     elif state in (ReplyState.BOUNCED, ReplyState.COMPLAINED):
