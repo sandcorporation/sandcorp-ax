@@ -1,6 +1,6 @@
 from django.urls import URLPattern, path
 
-from intake import flow_settings, views
+from intake import flow_settings, mailbox_page, views
 
 app_name = "intake"
 urlpatterns: list[URLPattern] = [
@@ -12,6 +12,7 @@ urlpatterns: list[URLPattern] = [
     path("handoffs/", views.handoffs, name="handoffs"),
     path("report/", views.report_page, name="report"),
     path("settings/flow/", flow_settings.flow_settings, name="flow_settings"),
+    path("settings/mailbox/", mailbox_page.mailbox_page, name="mailbox"),
     path("report.pdf", views.report_pdf, name="report_pdf"),
     path("api/ai", views.api_ai, name="api_ai"),
     path("api/pastes", views.api_pastes, name="api_pastes"),

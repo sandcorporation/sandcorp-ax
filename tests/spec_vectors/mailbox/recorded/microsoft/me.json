@@ -1,0 +1,14 @@
+{
+  "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#users/$entity",
+  "businessPhones": [],
+  "displayName": "Adele Vance",
+  "givenName": "Adele",
+  "jobTitle": "Retail Manager",
+  "mail": "adele.vance@example.com",
+  "mobilePhone": null,
+  "officeLocation": "18/2111",
+  "preferredLanguage": "en-US",
+  "surname": "Vance",
+  "userPrincipalName": "adele.vance@example.onmicrosoft.com",
+  "id": "87d349ed-44d7-43e1-9a83-5f2406dee5bd"
+}

@@ -29,6 +29,7 @@ INSTALLED_APPS = [
     "sandcorp_kit.ai",
     "sandcorp_kit.jobs",
     "sandcorp_kit.slack",
+    "sandcorp_kit.mailbox",
     "web",
     "accounts",
     "intake",
@@ -129,6 +130,9 @@ ROLES = {
             # Slack 연결·채널 목록(키트 `kit_slack`) — 흐름 설정 화면.
             "slack.manage",
             "slack.read",
+            # 메일 계정 연결(키트 `kit_mailbox`) — 메일 연결 화면.
+            "mailbox.manage",
+            "mailbox.read",
         ],
     },
     "staff": {"name": "직원", "scopes": ["intake.*"]},
@@ -209,6 +213,16 @@ _SLACK_OPTIONS = {
     "API_BASE": env.text("SLACK_API_BASE", "https://slack.com"),
 }
 
+# 메일 계정 연결(키트 `kit_mailbox`, Gmail·Outlook OAuth). 값은 배포 쪽 환경 변수.
+# 공급자 앱에 주소 둘을 등록한다: MAILBOX_REDIRECT_URI(`/kit/mailbox/oauth/callback/`)와
+# MAILBOX_RETURN_URL(`/mailbox/back/` 의 절대 주소 — Microsoft 관리자 동의가 여기로 돌아온다).
+_MAILBOX_OPTIONS = {
+    "GOOGLE_CLIENT_ID": env.text("GOOGLE_CLIENT_ID"),
+    "GOOGLE_CLIENT_SECRET": env.text("GOOGLE_CLIENT_SECRET"),
+    "MICROSOFT_CLIENT_ID": env.text("MICROSOFT_CLIENT_ID"),
+    "MICROSOFT_CLIENT_SECRET": env.text("MICROSOFT_CLIENT_SECRET"),
+}
+
 # AI 후보 모델과 단가(USD/100만 토큰).
 _AI_MODEL = env.text("AI_MODEL", "claude-haiku-5-5")
 _AI_PRICE = {"input": "0.10", "output": "0.50", "cached": "0.01"}
@@ -259,7 +273,17 @@ SANDCORP_KIT: dict[str, Any] = {
         # 단추 유효기간(게시 시각 기준). 명세의 「2시간」은 카드 알림 재시도를 버리는 시간이다.
         "STALE_AFTER": "30d",
     },
-    "SLOTS": {"storage.backend": _STORAGE_BACKEND, "slack.api": "http", **_MAIL_SLOTS},
+    # 공급자에서 돌아오면 키트 콜백이 이 길로 보낸다(`intake.mailbox_link.back`).
+    "MAILBOX": {
+        "REDIRECT_URI": env.text("MAILBOX_REDIRECT_URI"),
+        "RETURN_URL": env.text("MAILBOX_RETURN_URL"),
+    },
+    "SLOTS": {
+        "storage.backend": _STORAGE_BACKEND,
+        "slack.api": "http",
+        "mailbox.provider": "http",
+        **_MAIL_SLOTS,
+    },
     "ADAPTERS": {
         "storage.backend": {
             _STORAGE_BACKEND: {
@@ -267,6 +291,9 @@ SANDCORP_KIT: dict[str, Any] = {
             }
         },
         "slack.api": {"http": {"default": {"ID": "ax-slack", "OPTIONS": _SLACK_OPTIONS}}},
+        "mailbox.provider": {
+            "http": {"default": {"ID": "ax-mailbox", "OPTIONS": _MAILBOX_OPTIONS}}
+        },
         "ai.provider": {
             "anthropic": {
                 "default": {"ID": "ax-anthropic", "OPTIONS": {"API_KEY": env.text("AI_API_KEY")}}

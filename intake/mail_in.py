@@ -3,12 +3,15 @@
 웹훅 갈고리(`AX_MAIL_HOOKS["inbound"]`): 받는 주소 → 테넌트(옛 주소면 걸러낸 줄) → `with_tenant`
 → 같은 메일이면 끝 → 가르기(`mailgate.triage`) → 전달 확인 저장 / 걸러낸 줄 / `receive_mail`.
 AI 는 Outbox 일감(`intake.ai.queue`)만 남긴다 — 웹훅 응답은 AI 를 기다리지 않는다.
+받기를 연결 메일함(`mail_route=mailbox`)으로 바꾼 업무의 옛 받는 주소로 온 메일은 걸러낸 줄
+(「받는 곳 바뀜」)만 남긴다. 연결 메일함 조회(`intake.mailbox_in`)도 `receive_mail` 로 건을 만든다.
 """
 
 from __future__ import annotations
 
 import hashlib
 import logging
+from dataclasses import dataclass
 from datetime import timedelta
 
 from django.db import IntegrityError, transaction
@@ -59,10 +62,23 @@ def receive(mail: InboundMail) -> None:
         if routed.retired:
             inbound.record_filtered(routed.flow, Reason.RETIRED, mail.sender)
             return
+        if FlowSettings.current(routed.flow).mail_route == MailHead.Route.MAILBOX:
+            inbound.record_filtered(routed.flow, Reason.ROUTE_CHANGED, mail.sender)
+            return
         handle(routed.flow, mail)
 
 
-def _context(settings: FlowSettings, mail: InboundMail) -> Context:
+@dataclass(frozen=True, slots=True)
+class Via:
+    """연결 메일함으로 받은 메일의 출처 — 키트 연결 id·공급자 메시지 id·스레드(대화) id."""
+
+    connection_id: str
+    provider_id: str
+    thread_id: str = ""
+
+
+def context(settings: FlowSettings, mail: InboundMail, *, own: str = "") -> Context:
+    """가르기 문맥(문맥 테넌트). `own` 은 연결 메일함 주소 — 주면 메일함 받기 문맥이다."""
     heads = MailHead.objects.all()
     midnight = timezone.localtime(now()).replace(hour=0, minute=0, second=0, microsecond=0)
     return Context(
@@ -74,6 +90,8 @@ def _context(settings: FlowSettings, mail: InboundMail) -> Context:
         ).count(),
         our_message_ids=replies.our_message_ids(mail.message_id),
         enabled=settings.enabled,
+        route=MailHead.Route.MAILBOX if own else MailHead.Route.FORWARD,
+        own=own,
     )
 
 
@@ -86,7 +104,7 @@ def handle(flow_key: str, mail: InboundMail) -> Paste | None:
         return None
     if MailHead.objects.filter(dedupe=dedupe_key(mail)).exists():
         return None  # 다시 온 같은 메일
-    verdict = triage(mail, _context(FlowSettings.current(flow_key), mail))
+    verdict = triage(mail, context(FlowSettings.current(flow_key), mail))
     if verdict.kind == "confirmation":
         inbound.record_confirmation(flow_key, mail)
         return None
@@ -107,10 +125,13 @@ def _previous(mail: InboundMail) -> MailHead | None:
     return found.order_by("-received_at", "-id").first()
 
 
-def receive_mail(flow: flows.Flow, mail: InboundMail, *, manual: bool) -> Paste | None:
+def receive_mail(
+    flow: flows.Flow, mail: InboundMail, *, manual: bool, via: Via | None = None
+) -> Paste | None:
     """받은 메일 한 통 → 건 하나(문맥 테넌트). 같은 메일이 이미 있으면 None.
 
     수동 전달(`manual`)은 고객 칸을 비운다. 보통 문의는 보낸 이로 고객 이름·메일 칸을 채운다.
+    `via` 는 연결 메일함으로 받았을 때 그 출처(머리에 경로·연결·공급자 id·스레드 id).
     """
     sender = address(mail.sender)
     extra: dict[str, str] = {"sender": mail.sender_name or sender, "subject": mail.subject}
@@ -134,6 +155,10 @@ def receive_mail(flow: flows.Flow, mail: InboundMail, *, manual: bool) -> Paste 
                 references=mail.header("References"),
                 manual=manual,
                 previous=_previous(mail),
+                route=MailHead.Route.MAILBOX if via else MailHead.Route.FORWARD,
+                connection_id=via.connection_id if via else "",
+                provider_id=via.provider_id[:255] if via else "",
+                thread_id=via.thread_id[:255] if via else "",
             )
     except IntegrityError:
         return None  # 같은 메일이 동시에 — 먼저 들어간 건 하나만

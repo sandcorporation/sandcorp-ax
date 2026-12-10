@@ -16,7 +16,7 @@ from sandcorp_kit.core.models import Outbox
 from accounts.testing import Seat
 from connector import replies
 from connector.models import ReplyMail, Write
-from intake.models import FlowDef, MailHead, Message
+from intake.models import FlowSettings, MailHead, Message
 from intake.tests import test_mail_in
 from intake.tests.test_mail_in import (
     CUSTOMER,
@@ -67,6 +67,7 @@ def test_scenario_6_confirm_sends_reply_with_four_headers(desk: tuple[Seat, Seat
     assert FakeSent.objects.count() == 0  # 웹 요청은 메일 서비스를 부르지 않는다
     page = a.client.get(a.url(f"w/{KEY}/writes/")).content.decode()
     assert "대기" in page and f"받는 이 {CUSTOMER}" in page
+    assert '보낸 계정 <span class="ax-mono">reply@example.test</span>' in page
 
     _work()
     sent = FakeSent.objects.get()
@@ -184,7 +185,9 @@ def test_unavailable_goes_back_to_waiting_rejected_is_failed_with_reason(
 def test_unconnected_outlet_is_failed_not_sent(desk: tuple[Seat, Seat]) -> None:
     a, _ = desk
     with with_tenant(a.tenant):
-        FlowDef.objects.filter(key=KEY).update(outlet="customer")
+        mine = FlowSettings.current(KEY)
+        mine.reply_route = "customer"
+        mine.save()
     _confirm(a, _case(a))
     _work()
     assert (_write(a).status, FakeSent.objects.count()) == ("failed", 0)
@@ -197,12 +200,17 @@ def test_excel_write_needs_job(desk: tuple[Seat, Seat]) -> None:
         Write.objects.create(message_id=m.pk, target=Write.Target.EXCEL)
 
 
-def test_migration_rolls_back_and_forward(desk: tuple[Seat, Seat]) -> None:
-    executor = MigrationExecutor(connection)
-    executor.migrate([("connector", "0002_initial")])
+def _columns(table: str) -> set[str]:
     with connection.cursor() as c:
-        c.execute("SELECT count(*) FROM connector_write")
-        assert c.fetchone() == (0,)
+        return {col.name for col in connection.introspection.get_table_description(c, table)}
+
+
+def test_migration_rolls_back_and_forward(desk: tuple[Seat, Seat]) -> None:
+    """마지막 연결 판(0005 보내는 곳) 하나만 오간다 — 앞 판들은 그 티켓에서 시험했다(CPU 한도)."""
+    executor = MigrationExecutor(connection)
+    executor.migrate([("connector", "0004_reply_failures")])
+    assert not {"route", "connection_id", "account"} & _columns("connector_replymail")
     executor.loader.build_graph()
     executor.migrate(executor.loader.graph.leaf_nodes())
+    assert {"route", "connection_id", "account"} <= _columns("connector_replymail")
     assert ReplyMail._base_manager.count() == 0

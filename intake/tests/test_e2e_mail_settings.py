@@ -1,4 +1,5 @@
-"""흐름 설정 메일 칸 e2e: 키보드만으로 주소 저장·복사·다시 발급 창, 390px 가로 스크롤 없음(#89)."""
+"""흐름 설정 메일 칸 e2e: 키보드만으로 경로·연결·폴더·주소 저장, 복사·다시 발급 창,
+390px 가로 스크롤 없음(#89·#103)."""
 
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ from sandcorp_kit.core.context import with_tenant
 from accounts.testing import Seat, seat
 from intake import slack_link
 from intake.models import FlowDef, FlowSettings
+from intake.tests.mailbox_kit import INBOX, connect, providers, with_read
 from intake.tests.slack_fake import FakeSlack
 from mailgate import inbound
 
@@ -21,14 +23,18 @@ pytestmark = [pytest.mark.e2e, pytest.mark.timeout(3, func_only=True)]
 @pytest.fixture
 def admin(transactional_db: None) -> Generator[Seat]:
     old = slack_link.use(FakeSlack())
-    who = seat("alpha", role="admin")
-    with with_tenant(who.tenant):
-        FlowDef.objects.create(
-            key="quote_mail", name="견적 문의", source="mail", target="mail_reply"
-        )
-        FlowSettings(flow="quote_mail", enabled=False).save()
-        inbound.issue("quote_mail")
-    yield who
+    with providers() as fakes:
+        who = seat("alpha", role="admin")
+        connect(who, fakes)
+        with_read(who, fakes)
+        with with_tenant(who.tenant):
+            FlowDef.objects.create(
+                key="quote_mail", name="견적 문의", source="mail", target="mail_reply",
+                inlets=["forward", "mailbox"], outlets=["ours"],
+            )  # fmt: skip
+            FlowSettings(flow="quote_mail", enabled=False, mail_route="forward").save()
+            inbound.issue("quote_mail")
+        yield who
     slack_link.use(old)
 
 
@@ -45,8 +51,18 @@ def test_keyboard_only_mail_panel_at_390px(
     wide = page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
     assert wide <= 0, f"가로 스크롤 {wide}px"
 
-    form = page.get_by_role("form", name="견적 문의 주소")
-    form.get_by_role("textbox", name="문의 주소").focus()
+    form = page.get_by_role("form", name="견적 문의 경로·주소")
+    form.get_by_role("radio", name="전달 웹훅").focus()
+    page.keyboard.press("ArrowDown")
+    expect(form.get_by_role("radio", name="연결 메일함")).to_be_focused()
+    expect(form.get_by_role("radio", name="연결 메일함")).to_be_checked()
+    page.keyboard.press("Tab")
+    expect(form.get_by_role("radio", name="우리 발송 주소")).to_be_focused()
+    page.keyboard.press("Tab")
+    expect(form.get_by_role("combobox", name="연결")).to_be_focused()
+    page.keyboard.press("ArrowDown")
+    page.keyboard.press("Tab")
+    expect(form.get_by_role("textbox", name="문의 주소")).to_be_focused()
     page.keyboard.type("help@example.com")
     page.keyboard.press("Tab")
     expect(form.get_by_role("textbox", name="직원 주소")).to_be_focused()
@@ -54,7 +70,22 @@ def test_keyboard_only_mail_panel_at_390px(
     page.keyboard.press("Tab")
     expect(form.get_by_role("button", name="저장")).to_be_focused()
     page.keyboard.press("Enter")
+
+    folder = form.get_by_role("combobox", name="폴더")  # 연결을 고르면 폴더 칸이 열린다
+    expect(folder).to_have_accessible_description("폴더를 고르세요.")
+    folder.focus()
+    page.keyboard.press("ArrowDown")
+    page.keyboard.press("Tab")
+    expect(
+        form.get_by_role("checkbox", name="To·Cc·Delivered-To 에 문의 주소가 있는 메일만")
+    ).to_be_focused()
+    form.get_by_role("button", name="저장").focus()
+    page.keyboard.press("Enter")
     expect(page.locator(".sc-savebar-text")).to_have_text("저장했습니다")
+    expect(form.get_by_role("radio", name="연결 메일함")).to_be_checked()  # 저장 뒤 다시 그린 화면
+    expect(form.get_by_role("combobox", name="폴더")).to_have_value(INBOX)
+    wide = page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
+    assert wide <= 0, f"가로 스크롤 {wide}px"
 
     page.get_by_role("button", name="받는 주소 복사").focus()
     page.keyboard.press("Enter")

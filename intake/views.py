@@ -18,9 +18,10 @@ from sandcorp_kit.perm.check import current_principal
 from accounts.access import member_api, member_page
 from connector import replies, writes
 from connector.models import Job, Write
-from intake import ai, card_hooks, confirming, flows, report, services, shell
+from intake import ai, card_hooks, confirming, flows, mail_settings, report, services, shell
 from intake.config_flow import ConfigFlow
 from intake.models import FlowSettings, Handoff, MailHead, Message, Paste
+from mailgate.reply import CUT_REASON
 
 
 class PasteForm(forms.Form):
@@ -337,6 +338,7 @@ class WriteRow:
     summary: str
     reason: str
     acts: frozenset[str] = frozenset()  # 메일 답장 단추(`_reply_acts`)
+    sender: str = ""  # 메일 답장의 보낸 계정(판에 적힌 길)
 
     @property
     def can_act(self) -> bool:
@@ -381,7 +383,9 @@ def _reply_acts(write: Write, admin: bool) -> frozenset[str]:
     status = write.status
     if status in (Write.Status.BOUNCED, Write.Status.COMPLAINED):
         return frozenset({"fix", "mark"})
-    if status == Write.Status.FAILED and not write.reply.rejected:
+    if status == Write.Status.FAILED and (
+        not write.reply.rejected or write.reply.reason == CUT_REASON
+    ):
         return frozenset({"resend"})
     if status == Write.Status.UNKNOWN and admin and replies.decided(write):
         return frozenset({"mark", "sure"})
@@ -441,9 +445,23 @@ def _writes_page(request: HttpRequest, status: int = 200, notice: str = "") -> H
             continue
         label, tone = states[state]
         card = flows.Card(w.message, w.message.draft)
-        acts = _reply_acts(w, admin) if replying else frozenset()
+        acts, sender = frozenset[str](), ""
+        if replying:
+            reply = w.reply
+            acts = _reply_acts(w, admin)
+            sender = mail_settings.reply_sender(reply.route, reply.account, reply.connection_id)
         rows.append(
-            WriteRow(w, state, label, tone, flow.title(card), flow.summary(card), _reason(w), acts)
+            WriteRow(
+                w,
+                state,
+                label,
+                tone,
+                flow.title(card),
+                flow.summary(card),
+                _reason(w),
+                acts,
+                sender,
+            )
         )
     rows.sort(key=lambda r: order.index(r.state))
     stats = [

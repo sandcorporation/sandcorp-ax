@@ -1,4 +1,5 @@
-"""흐름 설정의 메일 업무 칸 문맥(업무마다 하나): 켜기, 받는 주소, 문의·직원 주소, 걸러낸 메일, 답장.
+"""흐름 설정의 메일 업무 칸 문맥(업무마다 하나): 켜기, 받는 주소, 경로, 메일 연결·폴더·필터,
+문의·직원 주소, 걸러낸 메일, 답장. 경로는 업무 정의가 허용한 길만 보인다.
 
 POST 동작은 `intake.flow_settings.ACTIONS` 에 있다. 폼마다 `flow`(업무 키)를 싣는다.
 """
@@ -14,9 +15,13 @@ from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.http import Http404
 from sandcorp_kit.core.context import current_tenant
+from sandcorp_kit.mailbox.models import MailConnection
 
+from intake import mailbox_link
+from intake.mailbox_link import Connection, Folder
 from intake.models import FlowDef, FlowSettings
 from mailgate import inbound
+from mailgate import service as mail
 from mailgate.models import FilteredMail, ForwardingConfirmation, InboundAddress
 from mailgate.triage import DAILY_LIMIT, Reason
 
@@ -24,6 +29,8 @@ KEEP_DAYS = 90
 NEED_INQUIRY = "켜려면 문의 주소가 있어야 합니다."
 BAD_ADDRESS = "메일 주소 꼴이 아닙니다."
 _SPLIT = re.compile(r"[\s,;]+")
+NO_CONNECTION = "메일 연결이 없습니다"
+GMAIL_SEND_ONLY = "Gmail 연결은 보내기만 됩니다"
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,6 +38,12 @@ class FilteredRow:
     at: object
     reason: str
     sender: str  # 해시 앞뒤 몇 자
+
+
+@dataclass(frozen=True, slots=True)
+class RouteChoice:
+    value: str
+    label: str
 
 
 @dataclass
@@ -42,14 +55,78 @@ class MailPanel:
     inquiry: str
     staff: str  # 줄마다 주소 하나
     confirmation: ForwardingConfirmation | None = None
+    mail_route: str = ""
+    reply_route: str = ""
+    mailbox_id: str = ""
+    folder_id: str = ""
+    inquiry_only: bool = True
+    connections: list[Connection] = field(default_factory=list)
+    stale_forward: int = 0  # 옛 받는 주소로 온 메일 수(7일)
     errors: dict[str, str] = field(default_factory=dict)
+    notice: object = None  # 공급자에서 돌아온 결과(`mailbox_page.Notice`)
+    focus_folder: bool = False
+
+    @property
+    def chosen(self) -> Connection | None:
+        return next((c for c in self.connections if c.id == self.mailbox_id), None)
+
+    @property
+    def offers_mailbox(self) -> bool:
+        """허용 경로에 메일 연결(받기 `mailbox`·보내기 `customer`)이 있나."""
+        return "mailbox" in self.d.inlets or any(c.value == "customer" for c in self.outlets)
+
+    @property
+    def uses_mailbox(self) -> bool:
+        return self.mail_route == "mailbox" or self.reply_route == "customer"
+
+    @property
+    def inlet_block(self) -> str:
+        """받기 `mailbox` 를 고를 수 없는 까닭(이미 골라 둔 것은 막지 않는다)."""
+        if self.mail_route == "mailbox":
+            return ""
+        if not self.connections:
+            return NO_CONNECTION
+        c = self.chosen
+        return GMAIL_SEND_ONLY if c and c.provider == "google" else ""
+
+    @property
+    def outlet_block(self) -> str:
+        return "" if self.reply_route == "customer" or self.connections else NO_CONNECTION
+
+    @property
+    def needs_read(self) -> bool:
+        """받기 `mailbox` 를 고른 Outlook 연결이 보내기만 허락받았나 — [받기 권한 더하기]."""
+        c = self.chosen
+        return bool(c and c.provider == "microsoft" and not c.can_read)
+
+    @property
+    def folders(self) -> list[Folder]:
+        c = self.chosen
+        if not (c and c.provider == "microsoft" and c.can_read):
+            return []
+        return mailbox_link.folders(c.id)
+
+    @property
+    def sent_account(self) -> str:
+        """답장의 보낸 계정."""
+        return _sender(self.reply_route, self.chosen)
+
+    @property
+    def inlets(self) -> list[RouteChoice]:
+        """업무 정의가 허용한 받기 경로."""
+        return allowed(self.d)[0]
+
+    @property
+    def outlets(self) -> list[RouteChoice]:
+        """업무 정의가 허용한 보내기 경로(메일로 답하는 업무만)."""
+        return allowed(self.d)[1]
 
     @property
     def reply(self) -> list[tuple[str, str, bool]]:
         """「답장」 보기 전용 (라벨, 값, 고정폭)."""
         return [
             ("보낸 이 이름", current_tenant().name, False),
-            ("보내는 주소", conf.AX_MAIL_FROM or "—", True),
+            ("보낸 계정", self.sent_account, True),
             ("Reply-To", self.settings.inquiry_address or "—", True),
             ("하루 상한", f"{DAILY_LIMIT}통", False),
             ("본문 보관", f"{KEEP_DAYS}일", False),
@@ -71,6 +148,71 @@ def _rows(found: list[FilteredMail]) -> list[FilteredRow]:
     return [FilteredRow(f.at, _label(f.reason), _short(f.sender_hash)) for f in found]
 
 
+def allowed(d: FlowDef) -> tuple[list[RouteChoice], list[RouteChoice]]:
+    """(허용 받기 경로, 허용 보내기 경로). 보내기는 메일로 답하는 업무만."""
+    ins = [RouteChoice(k, mail.INLET_LABELS.get(k, k)) for k in d.inlets]
+    outs = (
+        [RouteChoice(k, mail.OUTLET_LABELS.get(k, k)) for k in d.outlets]
+        if d.target == FlowDef.Target.MAIL_REPLY
+        else []
+    )
+    return ins, outs
+
+
+def check_routes(d: FlowDef, mail_route: str, reply_route: str) -> dict[str, str]:
+    """고른 경로가 업무 정의가 허용한 것인지. 칸 오류(폼 이름 → 말)."""
+    ins, outs = allowed(d)
+    errors = {}
+    if ins and mail_route not in {c.value for c in ins}:
+        errors["mail_route"] = "받기 경로를 고르세요."
+    if outs and reply_route not in {c.value for c in outs}:
+        errors["reply_route"] = "보내기 경로를 고르세요."
+    return errors
+
+
+def check_mailbox(
+    flow_key: str, mail_route: str, reply_route: str, mailbox_id: str, folder_id: str
+) -> tuple[dict[str, str], Folder | None]:
+    """메일 연결·폴더 칸 오류와 고른 폴더. 메일 연결 길을 안 쓰면 검사하지 않는다."""
+    if mail_route != "mailbox" and reply_route != "customer":
+        return {}, None
+    c = mailbox_link.find(mailbox_id)
+    if c is None:
+        return {"mailbox": "메일 연결을 고르세요."}, None
+    if mail_route != "mailbox":
+        return {}, None
+    if c.provider == "google":
+        return {"mail_route": "Gmail 연결은 받는 곳으로 고를 수 없습니다. 보내기만 됩니다."}, None
+    if not c.can_read:
+        return {"mail_route": "받기 권한을 더해야 합니다."}, None
+    folder = next((f for f in mailbox_link.folders(c.id) if f.id == folder_id), None)
+    if folder is None:
+        return {"folder": "폴더를 고르세요."}, None
+    same = FlowSettings.objects.filter(mailbox_id=c.id, mailbox_folder_id=folder.id)
+    taken = same.filter(mail_route="mailbox").exclude(flow=flow_key).first()
+    if taken:
+        other = FlowDef.objects.filter(key=taken.flow).values_list("name", flat=True).first()
+        return {"folder": f"다른 업무가 쓰고 있습니다 ({other or taken.flow})."}, None
+    return {}, folder
+
+
+def _sender(reply_route: str, c: Connection | None) -> str:
+    if reply_route == "customer":
+        return f"{c.address} · {c.label}" if c else "—"
+    return conf.AX_MAIL_FROM or "—"
+
+
+def reply_sender(route: str, account: str, connection_id: str) -> str:
+    """답장 한 판을 보낸 계정 — 판에 적힌 길·계정(`ReplyMail`). 연결이면 「주소 · Outlook」."""
+    if route != "customer":
+        return conf.AX_MAIL_FROM or "—"
+    line = MailConnection.objects.filter(pk=connection_id).first() if connection_id else None
+    label = next(
+        (v for k, v in mailbox_link.PROVIDER_LABELS.items() if line and k == line.provider), ""
+    )
+    return " · ".join(filter(None, (account or "—", label)))
+
+
 def mail_flow(key: str) -> tuple[FlowDef, FlowSettings]:
     """문맥 테넌트의 메일로 받는 DB 업무. 없으면(다른 테넌트 키 포함) 404."""
     d = FlowDef.objects.filter(key=key, source=FlowDef.Source.MAIL).first() if key else None
@@ -79,19 +221,39 @@ def mail_flow(key: str) -> tuple[FlowDef, FlowSettings]:
     return d, FlowSettings.current(d.key)
 
 
+def _default(route: str, choices: list[RouteChoice]) -> str:
+    """아직 안 골랐으면(또는 허용에서 빠졌으면) 허용된 첫 길을 골라 둔다."""
+    values = [c.value for c in choices]
+    return route if route in values else (values[0] if values else "")
+
+
 def panel(d: FlowDef, settings: FlowSettings, draft: Mapping[str, str] | None = None) -> MailPanel:
     inquiry = settings.inquiry_address
     staff = "\n".join(settings.staff_addresses)
+    ins, outs = allowed(d)
+    routes = _default(settings.mail_route, ins), _default(settings.reply_route, outs)
+    mailbox_id, folder_id = settings.mailbox_id, settings.mailbox_folder_id
+    only = settings.mailbox_inquiry_only
     if draft is not None:
         inquiry, staff = draft.get("inquiry", ""), draft.get("staff", "")
+        routes = draft.get("mail_route", routes[0]), draft.get("reply_route", routes[1])
+        mailbox_id, folder_id = draft.get("mailbox", ""), draft.get("folder", "")
+        only = "inquiry_only" in draft
+    filtered = inbound.recent_filtered(d.key)
     return MailPanel(
         d,
         settings,
         inbound.active(d.key),
-        _rows(inbound.recent_filtered(d.key)),
+        _rows(filtered),
         inquiry,
         staff,
         inbound.last_confirmation(d.key),
+        *routes,
+        mailbox_id,
+        folder_id,
+        only,
+        connections=mailbox_link.connections(),
+        stale_forward=sum(f.reason == Reason.ROUTE_CHANGED for f in filtered),
     )
 
 

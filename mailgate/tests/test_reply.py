@@ -8,7 +8,10 @@ import pytest
 from sandcorp_kit.core.models import Outbox
 
 from mailgate.reply import (
+    CUT,
+    CUT_REASON,
     EVENTS,
+    LOST,
     MARK_SENT,
     RESEND,
     BadMove,
@@ -19,6 +22,7 @@ from mailgate.reply import (
     OutboxMoved,
     OutboxStatus,
     ReplyState,
+    may_resend,
     reply_next,
 )
 
@@ -48,6 +52,7 @@ TABLE: dict[Event, tuple[ReplyState | None, ...]] = {
     Looked("unknown"): (None, None, None, None, U, None, None),
     RESEND: (None, None, None, Q, Q, Q, Q),
     MARK_SENT: (None, None, None, None, ST, ST, ST),
+    CUT: (F, None, None, None, None, None, None),  # 보내는 중이면 처리기가 「연결 끊음」으로 끝낸다
 }
 
 
@@ -72,3 +77,27 @@ def test_bounce_before_sent_confirmation(kind: DeliveryKind, confirm: Event) -> 
     state = reply_next(Q, OutboxMoved("sending"))
     state = reply_next(state, Delivered(kind))
     assert reply_next(state, confirm) is state is (B if kind == "bounce" else C)
+
+
+# 예외 간선: (상태, rejected, 이유, 같은 보내는 곳) → 다시 보내기를 받아들이나.
+RESEND_TABLE = [
+    (F, False, LOST, True, True),  # 「연결 끊김」 8번째 실패 — 다시 연결 뒤 같은 연결로 다시
+    (F, False, "", True, True),
+    (F, True, "공급자가 요청을 거부했다(HTTP 403)", False, False),  # 받지 않음 — 어디로도 아니
+    (F, True, CUT_REASON, True, False),  # 끊은 연결 그대로는 거부
+    (F, True, CUT_REASON, False, True),  # 보내는 곳을 바꿨으면 허용
+    (U, False, "", True, True),
+    (B, False, "반송", True, True),
+    (Q, False, "", True, False),
+    (SG, False, "", True, False),
+    (ST, False, "", True, False),
+]
+
+
+@pytest.mark.parametrize(("state", "rejected", "reason", "same", "want"), RESEND_TABLE)
+def test_resend_exception_edge(
+    state: ReplyState, rejected: bool, reason: str, same: bool, want: bool
+) -> None:
+    assert may_resend(state, rejected=rejected, reason=reason, same_outlet=same) is want
+    if want:
+        assert reply_next(state, RESEND) is Q

@@ -17,7 +17,6 @@ from sandcorp_kit.ai import prompts
 
 from intake import flows
 from intake.models import FlowDef, Message
-from mailgate.service import OutletKind
 
 PURPOSE = "intake.config_fill"
 KIND_FIELD = "분류"
@@ -72,8 +71,6 @@ class ConfigFlow(flows.Flow):
         self.source_label = "받은 메일" if source == FlowDef.Source.MAIL else "받은 글"
         self.pipe = f"{source.label} → {target.label}"
         self.target = target
-        # 보내는 길(`mailgate.service.outlets`). 정의에 없던 옛 건은 우리 발송 주소.
-        self.outlet: OutletKind = "customer" if spec.get("outlet") == "customer" else "ours"
         if target == FlowDef.Target.EXCEL:
             self.sheets = {self.key: self.label}
             self.write_sheet = self.key
