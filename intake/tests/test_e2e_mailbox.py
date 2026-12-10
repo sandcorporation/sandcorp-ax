@@ -1,5 +1,6 @@
 """메일 연결 화면 e2e: 키보드만으로 연결 끊기 확인 창, 390px 주소 줄바꿈, 돌아온 결과 초점(#103),
-끊은 뒤 결과 알림은 초점 받은 제목의 설명으로 읽힌다(#172)."""
+끊은 뒤 결과 알림은 초점 받은 제목의 설명으로 읽힌다(#172). 연결·받기 권한 더하기·다시 연결·실패로
+돌아온 결과도 같다(#179)."""
 
 from __future__ import annotations
 
@@ -13,7 +14,7 @@ from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.mailbox.models import MailConnection
 
 from accounts.testing import Seat, seat
-from intake import mailbox_link
+from intake import mailbox_link, mailbox_page
 from intake.mailbox_link import Outcome
 from intake.tests.mailbox_kit import providers, stored
 
@@ -76,3 +77,31 @@ def test_keyboard_disconnect_at_390px(page: Page, live_server: LiveServer, admin
     expect(heading).to_have_accessible_description(f"연결을 끊었습니다: {LONG}.")  # #172
     with with_tenant(admin.tenant):
         assert MailConnection.objects.get(address=LONG).status == "disconnected"
+
+
+@pytest.mark.parametrize(
+    "got",
+    [
+        Outcome("connected", address="cs@hanbit.example.com"),
+        Outcome("read_added", address="cs@hanbit.example.com"),
+        Outcome("reconnected", address=LONG),
+        Outcome("failed", failure="admin_consent_required",
+                consent_url="https://login.example.test/adminconsent?client_id=x"),
+    ],
+    ids=lambda o: o.done,
+)  # fmt: skip
+def test_returned_notice_describes_focus(
+    page: Page, live_server: LiveServer, admin: Seat, got: Outcome
+) -> None:
+    page.context.add_cookies(
+        [{"name": "sessionid", "value": admin.client.cookies["sessionid"].value,
+          "url": live_server.url}]
+    )  # fmt: skip
+    session = admin.client.session
+    session[mailbox_link.OUTCOME_KEY] = {admin.tenant.slug: asdict(got)}
+    session.save()
+    page.goto(admin.url("settings/mailbox/"))
+    heading = page.get_by_role("heading", name="연결 2")
+    expect(heading).to_be_focused()
+    n = mailbox_page.notice(got)
+    expect(heading).to_have_accessible_description(f"{n.title} {n.text}".strip())
