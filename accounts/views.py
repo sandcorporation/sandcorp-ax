@@ -17,7 +17,6 @@ from accounts.models import Invite
 from intake import shell
 from intake.ops import NOT_AI, flow_summary
 
-
 # 키트 소셜 콜백은 시작 때 `next` 가 없으면 JSON 을 돌려준다 — 화면 링크는 늘 돌아갈 곳을 준다.
 HOME_LOGIN_URL = f"{settings.LOGIN_URL}?{urlencode({'next': '/'})}"
 
