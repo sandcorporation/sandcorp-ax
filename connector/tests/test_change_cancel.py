@@ -204,6 +204,45 @@ def test_helper_does_not_write_an_id_found_twice() -> None:
     assert excel.puts == 0
 
 
+def _hand_edited(seat: Seat) -> tuple[FakeExcel, Helper]:
+    """도우미가 사본을 보낸 뒤 직원이 엑셀에서 이름·단위 칸을 손으로 고친 장부."""
+    row = {"A": "XL1", "B": "2026-04-13", "C": "C001", "D": "박말순",
+           "E": "F04", "F": 5, "G": "포", "H": "정상"}  # fmt: skip
+    excel = FakeExcel({"주문장부": {1: HEADER, 2: row}})
+    helper = Helper(LocalServer(seat.tenant), excel, {"orders": ORDERS})
+    with use_clock(FixedClock(T0)):
+        helper.send_snapshots()
+    row |= {"D": "박말순(농원)", "G": "봉"}  # 사본 뒤 손 편집 — 서버는 모른다
+    return excel, helper
+
+
+def test_change_writes_only_changed_cells(two_tenants: tuple[Seat, Seat]) -> None:
+    a, _ = two_tenants
+    _setup(a)
+    excel, helper = _hand_edited(a)
+    _say(a, "[박말순] [오전 9:00] 석회고토 세포로 바꿔줘요", timedelta(minutes=1))
+    with with_tenant(a.tenant):
+        (line,) = Job.objects.get(kind="write").payload["lines"]
+    assert set(line["cells"]) <= {"qty", "note"}  # 바뀐 칸만
+    with use_clock(FixedClock(T0 + timedelta(minutes=2))):
+        assert helper.tick() == 1
+    row = excel.saved["주문장부"][2]
+    assert (row["F"], row["D"], row["G"]) == ("3", "박말순(농원)", "봉")
+    with with_tenant(a.tenant):
+        assert Write.objects.get().status == "done"
+
+
+def test_cancel_writes_only_changed_cells(two_tenants: tuple[Seat, Seat]) -> None:
+    a, _ = two_tenants
+    _setup(a)
+    excel, helper = _hand_edited(a)
+    _say(a, "[박말순] [오전 9:00] 석회고토 취소해주세요", timedelta(minutes=1))
+    with use_clock(FixedClock(T0 + timedelta(minutes=2))):
+        assert helper.tick() == 1
+    row = excel.saved["주문장부"][2]
+    assert (row["H"], row["F"], row["D"], row["G"]) == ("취소", 5, "박말순(농원)", "봉")
+
+
 def test_writes_page_marks_old_line_of_changed_order(two_tenants: tuple[Seat, Seat]) -> None:
     """쓰기 상태: 바뀐 주문의 옛 줄은 「바뀜」, 주문 id 는 화면 글에 없다(#70)."""
     a, _ = two_tenants
@@ -225,3 +264,38 @@ def test_writes_page_marks_old_line_of_changed_order(two_tenants: tuple[Seat, Se
     new = page.split(f'id="w-{change.id}"', 1)[1].split("</li>", 1)[0]
     assert 'ax-dot">바뀜<' in old
     assert 'ax-dot">완료<' in new
+
+
+def _vanished(a: Seat, line: str) -> FakeExcel:
+    """사본에 있는 주문 줄을 사람이 엑셀에서 지운 뒤 변경·취소를 확인했다."""
+    _setup(a)
+    excel, helper = _hand_edited(a)
+    del excel.tabs["주문장부"][2]
+    _say(a, line, timedelta(minutes=1))
+    with use_clock(FixedClock(T0 + timedelta(minutes=2))):
+        assert helper.tick() == 1
+    return excel
+
+
+def test_change_of_row_gone_from_excel_is_missing_not_appended(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    a, _ = two_tenants
+    excel = _vanished(a, "[박말순] [오전 9:00] 석회고토 세포로 바꿔줘요")
+    assert list(excel.tabs["주문장부"]) == [1]  # 반쪽 줄을 덧붙이지 않는다
+    with with_tenant(a.tenant):
+        write = Write.objects.get()
+        assert write.status == "mismatch"
+        assert write.job.result == {"missing": ["XL1"]}
+    page = a.client.get(a.url("writes/")).content.decode()
+    assert "엑셀에서 줄을 찾지 못해 쓰지 않았습니다." in page
+
+
+def test_cancel_of_row_gone_from_excel_is_missing_not_appended(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    a, _ = two_tenants
+    excel = _vanished(a, "[박말순] [오전 9:00] 석회고토 취소해주세요")
+    assert list(excel.tabs["주문장부"]) == [1]
+    with with_tenant(a.tenant):
+        assert Write.objects.get().job.result == {"missing": ["XL1"]}

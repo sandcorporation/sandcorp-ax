@@ -14,6 +14,7 @@ from sandcorp_kit.documents.templates import wrap_html
 
 from intake import services
 from intake.models import LedgerEntry, Paste
+from intake.money import monthly_limit
 
 A = LedgerEntry.Action
 
@@ -28,6 +29,8 @@ class Report:
     mismatch: int
     ai_runs: int
     ai_cost_usd: Decimal
+    # 지금 걸린 월 한도(꺼져 있으면 None). 한도는 이력이 없어 어느 달을 보든 지금 값이다.
+    ai_limit_usd: Decimal | None
 
 
 def month_of(raw: str | None) -> date:
@@ -77,6 +80,7 @@ def build(month: date) -> Report:
         mismatch=count(A.WRITE_MISMATCH),
         ai_runs=len(ai),
         ai_cost_usd=ai_cost(month),
+        ai_limit_usd=monthly_limit(),
     )
 
 

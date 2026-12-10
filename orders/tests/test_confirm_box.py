@@ -1,4 +1,4 @@
-"""확인함: 묶음 → 건별 초안 → 확인(원장 시각) → 건당 확인 시간, 테넌트 격리."""
+"""확인할 건: 묶음 → 건별 초안 → 확인(원장 시각) → 건당 확인 시간, 테넌트 격리."""
 
 import json
 from datetime import UTC, datetime, timedelta

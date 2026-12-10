@@ -6,7 +6,7 @@ from datetime import date
 from urllib.parse import urlencode
 
 from django.db import transaction
-from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
+from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect
 from django.shortcuts import get_object_or_404, render
 from django.urls import reverse
 from django.utils import timezone
@@ -62,23 +62,32 @@ def dispatch_board(request: HttpRequest, slug: str) -> HttpResponse:
             for key, value in request.POST.items()
             if key.startswith("round-")
         }
+        names = {
+            key.removeprefix("driver-"): str(value)
+            for key, value in request.POST.items()
+            if key.startswith("driver-")
+        }
         action = request.POST.get("action", "")
         try:
             with transaction.atomic():
                 dispatch.choose(day, choices, request.user)
+                dispatch.name_drivers(day, names, request.user)
                 if action.startswith("print:"):
                     p = dispatch.print_round(day, action.removeprefix("print:"), request.user)
                     to = reverse("orders:printout", kwargs={"slug": slug, "printout_id": p.pk})
                     return HttpResponseRedirect(to, status=303)
         except dispatch.NotARound:
             return HttpResponse(status=400)
+        except dispatch.NotOnBoard as missing:
+            raise Http404 from missing
         except dispatch.NothingToLoad as empty:
-            dispatch.choose(day, choices, request.user)  # 고른 회차는 남긴다
+            dispatch.choose(day, choices, request.user)  # 고른 회차·기사는 남긴다
+            dispatch.name_drivers(day, names, request.user)
             back = reverse("orders:dispatch", kwargs={"slug": slug})
             query = urlencode({"day": day.isoformat(), "round": str(empty), "empty": str(empty)})
             return HttpResponseRedirect(f"{back}?{query}", status=303)
         back = reverse("orders:dispatch", kwargs={"slug": slug})
-        shell.notify(request, "회차를 저장했습니다.")
+        shell.notify(request, "회차·기사를 저장했습니다.")
         query = f"day={day.isoformat()}&round={request.POST.get('round', '')}"
         return HttpResponseRedirect(f"{back}?{query}", status=303)
     board = dispatch.board(day)

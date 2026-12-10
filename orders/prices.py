@@ -62,7 +62,7 @@ UNWRITTEN_SHOWN = 20
 
 
 def unwritten() -> list[Unwritten]:
-    """엑셀에서 줄을 못 찾아 쓰지 않은 단가 일감(최근 것부터)."""
+    """엑셀에서 줄을 찾지 못해 쓰지 않은 단가 일감(최근 것부터)."""
     rows = Job.objects.filter(
         kind=Job.Kind.WRITE, status=Job.Status.MISMATCH, payload__purpose=PURPOSE
     ).order_by("-done_at", "-created_at")[:UNWRITTEN_SHOWN]
@@ -138,8 +138,9 @@ def _refresh_open_writes(line: OrderLine) -> bool:
         lines = job.payload.get("lines", [])
         if job.payload.get("purpose") == PURPOSE or not any(x["id"] == line.ref for x in lines):
             continue
+        cells = flow.write_cells(line, snapshots.values(services.SHEET, [line.ref]).get(line.ref))
         job.payload["lines"] = [
-            {"id": x["id"], "cells": flow.cells(line)} if x["id"] == line.ref else x for x in lines
+            {"id": x["id"], "cells": cells} if x["id"] == line.ref else x for x in lines
         ]
         job.save(update_fields=["payload"])
         carried = True

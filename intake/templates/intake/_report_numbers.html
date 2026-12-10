@@ -2,5 +2,6 @@
 <dt>처리 건수</dt><dd>{{ r.confirmed }}건 <small>버림 {{ r.skipped }}건</small></dd>
 <dt>건당 확인 시간</dt><dd>{{ r.seconds|seconds }}</dd>
 <dt>쓰기 실패·불일치</dt><dd>{{ r.failed }}건 · {{ r.mismatch }}건</dd>
-<dt>AI 비용</dt><dd>${{ r.ai_cost_usd|floatformat:2 }} <small>{{ r.ai_runs }}회</small></dd>
+<dt>AI 비용</dt><dd>{{ r.ai_cost_usd|usd }} <small>{{ r.ai_runs }}회</small></dd>
+<dt>월 AI 한도</dt><dd>{{ r.ai_limit_usd|usd }}</dd>
 </dl>

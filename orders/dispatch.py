@@ -17,10 +17,15 @@ from orders import parser, reference, services
 FLOW = "orders"
 ROUNDS: tuple[str, ...] = ("오전", "오후")
 UNSET = ""
+DRIVER_MAX = 40
 
 
 class NotARound(ValueError):
     pass
+
+
+class NotOnBoard(LookupError):
+    """그날 배차표에 없는 줄(다른 날·다른 테넌트 줄 id)."""
 
 
 class NothingToLoad(ValueError):
@@ -45,6 +50,7 @@ class Line:
     round: str
     unwritten: bool
     pending: bool = False  # 앱에서 고쳤고 엑셀엔 아직 — 앱 값을 보인다
+    driver: str = ""
 
 
 @dataclass
@@ -88,12 +94,14 @@ def board(day: date) -> Board:
     rows, sheet = services.ledger(twins=True)
     pending = services.unsynced(rows, sheet)
     chosen = picks()
+    named = printing.drivers()
     lines = [
         Line(
             d,
             round_of(parser.Row(id=d["id"], received_at="", seq=d["seq"]), chosen),
             d["id"] not in sheet,
             d["id"] in pending,
+            named.get(d["id"]) or d["driver"],
         )
         for d in parser.dispatch_rows(reference.current(), rows, day.isoformat())
     ]
@@ -115,6 +123,21 @@ def choose(day: date, choices: Mapping[str, str], by: AbstractBaseUser) -> int:
 
 
 @transaction.atomic
+def name_drivers(day: date, names: Mapping[str, str], by: AbstractBaseUser) -> int:
+    """기사 넣기(자유 글). 그날 배차표에 없는 줄이 하나라도 있으면 NotOnBoard. 바뀐 줄 수."""
+    current = {x.row["id"]: x.driver for x in board(day).lines}
+    changed: dict[str, str] = {}
+    for line_id, raw in names.items():
+        if line_id not in current:
+            raise NotOnBoard(line_id)
+        value = " ".join(raw.split())[:DRIVER_MAX]
+        if current[line_id] != value:
+            changed[line_id] = value
+    printing.set_drivers(FLOW, day, changed, by)
+    return len(changed)
+
+
+@transaction.atomic
 def print_round(day: date, round_: str, by: AbstractBaseUser) -> Printout:
     """출력: 실린 줄에 출력 표시, 「출력 뒤 변경」 표시를 지우고 출력 시각을 원장에."""
     if round_ not in ROUNDS:
@@ -124,7 +147,7 @@ def print_round(day: date, round_: str, by: AbstractBaseUser) -> Printout:
         raise NothingToLoad(round_)
     ids = [x.row["id"] for x in lines]
     rows: list[dict[str, Any]] = [
-        {**x.row, "unwritten": x.unwritten, "pending": x.pending} for x in lines
+        {**x.row, "driver": x.driver, "unwritten": x.unwritten, "pending": x.pending} for x in lines
     ]
     return printing.print_group(FLOW, day, round_, ids, rows, by)
 

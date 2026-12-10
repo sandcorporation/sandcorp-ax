@@ -2,7 +2,8 @@
 
 쓰기 일감: 엑셀이 쓸 수 있는지 보고 → 서버에 쓰기 직전 확인 → id 칸으로 줄을 찾아 있으면 고치고
 없으면 아래에 더함(일감의 칸만) → 저장 → 다시 읽어 대조. 저장까지 되고 대조가 맞아야 완료다.
-`update_only` 일감(단가)은 줄이 없으면 아무것도 쓰지 않고 불일치(`missing`)로 보고한다.
+`update_only` 일감(단가)이나 `update_only` 줄(사본과 다른 칸만 실은 변경·취소)은 줄이 없으면
+아무것도 쓰지 않고 불일치(`missing`)로 보고한다.
 """
 
 from __future__ import annotations
@@ -124,8 +125,12 @@ class Helper:
         if twice:  # 같은 id 두 줄 — 어느 줄인지 모르니 쓰지 않는다
             return "mismatch", {"duplicate": twice}
         found = {r.id: r.row for r in read}
-        missing = [x["id"] for x in payload["lines"] if x["id"] not in found]
-        if payload.get("update_only") and missing:  # 있는 줄만 고치는 일감 — 덧붙이지 않는다
+        missing = [
+            x["id"]
+            for x in payload["lines"]
+            if x["id"] not in found and (payload.get("update_only") or x.get("update_only"))
+        ]
+        if missing:  # 있는 줄만 고치는 일감·줄 — 덧붙이지 않는다
             return "mismatch", {"missing": missing}
         below = self.excel.last_row(sheet)
         placed: dict[str, int] = {}

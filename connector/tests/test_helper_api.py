@@ -89,7 +89,7 @@ def test_one_credential_one_tenant_decided_by_server(
     assert r.json()["unchanged"] is True
     assert r.json()["read_at"] == (T0 + timedelta(minutes=5)).isoformat()
 
-    # 도우미가 꺼져도 마지막 사본과 읽은 시각이 확인함에 보인다
+    # 도우미가 꺼져도 마지막 사본과 읽은 시각이 확인할 건에 보인다
     page = a.client.get(a.url()).content.decode()
     assert "4/14 09:05" in page and "엑셀에 겹친 줄 2" in page
     assert "엑셀에 겹친 줄" not in b.client.get(b.url()).content.decode()

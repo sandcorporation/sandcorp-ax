@@ -23,7 +23,7 @@ def _login(email: str) -> Client:
 
 def _listed_invited(owner: Seat) -> list[str]:
     with with_tenant(owner.tenant):
-        return [email for email, _, state, _ in members.roster() if state == INVITED]
+        return [r.email for r in members.roster() if r.state == INVITED]
 
 
 def test_everyone_listed_as_invited_sees_the_invite(two_tenants: tuple[Seat, Seat]) -> None:
@@ -40,9 +40,9 @@ def test_everyone_listed_as_invited_sees_the_invite(two_tenants: tuple[Seat, Sea
         body = _login(email).get("/").content.decode()
         assert "받아들이기" in body, email
     orphan_row = next(
-        r for r in a.client.get(a.url("members/")).context["rows"] if r[0] == orphan.email
+        r for r in a.client.get(a.url("members/")).context["rows"] if r.email == orphan.email
     )
-    assert orphan_row[2] == "초대 없음"
+    assert orphan_row.state == "초대 없음"
 
 
 def test_orphan_reinvite_then_login_joins(two_tenants: tuple[Seat, Seat]) -> None:
@@ -60,4 +60,4 @@ def test_orphan_reinvite_then_login_joins(two_tenants: tuple[Seat, Seat]) -> Non
     client = _login(orphan.email)
     (invite,) = members.open_invites(orphan.email)
     assert client.post(f"/invites/{invite.pk}/accept/").status_code == 303
-    assert client.get("/")["Location"] == a.url()  # 한 회사뿐이면 그 확인함으로
+    assert client.get("/")["Location"] == a.url()  # 한 회사뿐이면 그 확인할 건으로
