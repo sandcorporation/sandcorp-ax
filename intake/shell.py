@@ -112,9 +112,8 @@ def _nav(request: HttpRequest, flow: flows.Flow) -> list[NavGroup]:
         if own:
             groups.append(NavGroup(flow.label, own))
     admin = []
-    if can(request, "intake.paste"):
-        admin.append(NavItem("settings", "설정", url("accounts:members")))
     if can(request, "member.manage"):
+        admin.append(NavItem("settings", "설정", url("accounts:members")))
         admin.append(NavItem("report", "보고서", url("intake:report")))
     if admin:
         groups.append(NavGroup("관리", admin))

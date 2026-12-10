@@ -4,7 +4,6 @@ from django import forms
 from django.conf import settings
 from django.contrib.auth.models import User
 from django.contrib.auth.views import redirect_to_login
-from django.core.exceptions import PermissionDenied
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
@@ -88,14 +87,9 @@ class InviteForm(forms.Form):
     )
 
 
-ADMIN_ROLES = ("관리자", "owner", "소유자")
-
-
-@member_page("intake.paste")
+@member_page("member.manage")
 def tenant_members(request: HttpRequest, slug: str) -> HttpResponse:
-    """설정: 직원(누구나 보고, 초대는 관리자만)과 흐름 값(읽기 전용)."""
-    if request.method == "POST" and not shell.can(request, "member.manage"):
-        raise PermissionDenied
+    """설정(관리자만): 직원·초대와 흐름 값(읽기 전용)."""
     if request.method == "POST" and request.POST.get("action") == "resend":
         made = members.open_invite(request.POST.get("email", ""))
         if made is None:
@@ -120,7 +114,6 @@ def tenant_members(request: HttpRequest, slug: str) -> HttpResponse:
     context = shell.context(request, "settings") | {
         "form": form,
         "rows": rows,
-        "admins": [email for email, role, _, _ in rows if role in ADMIN_ROLES],
         "flow": [(k, v) for k, v in summary if k != NOT_AI],
         "not_ai": [x for k, v in summary if k == NOT_AI for x in v.split(", ") if v != "없음"],
     }

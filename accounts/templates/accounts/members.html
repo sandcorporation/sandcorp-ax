@@ -17,7 +17,7 @@
 <button type="submit" class="sc-btn">초대 메일 보내기</button>
 {% if form.email.errors %}<p id="inv-e" role="alert" class="sc-field-error" style="flex: 1 1 100%">{{ form.email.errors|join:" " }}</p>{% endif %}
 </form>
-{% else %}<p class="sc-alert" role="status">직원 초대는 관리자만 할 수 있습니다.{% if admins %} 관리자: {{ admins|join:", " }}{% endif %}</p>{% endif %}
+{% endif %}
 </div>
 </section>
 <section class="sc-panel" aria-labelledby="s2">
