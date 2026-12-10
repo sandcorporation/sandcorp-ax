@@ -1,0 +1,153 @@
+"""흐름 설정의 메일 업무 칸(#89): 시나리오 2(문의 주소·켜기·복사)·13(끄기·다시 발급), 걸러낸 메일,
+`flow.manage` 없음 403, 다른 테넌트 404."""
+
+from __future__ import annotations
+
+from collections.abc import Generator
+from datetime import timedelta
+from typing import Any
+
+import pytest
+from sandcorp_kit.core.clock import now
+from sandcorp_kit.core.context import with_tenant
+
+from accounts.testing import Seat, seat
+from intake import slack_link
+from intake.models import FlowDef, FlowSettings
+from intake.tests.slack_fake import FakeSlack
+from mailgate import inbound
+from mailgate.models import FilteredMail, InboundAddress
+from mailgate.triage import Reason
+
+PAGE = "settings/flow/"
+KEY = "quote_mail"
+
+
+@pytest.fixture(autouse=True)
+def _slack() -> Generator[None]:
+    old = slack_link.use(FakeSlack())
+    yield
+    slack_link.use(old)
+
+
+@pytest.fixture
+def admin(db: None) -> Seat:
+    who = seat("alpha", role="admin")
+    with with_tenant(who.tenant):
+        FlowDef.objects.create(key=KEY, name="견적 문의", source="mail", target="mail_reply")
+        FlowSettings(flow=KEY, enabled=False).save()
+        inbound.issue(KEY)
+    return who
+
+
+def _settings(who: Seat) -> FlowSettings:
+    with with_tenant(who.tenant):
+        return FlowSettings.current(KEY)
+
+
+def _address(who: Seat) -> str:
+    with with_tenant(who.tenant):
+        found = inbound.active(KEY)
+        assert found is not None
+        return found.address
+
+
+def _post(who: Seat, action: str, **data: str) -> Any:
+    return who.client.post(who.url(PAGE), {"action": action, "flow": KEY, **data})
+
+
+def test_scenario_2_inquiry_then_on_with_copy(admin: Seat) -> None:
+    body = admin.client.get(admin.url(PAGE)).content.decode()
+    addr = _address(admin)
+    assert '<h2 id="ml-quote_mail-h" class="sc-panel-title">견적 문의</h2>' in body
+    copy = f'data-copy="{addr}" aria-label="받는 주소 복사" aria-describedby="ml-{KEY}-addr-m">'
+    assert copy in body
+    assert f'id="ml-{KEY}-addr-m">문의 주소로 온 메일을 이 주소로 자동 전달</p>' in body  # #128
+    assert '<span class="sc-badge sc-badge--neutral">꺼짐</span>' in body
+    assert "reply@example.test" in body and "500통" in body and "90일" in body
+
+    r = _post(admin, "mail_switch", on="1")  # 문의 주소 없이 켜기
+    assert r.status_code == 400
+    assert "켜려면 문의 주소가 있어야 합니다." in r.content.decode()
+    assert _settings(admin).enabled is False
+
+    r = _post(
+        admin,
+        "mail_save",
+        inquiry=" Help@Example.com ",
+        staff="kim@example.com\nlee@example.com, kim@example.com",
+    )
+    assert (r.status_code, r["Location"]) == (303, admin.url(PAGE))
+    saved = _settings(admin)
+    assert (saved.inquiry_address, saved.staff_addresses) == (
+        "help@example.com",
+        ["kim@example.com", "lee@example.com"],
+    )
+    r = _post(admin, "mail_switch", on="1")
+    assert r.status_code == 303 and _settings(admin).enabled is True
+    body = admin.client.get(admin.url(PAGE)).content.decode()
+    assert 'data-say="견적 문의 켰습니다"' in body
+    assert '<span class="sc-badge sc-badge--success">켜짐</span>' in body
+    assert '<dt>Reply-To</dt><dd class="ax-mono">help@example.com</dd>' in body
+
+
+def test_bad_addresses_are_field_errors_and_nothing_saved(admin: Seat) -> None:
+    r = _post(admin, "mail_save", inquiry="help@", staff="kim@example.com\n이상한값")
+    body = r.content.decode()
+    assert r.status_code == 400
+    assert 'id="ml-quote_mail-inq-m" role="alert">메일 주소 꼴이 아닙니다.</p>' in body
+    assert "메일 주소 꼴이 아닙니다. 이상한값" in body
+    assert (
+        'aria-describedby="ml-quote_mail-staff-m" aria-invalid="true">kim@example.com\n이상한값'
+        in body
+    )
+    assert _settings(admin).staff_addresses == []
+
+
+def test_scenario_13_off_and_reissue(admin: Seat) -> None:
+    _post(admin, "mail_save", inquiry="help@example.com")
+    _post(admin, "mail_switch", on="1")
+    old = _address(admin)
+    body = admin.client.get(admin.url(PAGE)).content.decode()
+    assert "<strong>되돌릴 수 없습니다.</strong>" in body
+    assert 'data-open="ml-quote_mail-reissue" aria-haspopup="dialog">다시 발급</button>' in body
+    assert "confirm(" not in body
+
+    r = _post(admin, "mail_reissue")
+    assert r.status_code == 303
+    new = _address(admin)
+    assert new != old and new.startswith("alpha-")
+    with with_tenant(admin.tenant):
+        assert InboundAddress.objects.get(address=old).retired_at is not None
+    body = admin.client.get(admin.url(PAGE)).content.decode()
+    assert f"새 받는 주소를 발급했습니다. {new}" in body and f'data-copy="{new}"' in body
+
+    _post(admin, "mail_switch", on="0")
+    assert _settings(admin).enabled is False
+
+
+def test_filtered_last_7_days_shown_while_off(admin: Seat) -> None:
+    with with_tenant(admin.tenant):
+        FilteredMail.objects.create(
+            flow=KEY, reason=Reason.OFF, sender_hash="4c1b" + "0" * 57 + "7e9"
+        )
+        FilteredMail.objects.create(flow=KEY, reason=Reason.SPAM, sender_hash="f" * 64)
+        FilteredMail.objects.filter(reason=Reason.SPAM).update(at=now() - timedelta(days=8))
+    body = admin.client.get(admin.url(PAGE)).content.decode()
+    assert "걸러낸 메일 1&nbsp;" in body
+    assert '<td>꺼짐</td><td class="ax-mono">4c1b…7e9</td>' in body
+    assert "스팸" not in body
+
+
+def test_staff_cannot_open_and_other_tenant_sees_nothing(admin: Seat) -> None:
+    old = _address(admin)
+    staff = seat("alpha", role="staff")
+    assert staff.client.get(staff.url(PAGE)).status_code == 403
+    assert _post(staff, "mail_reissue").status_code == 403
+
+    other = seat("bravo", role="admin")
+    body = other.client.get(other.url(PAGE)).content.decode()
+    assert "견적 문의" not in body and old not in body
+    assert _post(other, "mail_reissue").status_code == 404
+    assert _post(other, "mail_switch", on="0").status_code == 404
+    assert _address(admin) == old

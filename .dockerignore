@@ -8,6 +8,8 @@
 !intake
 !orders
 !connector
+!slack
 !axhelper
+!mailgate
 **/__pycache__
 **/tests

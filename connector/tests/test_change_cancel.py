@@ -14,6 +14,7 @@ from axhelper.excel import FakeExcel, SheetMap
 from axhelper.loop import Helper
 from connector.fake_helper import LocalServer
 from connector.models import Job, Write
+from connector.testing import job_of
 from intake.models import LedgerEntry, Message
 from orders import reference
 from orders.models import OrderLine
@@ -286,7 +287,7 @@ def test_change_of_row_gone_from_excel_is_missing_not_appended(
     with with_tenant(a.tenant):
         write = Write.objects.get()
         assert write.status == "mismatch"
-        assert write.job.result == {"missing": ["XL1"]}
+        assert job_of(write).result == {"missing": ["XL1"]}
     page = a.client.get(a.url("writes/")).content.decode()
     assert "엑셀에서 줄을 찾지 못해 쓰지 않았습니다." in page
 
@@ -298,7 +299,7 @@ def test_cancel_of_row_gone_from_excel_is_missing_not_appended(
     excel = _vanished(a, "[박말순] [오전 9:00] 석회고토 취소해주세요")
     assert list(excel.tabs["주문장부"]) == [1]
     with with_tenant(a.tenant):
-        assert Write.objects.get().job.result == {"missing": ["XL1"]}
+        assert job_of(Write.objects.get()).result == {"missing": ["XL1"]}
 
 
 def test_change_of_written_row_gone_from_excel_and_copy_is_missing(
@@ -319,13 +320,13 @@ def test_change_of_written_row_gone_from_excel_and_copy_is_missing(
     with with_tenant(a.tenant):
         line_id = OrderLine.objects.values_list("ref", flat=True).get()
         write = Write.objects.get(message=change)
-        assert write.job.payload["lines"][0]["update_only"] is True
+        assert job_of(write).payload["lines"][0]["update_only"] is True
     with use_clock(FixedClock(T0 + timedelta(minutes=4))):
         assert helper.tick() == 1
     assert list(excel.tabs["주문장부"]) == [1]
     with with_tenant(a.tenant):
         write.refresh_from_db()
         assert write.status == "mismatch"
-        assert write.job.result == {"missing": [line_id]}
+        assert job_of(write).result == {"missing": [line_id]}
     page = a.client.get(a.url("writes/")).content.decode()
     assert "엑셀에서 줄을 찾지 못해 쓰지 않았습니다." in page

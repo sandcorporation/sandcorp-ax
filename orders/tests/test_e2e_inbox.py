@@ -125,6 +125,13 @@ def test_keyboard_only_hold_drop_restore(page: Page, live_server: LiveServer, st
         _press(page, draft.get_by_role("button", name="버리기"))
     expect(page.get_by_role("heading", level=2, name="확인할 주문이 없습니다")).to_be_focused()
 
+    _press(page, queue.get_by_text("버림 2"))  # 모두 버린 묶음도 되살린다(#125)
+    page.keyboard.press("Tab")
+    expect(queue.get_by_role("button", name="1번 선우길 되살리기")).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(page.get_by_role("heading", level=2, name="1번선우길")).to_be_visible()
+    _no_side_scroll(page)
+
 
 def test_keyboard_only_manual_excel_close(page: Page, live_server: LiveServer, staff: Seat) -> None:
     assert staff.client.post(staff.url(), {"text": BATCH}).status_code == 303
@@ -279,3 +286,55 @@ def test_picking_customer_shows_its_open_orders_at_once(
     expect(links.get_by_role("checkbox")).to_have_count(1)
     expect(links).to_contain_text("후보 1건")
     expect(links.get_by_text("연결할 미출고 주문이 없음")).to_be_hidden()
+
+
+def test_change_without_open_orders_switches_to_new_order_by_keyboard(
+    page: Page, live_server: LiveServer, staff: Seat
+) -> None:
+    staff.client.post(staff.url(), {"text": "[박말순] [오전 9:00] 상토 사십포로 바꿔줘요"})
+    _login(page, live_server, staff)
+    page.goto(staff.url())
+    card = page.get_by_role("form", name="초안")
+    links = card.get_by_role("group", name=re.compile("^기존 주문"))
+    expect(links).to_contain_text("연결할 미출고 주문이 없음")
+    ok = card.get_by_role("button", name=re.compile("^원래 주문에 적용"))
+    expect(ok).to_be_visible()
+
+    _press(page, links.get_by_role("button", name="새 주문으로 바꾸기"))
+    kind = card.get_by_role("combobox", name="처리")
+    expect(kind).to_have_value("order")
+    expect(kind).to_be_focused()
+    expect(links).to_be_hidden()
+    expect(card.get_by_role("button", name=re.compile("^확인"))).to_be_visible()
+
+    kind.select_option("change")  # 처리를 고르기만 해도 단추 글이 바로 바뀐다
+    expect(ok).to_be_visible()
+
+
+def test_keyboard_open_from_list_focuses_case_title(
+    page: Page, live_server: LiveServer, staff: Seat
+) -> None:
+    staff.client.post(staff.url(), {"text": BATCH})
+    _login(page, live_server, staff)
+    page.goto(staff.url())
+    _press(page, page.get_by_role("link", name=re.compile("^2번 반영순")))
+    title = page.get_by_role("heading", level=2, name="2번반영순")
+    expect(title).to_be_focused()
+    page.keyboard.press("Tab")
+    expect(
+        page.get_by_role("form", name="초안").get_by_role("combobox", name="처리")
+    ).to_be_focused()
+
+
+def test_keyboard_opens_held_case_from_handoffs_with_focus_on_title(
+    page: Page, live_server: LiveServer, staff: Seat
+) -> None:
+    staff.client.post(staff.url(), {"text": BATCH})
+    _login(page, live_server, staff)
+    page.goto(staff.url())
+    _press(page, page.get_by_role("form", name="초안").get_by_role("button", name="보류"))
+    expect(page.get_by_role("heading", level=2, name="2번반영순")).to_be_focused()
+
+    page.goto(staff.url("handoffs/"))
+    _press(page, page.get_by_role("link", name="1번 선우길"))
+    expect(page.get_by_role("heading", level=2, name="1번선우길")).to_be_focused()

@@ -15,6 +15,10 @@ PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
 TEST_ISSUER = "https://idp.example.test"
 AX_HELPER_ISSUER = "https://machines.example.test"
 AX_FAKE_HELPER = True
+AX_MAIL_SERVICE = "fake"
+AX_MAIL_INBOUND_DOMAIN = "in.example.test"
+AX_MAIL_FROM = "reply@example.test"
+AX_MAIL_CONFIRM_HOSTS = ("mail-settings.example.com",)  # 가짜 전달 확인 링크
 HELPER_AUDIENCE = "https://ax.example.test/helper/"
 
 SANDCORP_KIT = {
@@ -43,10 +47,31 @@ SANDCORP_KIT = {
         },
     },
     "OUTBOUND": {"ALLOW": []},
-    # 저장소 바인딩 없음 → 시험에서는 메모리 fake.
-    "SLOTS": {},
-    "ADAPTERS": {},
-    "AI": {**SANDCORP_KIT["AI"], "ROUTES": {"orders.fill": ["fake:test-model"]}},
+    "SLACK": {
+        **SANDCORP_KIT["SLACK"],
+        "SIGNING_SECRET": "test-only-slack-signing-secret",
+        "REDIRECT_URI": "https://ax.example.test/kit/slack/oauth/callback/",
+    },
+    "MAILBOX": {
+        "REDIRECT_URI": "https://ax.example.test/kit/mailbox/oauth/callback/",
+        "RETURN_URL": "https://ax.example.test/mailbox/back/",
+    },
+    # 저장소 바인딩 없음 → 시험에서는 메모리 fake. Slack·메일·메일함은 가짜 어댑터.
+    "SLOTS": {"slack.api": "fake", "mailgate.service": "fake", "mailbox.provider": "fake"},
+    "ADAPTERS": {
+        "mailgate.service": {
+            "fake": {
+                "default": {
+                    "ID": "ax-mail-fake",
+                    "OPTIONS": {"WEBHOOK_SECRET": "test-only-mail-webhook-secret"},
+                }
+            }
+        }
+    },
+    "AI": {
+        **SANDCORP_KIT["AI"],
+        "ROUTES": {"orders.fill": ["fake:test-model"], "intake.config_fill": ["fake:test-model"]},
+    },
     "USAGE": {"PRICES": {"fake:test-model": {"input": "1", "output": "1", "cached": "1"}}},
 }
 

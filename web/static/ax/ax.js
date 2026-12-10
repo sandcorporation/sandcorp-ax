@@ -28,6 +28,18 @@ document.addEventListener("change", (event) => {
   for (const box of select.form.querySelectorAll("[data-kinds]")) {
     box.hidden = box.disabled = !box.dataset.kinds.split(" ").includes(select.value);
   }
+  const ok = select.form.querySelector("[data-ok-labels]");
+  if (ok) ok.querySelector("[data-ok-text]").textContent = JSON.parse(ok.dataset.okLabels)[select.value] || "확인";
+});
+
+// 처리 바꾸기 단추(data-set-kind): 처리 칸을 그 값으로 바꾼다(위 change 처리가 칸·단추 글을 맞춘다).
+document.addEventListener("click", (event) => {
+  const button = event.target instanceof Element && event.target.closest("[data-set-kind]");
+  if (!button || !button.form) return;
+  const select = button.form.querySelector('select[name="kind"]');
+  select.value = button.dataset.setKind;
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+  select.focus();
 });
 
 // 거래처를 고르면 「기존 주문」 후보를 그 거래처의 것으로 바로 바꾼다(고르기 전엔 거래처 후보들).
@@ -87,4 +99,38 @@ document.addEventListener("click", (event) => {
   if (!opener) return;
   const drawer = document.getElementById(opener.dataset.open);
   if (drawer instanceof HTMLDialogElement) drawer.showModal();
+});
+
+// 복사 단추(data-copy): 값을 클립보드에 넣고 화면 낭독기에 「복사했습니다」.
+document.addEventListener("click", async (event) => {
+  const button = event.target instanceof Element && event.target.closest("[data-copy]");
+  if (!button) return;
+  try {
+    await navigator.clipboard.writeText(button.dataset.copy);
+  } catch {
+    // 클립보드를 못 써도 값은 화면에 있다.
+  }
+  const live = document.querySelector("[data-say]");
+  if (live) {
+    live.textContent = "";
+    requestAnimationFrame(() => {
+      live.textContent = "복사했습니다";
+    });
+  }
+  button.textContent = "복사함";
+});
+
+// 받기 경로를 바꾸면 그 경로에만 쓰는 칸(data-route — 연결 메일함의 폴더)을 바로 보이거나 숨긴다.
+// 스크립트가 없으면 칸은 늘 보여 한 번 저장으로 끝난다.
+const showRouteFields = (form) => {
+  const picked = form.querySelector('input[name="mail_route"]:checked');
+  if (!picked) return;
+  for (const box of form.querySelectorAll("[data-route]")) box.hidden = box.dataset.route !== picked.value;
+};
+document.addEventListener("change", (event) => {
+  const input = event.target;
+  if (input instanceof HTMLInputElement && input.name === "mail_route" && input.form) showRouteFields(input.form);
+});
+document.addEventListener("DOMContentLoaded", () => {
+  for (const box of document.querySelectorAll("[data-route]")) if (box.closest("form")) showRouteFields(box.closest("form"));
 });

@@ -1,0 +1,21 @@
+{% extends "web/plain.html" %}
+{% block title %}{{ d.name }} · {{ tenant.name }} · AX{% endblock %}
+{% block main %}
+<div class="sc-page-head"><div><h1 class="sc-page-head-title">업무 정의</h1><p class="sc-page-head-sub">{{ tenant.name }}</p></div></div>
+<p role="status" aria-live="polite" class="sc-field-hint">{{ saved }}</p>
+<div class="ax-cols">
+<section class="sc-panel" aria-labelledby="df-h">
+<div class="sc-panel-section"><h2 class="sc-panel-title" id="df-h">{{ d.name }}</h2> {% if settings.enabled %}<span class="sc-badge sc-badge--success">켜짐</span>{% else %}<span class="sc-badge sc-badge--neutral">꺼짐</span>{% endif %}</div>
+<div class="sc-panel-section"><dl class="ax-kv">
+<dt>키</dt><dd class="ax-mono">{{ d.key }}</dd>
+<dt>받는 곳</dt><dd>{{ source }}</dd>
+<dt>보내는 곳</dt><dd>{{ target }}</dd>
+<dt>칸</dt><dd>{% for f in d.fields %}{{ f.name }}{% if not forloop.last %} · {% endif %}{% endfor %}</dd>
+{% for f in d.fields %}{% if f.values %}<dt>{{ f.name }} 값</dt><dd>{{ f.values|join:" · " }}</dd>{% endif %}{% endfor %}
+{% if address %}<dt>받는 주소</dt><dd class="ax-mono">{{ address.address }}</dd>{% endif %}
+</dl></div>
+<div class="sc-panel-section"><a class="sc-btn sc-btn--secondary sc-btn--sm" href="{% url 'ops_def_edit' slug=tenant.slug key=d.key %}">정의 고치기</a></div>
+</section>
+{% include "intake/_ops_flows.html" %}
+</div>
+{% endblock %}

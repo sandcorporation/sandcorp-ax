@@ -27,11 +27,16 @@ INSTALLED_APPS = [
     "sandcorp_kit.usage",
     "sandcorp_kit.storage",
     "sandcorp_kit.ai",
+    "sandcorp_kit.jobs",
+    "sandcorp_kit.slack",
+    "sandcorp_kit.mailbox",
     "web",
     "accounts",
     "intake",
     "orders",
     "connector",
+    "mailgate",
+    "slack",
 ]
 
 MIDDLEWARE = [
@@ -122,6 +127,12 @@ ROLES = {
             "flow.manage",
             # 월 AI 비용 한도(키트 `set_limit`) — 설정 화면.
             "usage.manage",
+            # Slack 연결·채널 목록(키트 `kit_slack`) — 흐름 설정 화면.
+            "slack.manage",
+            "slack.read",
+            # 메일 계정 연결(키트 `kit_mailbox`) — 메일 연결 화면.
+            "mailbox.manage",
+            "mailbox.read",
         ],
     },
     "staff": {"name": "직원", "scopes": ["intake.*"]},
@@ -145,6 +156,40 @@ _HELPER_ISSUERS = (
     else []
 )
 
+# 메일 서비스(인바운드 웹훅·답장 보내기). 지금 구현은 가짜(`fake`, 검토 환경) 하나다 — 비우면
+# 웹훅이 닫힌다(404). 가짜는 키트 `ALLOW_FAKE`(`KIT_ALLOW_FAKE`)가 켜진 환경에서만 풀린다.
+AX_MAIL_SERVICE = env.text("MAIL_SERVICE")
+# 받는 주소 도메인 — 업무 정의를 저장할 때 `<slug>-<무작위 8자>@<이 도메인>` 을 발급한다.
+AX_MAIL_INBOUND_DOMAIN = env.text("MAIL_INBOUND_DOMAIN")
+# 답장을 보내는 우리 주소(보낸 이 이름은 고객사 이름).
+AX_MAIL_FROM = env.text("MAIL_FROM")
+# 보낸 이 해시(HMAC) 키. 비우면 `SECRET_KEY` 에서 파생한다.
+AX_MAIL_SENDER_HASH_KEY = env.text("MAIL_SENDER_HASH_KEY")
+# 웹훅 다음 단계: 인바운드는 받는 주소 → 테넌트 → 거름 → 건(`intake.mail_in`), 반송·수신 거부는
+# 답장 상태·막힌 주소(`connector.replies`).
+AX_MAIL_HOOKS = {
+    "inbound": "intake.mail_in.receive",
+    "delivery": "connector.replies.on_delivery",
+}
+_MAIL_SLOTS = {"mailgate.service": AX_MAIL_SERVICE} if AX_MAIL_SERVICE else {}
+_MAIL_ADAPTERS = (
+    {
+        "mailgate.service": {
+            AX_MAIL_SERVICE: {
+                "default": {
+                    "ID": f"ax-mail-{AX_MAIL_SERVICE}",
+                    "OPTIONS": {
+                        "API_KEY": env.text("MAIL_API_KEY"),
+                        "WEBHOOK_SECRET": env.text("MAIL_WEBHOOK_SECRET"),
+                    },
+                }
+            }
+        }
+    }
+    if AX_MAIL_SERVICE
+    else {}
+)
+
 _STORAGE_BACKEND = env.text("STORAGE_BACKEND", "local")
 _STORAGE_OPTIONS = (
     {
@@ -157,6 +202,26 @@ _STORAGE_OPTIONS = (
     if _STORAGE_BACKEND == "s3"
     else {"ROOT": env.text("STORAGE_LOCAL_ROOT", str(BASE_DIR / "var" / "storage"))}
 )
+
+# Slack 앱(키트 `kit_slack`). 값은 배포 쪽 환경 변수 — 저장소에는 이름만 둔다.
+# Slack 앱 쪽 주소: Interactivity `/kit/slack/interactivity/`,
+# OAuth Redirect = SLACK_REDIRECT_URI(`/kit/slack/oauth/callback/`),
+# Event Subscriptions `/kit/slack/events/`(app_uninstalled·tokens_revoked).
+_SLACK_OPTIONS = {
+    "CLIENT_ID": env.text("SLACK_CLIENT_ID"),
+    "CLIENT_SECRET": env.text("SLACK_CLIENT_SECRET"),
+    "API_BASE": env.text("SLACK_API_BASE", "https://slack.com"),
+}
+
+# 메일 계정 연결(키트 `kit_mailbox`, Gmail·Outlook OAuth). 값은 배포 쪽 환경 변수.
+# 공급자 앱에 주소 둘을 등록한다: MAILBOX_REDIRECT_URI(`/kit/mailbox/oauth/callback/`)와
+# MAILBOX_RETURN_URL(`/mailbox/back/` 의 절대 주소 — Microsoft 관리자 동의가 여기로 돌아온다).
+_MAILBOX_OPTIONS = {
+    "GOOGLE_CLIENT_ID": env.text("GOOGLE_CLIENT_ID"),
+    "GOOGLE_CLIENT_SECRET": env.text("GOOGLE_CLIENT_SECRET"),
+    "MICROSOFT_CLIENT_ID": env.text("MICROSOFT_CLIENT_ID"),
+    "MICROSOFT_CLIENT_SECRET": env.text("MICROSOFT_CLIENT_SECRET"),
+}
 
 # AI 후보 모델과 단가(USD/100만 토큰).
 _AI_MODEL = env.text("AI_MODEL", "claude-haiku-5-5")
@@ -190,19 +255,50 @@ SANDCORP_KIT: dict[str, Any] = {
         "DESTINATION": env.text("BACKUP_DESTINATION"),
     },
     # 파서가 비운 칸의 후보(orders.ai). 월 한도는 키트 규칙 `ai.monthly.cost`(테넌트별 값).
-    "AI": {"ROUTES": {"orders.fill": [f"anthropic:{_AI_MODEL}"]}, "MAX_TOKENS": 1024},
+    "AI": {
+        "ROUTES": {
+            "orders.fill": [f"anthropic:{_AI_MODEL}"],
+            "intake.config_fill": [f"anthropic:{_AI_MODEL}"],
+        },
+        "MAX_TOKENS": 1024,
+    },
     "USAGE": {"PRICES": {f"anthropic:{_AI_MODEL}": _AI_PRICE}},
-    "SLOTS": {"storage.backend": _STORAGE_BACKEND},
+    # 가짜 어댑터 허용 — 검토 환경만. 운영에서는 비운다.
+    "ALLOW_FAKE": env.flag("KIT_ALLOW_FAKE"),
+    # 설치가 끝나면 키트 콜백이 이 길로 돌려보낸다(`slack.views.back`).
+    "SLACK": {
+        "SIGNING_SECRET": env.text("SLACK_SIGNING_SECRET"),
+        "REDIRECT_URI": env.text("SLACK_REDIRECT_URI"),
+        "RETURN_URL": "/slack/back/",
+        # 단추 유효기간(게시 시각 기준). 명세의 「2시간」은 카드 알림 재시도를 버리는 시간이다.
+        "STALE_AFTER": "30d",
+    },
+    # 공급자에서 돌아오면 키트 콜백이 이 길로 보낸다(`intake.mailbox_link.back`).
+    "MAILBOX": {
+        "REDIRECT_URI": env.text("MAILBOX_REDIRECT_URI"),
+        "RETURN_URL": env.text("MAILBOX_RETURN_URL"),
+    },
+    "SLOTS": {
+        "storage.backend": _STORAGE_BACKEND,
+        "slack.api": "http",
+        "mailbox.provider": "http",
+        **_MAIL_SLOTS,
+    },
     "ADAPTERS": {
         "storage.backend": {
             _STORAGE_BACKEND: {
                 "default": {"ID": f"ax-{_STORAGE_BACKEND}", "OPTIONS": _STORAGE_OPTIONS}
             }
         },
+        "slack.api": {"http": {"default": {"ID": "ax-slack", "OPTIONS": _SLACK_OPTIONS}}},
+        "mailbox.provider": {
+            "http": {"default": {"ID": "ax-mailbox", "OPTIONS": _MAILBOX_OPTIONS}}
+        },
         "ai.provider": {
             "anthropic": {
                 "default": {"ID": "ax-anthropic", "OPTIONS": {"API_KEY": env.text("AI_API_KEY")}}
             }
         },
+        **_MAIL_ADAPTERS,
     },
 }

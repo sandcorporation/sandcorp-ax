@@ -75,6 +75,7 @@ def test_keyboard_only_limit_change_at_390px(
     page.keyboard.press("Enter")
 
     expect(page.get_by_role("status")).to_have_text("월 AI 한도를 $12.50 로 바꿨습니다.")
+    expect(page.get_by_role("status")).to_be_focused()
     expect(page.get_by_role("definition").filter(has_text="$12.50")).to_have_count(1)
     _no_side_scroll(page)
 

@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from statistics import median
+from typing import Any
 
 from django.contrib.auth.models import AbstractBaseUser
 from django.db import transaction
@@ -12,6 +13,7 @@ from django.utils import timezone
 from sandcorp_kit.core.clock import now
 
 from intake import flows
+from intake.card_hooks import card_changed
 from intake.models import Handoff, LedgerEntry, Message, Paste
 
 
@@ -20,26 +22,45 @@ class AlreadyDecided(Exception):
 
 
 @transaction.atomic
-def receive_paste(text: str, by: AbstractBaseUser) -> Paste:
-    """문맥 테넌트의 흐름이 글을 건마다 나눠 초안을 만든다."""
-    flow = flows.current()
-    paste = Paste.objects.create(text=text, pasted_by_id=by.pk, flow=flow.key)
+def receive_paste(
+    text: str,
+    by: AbstractBaseUser | None,
+    flow: flows.Flow,
+    *,
+    source: str = Paste.Source.PASTE,
+    extra: Mapping[str, Any] | None = None,
+) -> Paste:
+    """그 업무가 글을 건마다 나눠 초안을 만든다. DB 업무면 지금 정의를 묶음에 남긴다.
+
+    메일로 받은 건은 `by` 가 없고(`pasted_by` 빈 값), `extra` 를 초안마다 덮어 둔다(보낸 이 등).
+    """
+    by_id = by.pk if by is not None else None
+    paste = Paste.objects.create(
+        text=text, pasted_by_id=by_id, flow=flow.key, spec=dict(flow.spec), source=source
+    )
     made = flow.drafts(text, timezone.localdate(paste.pasted_at).isoformat())
     for i, (original, draft) in enumerate(made):
-        Message.objects.create(paste=paste, position=i, text=original, draft=draft)
+        Message.objects.create(
+            paste=paste, position=i, text=original, draft={**draft, **(extra or {})}
+        )
     LedgerEntry.objects.create(
         at=paste.pasted_at,
         action=LedgerEntry.Action.PASTED,
-        actor_id=by.pk,
+        actor_id=by_id,
         paste=paste,
-        data={"chars": len(text), "messages": len(made)},
+        data={"chars": len(text), "messages": len(made), "source": source},
     )
     return paste
 
 
 @transaction.atomic
-def confirm(message_id: str, post: QueryDict, by: AbstractBaseUser) -> flows.Confirmed:
-    """확인: 빈 칸이 있으면 흐름이 `flows.Missing` 을 낸다."""
+def confirm(
+    message_id: str, post: QueryDict, by: AbstractBaseUser, *, via: str = "web"
+) -> flows.Confirmed:
+    """확인: 빈 칸이 있으면 흐름이 `flows.Missing` 을 낸다. 원장 줄에 어느 문으로 왔는지(`via`).
+
+    엑셀 쓰기 일감·카드 갱신까지 함께 하려면 `intake.confirming.confirm` 을 쓴다.
+    """
     message = Message.objects.select_for_update().select_related("paste").get(pk=message_id)
     if message.state not in Message.OPEN:
         raise AlreadyDecided(message.state)
@@ -67,6 +88,7 @@ def confirm(message_id: str, post: QueryDict, by: AbstractBaseUser) -> flows.Con
             "writes": result.writes,
             "done": result.done,
             "handoffs": [{"to": h.to, "reason": h.reason} for h in result.handoffs],
+            "via": via,
         },
     )
     return result
@@ -92,6 +114,7 @@ def _step(
     )
     if decided:
         _close_held(message, by)
+    card_changed(message)
 
 
 def _close_held(message: Message, by: AbstractBaseUser) -> None:

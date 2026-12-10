@@ -1,0 +1,145 @@
+"""흐름 설정 메일 칸 e2e: 키보드만으로 경로·연결·폴더·주소 저장, 복사·다시 발급 창,
+390px 가로 스크롤 없음(#89·#103). 받는 주소·직원 주소 도움말은 칸 설명으로 읽힌다(#128).
+연결 메일함을 고르면 연결·폴더 칸이 바로 보여 한 번 저장으로 끝난다(#157).
+켜기 오류 뒤 초점은 문의 주소 칸(#147),
+저장·켜기 뒤엔 누른 단추에 남는다(#130)."""
+
+from __future__ import annotations
+
+from collections.abc import Generator
+
+import pytest
+from playwright.sync_api import Page, expect
+from pytest_django.live_server_helper import LiveServer
+from sandcorp_kit.core.context import with_tenant
+
+from accounts.testing import Seat, seat
+from intake import slack_link
+from intake.models import FlowDef, FlowSettings
+from intake.tests.mailbox_kit import INBOX, connect, providers, with_read
+from intake.tests.slack_fake import FakeSlack
+from mailgate import inbound
+
+pytestmark = [pytest.mark.e2e, pytest.mark.timeout(3, func_only=True)]
+
+
+@pytest.fixture
+def admin(transactional_db: None) -> Generator[Seat]:
+    old = slack_link.use(FakeSlack())
+    with providers() as fakes:
+        who = seat("alpha", role="admin")
+        connect(who, fakes)
+        with_read(who, fakes)
+        with with_tenant(who.tenant):
+            FlowDef.objects.create(
+                key="quote_mail", name="견적 문의", source="mail", target="mail_reply",
+                inlets=["forward", "mailbox"], outlets=["ours"],
+            )  # fmt: skip
+            FlowSettings(flow="quote_mail", enabled=False, mail_route="forward").save()
+            inbound.issue("quote_mail")
+        yield who
+    slack_link.use(old)
+
+
+def test_keyboard_only_mail_panel_at_390px(
+    page: Page, live_server: LiveServer, admin: Seat
+) -> None:
+    page.context.add_cookies(
+        [{"name": "sessionid", "value": admin.client.cookies["sessionid"].value,
+          "url": live_server.url}]
+    )  # fmt: skip
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(admin.url("settings/flow/"))
+    page.wait_for_load_state("load")
+    wide = page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
+    assert wide <= 0, f"가로 스크롤 {wide}px"
+
+    forward = "문의 주소로 온 메일을 이 주소로 자동 전달"
+    for box in (
+        page.get_by_role("group", name="받는 주소"),
+        page.get_by_role("button", name="받는 주소 복사"),
+    ):
+        expect(box).to_have_accessible_description(forward)
+    form = page.get_by_role("form", name="견적 문의 경로·주소")
+    expect(form.get_by_role("textbox", name="문의 주소")).to_have_accessible_description(
+        "고객이 문의를 보내는 주소"
+    )
+    expect(form.get_by_role("textbox", name="직원 주소")).to_have_accessible_description(
+        "한 줄에 하나 · 이 주소에서 전달한 메일은 고객 칸 없이 건이 됨"
+    )
+    folder = form.get_by_role("combobox", name="폴더")
+    expect(folder).to_be_hidden()  # 전달 웹훅으로 받는 동안
+    form.get_by_role("radio", name="전달 웹훅").focus()
+    page.keyboard.press("ArrowDown")
+    expect(form.get_by_role("radio", name="연결 메일함")).to_be_focused()
+    expect(form.get_by_role("radio", name="연결 메일함")).to_be_checked()
+    expect(folder).to_be_visible()  # 고른 자리에서 바로 — 저장 실패를 거치지 않는다(#157)
+    page.keyboard.press("Tab")
+    expect(form.get_by_role("radio", name="우리 발송 주소")).to_be_focused()
+    page.keyboard.press("Tab")
+    connection = form.get_by_role("combobox", name="연결")
+    expect(connection).to_be_focused()
+    expect(connection).to_have_accessible_description("보내기 · 받기")  # 하나뿐인 연결을 골라 둠
+    page.keyboard.press("Tab")
+    expect(folder).to_be_focused()
+    page.keyboard.press("ArrowDown")
+    page.keyboard.press("Tab")
+    expect(
+        form.get_by_role("checkbox", name="To·Cc·Delivered-To 에 문의 주소가 있는 메일만")
+    ).to_be_focused()
+    page.keyboard.press("Tab")
+    expect(form.get_by_role("textbox", name="문의 주소")).to_be_focused()
+    page.keyboard.type("help@example.com")
+    page.keyboard.press("Tab")
+    expect(form.get_by_role("textbox", name="직원 주소")).to_be_focused()
+    page.keyboard.type("kim@example.com")
+    page.keyboard.press("Tab")
+    expect(form.get_by_role("button", name="저장")).to_be_focused()
+    page.keyboard.press("Enter")  # 저장 한 번
+    expect(page.locator(".sc-savebar-text")).to_have_text("저장했습니다")
+    expect(form.get_by_role("radio", name="연결 메일함")).to_be_checked()  # 저장 뒤 다시 그린 화면
+    expect(form.get_by_role("combobox", name="폴더")).to_have_value(INBOX)
+    expect(page.get_by_role("group", name="받는 주소")).to_have_accessible_description(
+        "연결 메일함으로 받는 동안은 쓰지 않음"
+    )
+    wide = page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
+    assert wide <= 0, f"가로 스크롤 {wide}px"
+
+    page.get_by_role("button", name="받는 주소 복사").focus()
+    page.keyboard.press("Enter")
+    expect(page.locator("[data-say]")).to_have_text("복사했습니다")
+    page.keyboard.press("Tab")
+    expect(page.get_by_role("button", name="다시 발급")).to_be_focused()
+    page.keyboard.press("Enter")
+    dialog = page.get_by_role("dialog", name="받는 주소를 다시 발급할까요?")
+    expect(dialog).to_be_visible()
+    expect(dialog.get_by_role("button", name="취소")).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(dialog).to_be_hidden()
+
+
+def test_keyboard_focus_stays_after_switch_and_save(
+    page: Page, live_server: LiveServer, admin: Seat
+) -> None:
+    page.context.add_cookies(
+        [{"name": "sessionid", "value": admin.client.cookies["sessionid"].value,
+          "url": live_server.url}]
+    )  # fmt: skip
+    page.goto(admin.url("settings/flow/"))
+    page.get_by_role("button", name="켜기").focus()
+    page.keyboard.press("Enter")  # 문의 주소 없이 켜기 → 오류
+    form = page.get_by_role("form", name="견적 문의 경로·주소")
+    inquiry = form.get_by_role("textbox", name="문의 주소")
+    expect(inquiry).to_be_focused()
+    expect(inquiry).to_have_accessible_description("켜려면 문의 주소가 있어야 합니다.")
+
+    page.keyboard.type("help@example.com")
+    form.get_by_role("button", name="저장").focus()
+    page.keyboard.press("Enter")
+    expect(page.locator(".sc-savebar-text")).to_have_text("저장했습니다")
+    expect(form.get_by_role("button", name="저장")).to_be_focused()
+
+    page.get_by_role("button", name="켜기").focus()
+    page.keyboard.press("Enter")
+    expect(page.locator(".sc-savebar-text")).to_have_text("견적 문의 켰습니다")
+    expect(page.get_by_role("button", name="끄기")).to_be_focused()

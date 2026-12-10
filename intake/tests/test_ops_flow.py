@@ -23,15 +23,17 @@ def test_flow_off_closes_paste_only_for_that_tenant(two_tenants: tuple[Seat, Sea
     r = ops.post("/ops/tenants/alpha/flow/", {"ai_enabled": "on", "ai_skip": ["qty"]})
     assert r.status_code == 303
     with with_tenant(a.tenant):
-        flow = FlowSettings.current()
+        flow = FlowSettings.current("orders")
         assert (flow.enabled, flow.ai_enabled, flow.ai_skip) == (False, True, ["qty"])
 
-    page = a.client.get(a.url())
+    page = a.client.get(a.url("w/orders/"))
     assert "흐름이 꺼져 있습니다." in page.content.decode()
+    assert a.client.post(a.url("w/orders/"), {"text": "[선우길] 상토 두포"}).status_code == 409
+    assert "켜진 업무가 없습니다" in a.client.get(a.url()).content.decode()  # 키 없는 옛 주소
     assert a.client.post(a.url(), {"text": "[선우길] 상토 두포"}).status_code == 409
     assert "흐름이 꺼져 있습니다." not in b.client.get(b.url()).content.decode()
 
-    ops.post("/ops/tenants/alpha/flow/", {"enabled": "on"})
+    ops.post("/ops/tenants/alpha/flow/orders/", {"enabled": "on"})
     assert "흐름이 꺼져 있습니다." not in a.client.get(a.url()).content.decode()
 
 

@@ -1,0 +1,360 @@
+"""흐름 설정의 메일 업무 칸 문맥(업무마다 하나): 켜기, 받는 주소, 경로, 메일 연결·폴더·필터,
+문의·직원 주소, 걸러낸 메일, 답장. 경로는 업무 정의가 허용한 길만 보인다.
+
+POST 동작은 `intake.flow_settings.ACTIONS` 에 있다. 폼마다 `flow`(업무 키)를 싣는다.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+
+from django.conf import settings as conf
+from django.core.exceptions import ValidationError
+from django.core.validators import validate_email
+from django.http import Http404
+from sandcorp_kit.core.context import current_tenant
+from sandcorp_kit.mailbox.models import MailConnection
+
+from intake import mailbox_link
+from intake.mailbox_link import Connection, Folder, Folders
+from intake.models import FlowDef, FlowSettings
+from mailgate import inbound
+from mailgate import service as mail
+from mailgate.models import FilteredMail, ForwardingConfirmation, InboundAddress
+from mailgate.triage import DAILY_LIMIT, Reason
+
+KEEP_DAYS = 90
+NEED_INQUIRY = "켜려면 문의 주소가 있어야 합니다."
+BAD_ADDRESS = "메일 주소 꼴이 아닙니다."
+_SPLIT = re.compile(r"[\s,;]+")
+NO_CONNECTION = "메일 연결이 없습니다"
+GMAIL_SEND_ONLY = "Gmail 연결은 보내기만 됩니다"
+
+
+@dataclass(frozen=True, slots=True)
+class FilteredRow:
+    at: object
+    reason: str
+    sender: str  # 해시 앞뒤 몇 자
+
+
+@dataclass(frozen=True, slots=True)
+class RouteChoice:
+    value: str
+    label: str
+
+
+# 메일 칸 폼 이름을 화면에 그리는 순서로(오류 초점은 이 중 첫 칸).
+FIELD_ORDER = ("mail_route", "reply_route", "mailbox", "folder", "inquiry", "staff")
+
+
+@dataclass
+class MailPanel:
+    d: FlowDef
+    settings: FlowSettings
+    address: InboundAddress | None
+    filtered: list[FilteredRow]
+    inquiry: str
+    staff: str  # 줄마다 주소 하나
+    confirmation: ForwardingConfirmation | None = None
+    mail_route: str = ""
+    reply_route: str = ""
+    mailbox_id: str = ""
+    folder_id: str = ""
+    inquiry_only: bool = True
+    connections: list[Connection] = field(default_factory=list)
+    stale_forward: int = 0  # 옛 받는 주소로 온 메일 수(7일)
+    errors: dict[str, str] = field(default_factory=dict)
+    notice: object = None  # 공급자에서 돌아온 결과(`mailbox_page.Notice`)
+    focus_folder: bool = False
+
+    @property
+    def error_focus(self) -> str:
+        """저장·켜기를 못 했을 때 초점이 갈 칸 — 오류가 있는 첫 칸(화면 순서, 폼 이름)."""
+        return next((k for k in FIELD_ORDER if k in self.errors), "")
+
+    @property
+    def focus_route(self) -> str:
+        """경로 칸 오류면 초점이 갈 라디오 값 — 고른 길, 없으면 첫 길."""
+        name = self.error_focus
+        choices = {"mail_route": self.inlets, "reply_route": self.outlets}.get(name, [])
+        values = [c.value for c in choices]
+        chosen = self.mail_route if name == "mail_route" else self.reply_route
+        return chosen if chosen in values else (values[0] if values else "")
+
+    @property
+    def focus_switch(self) -> str:
+        """켜기·끄기 뒤 알림의 `focus` — 같은 업무 칸의 켜기·끄기 단추로."""
+        return focus_of("mail_switch", self.d.key)
+
+    @property
+    def focus_save(self) -> str:
+        return focus_of("mail_save", self.d.key)
+
+    @property
+    def focus_reissue(self) -> str:
+        return focus_of("mail_reissue", self.d.key)
+
+    @property
+    def chosen(self) -> Connection | None:
+        return next((c for c in self.connections if c.id == self.mailbox_id), None)
+
+    @property
+    def offers_mailbox(self) -> bool:
+        """허용 경로에 메일 연결(받기 `mailbox`·보내기 `customer`)이 있나."""
+        return "mailbox" in self.d.inlets or any(c.value == "customer" for c in self.outlets)
+
+    @property
+    def offers_inlet(self) -> bool:
+        """받기 경로에 연결 메일함이 있나 — 있으면 폴더 칸을 늘 그린다(경로를 고른 자리에서 바로
+        쓰게, 스크립트는 다른 경로일 때 숨기기만 한다)."""
+        return "mailbox" in self.d.inlets
+
+    @property
+    def uses_mailbox(self) -> bool:
+        return self.mail_route == "mailbox" or self.reply_route == "customer"
+
+    @property
+    def inlet_block(self) -> str:
+        """받기 `mailbox` 를 고를 수 없는 까닭(이미 골라 둔 것은 막지 않는다)."""
+        if self.mail_route == "mailbox":
+            return ""
+        if not self.connections:
+            return NO_CONNECTION
+        c = self.chosen
+        return GMAIL_SEND_ONLY if c and c.provider == "google" else ""
+
+    @property
+    def outlet_block(self) -> str:
+        return "" if self.reply_route == "customer" or self.connections else NO_CONNECTION
+
+    @property
+    def needs_read(self) -> bool:
+        """받기 `mailbox` 를 고른 Outlook 연결이 보내기만 허락받았나 — [받기 권한 더하기]."""
+        c = self.chosen
+        return bool(c and c.provider == "microsoft" and not c.can_read)
+
+    @property
+    def broken(self) -> bool:
+        """고른 연결이 끊겨 다시 연결해야 하나 — 폴더 목록을 못 읽어 저장한 폴더만 보인다."""
+        c = self.chosen
+        return bool(c and c.state != "connected")
+
+    @property
+    def folders(self) -> Folders:
+        c = self.chosen
+        if c and self.broken:
+            return folder_choices(self.settings, c)
+        if not (c and c.provider == "microsoft" and c.can_read):
+            return Folders()
+        return mailbox_link.folders(c.id)
+
+    @property
+    def sent_account(self) -> str:
+        """답장의 보낸 계정."""
+        return _sender(self.reply_route, self.chosen)
+
+    @property
+    def inlets(self) -> list[RouteChoice]:
+        """업무 정의가 허용한 받기 경로."""
+        return allowed(self.d)[0]
+
+    @property
+    def outlets(self) -> list[RouteChoice]:
+        """업무 정의가 허용한 보내기 경로(메일로 답하는 업무만)."""
+        return allowed(self.d)[1]
+
+    @property
+    def reply(self) -> list[tuple[str, str, bool]]:
+        """「답장」 보기 전용 (라벨, 값, 고정폭)."""
+        return [
+            ("보낸 이 이름", current_tenant().name, False),
+            ("보낸 계정", self.sent_account, True),
+            ("Reply-To", self.settings.inquiry_address or "—", True),
+            ("하루 상한", f"{DAILY_LIMIT}통", False),
+            ("본문 보관", f"{KEEP_DAYS}일", False),
+        ]
+
+
+def focus_of(action: str, key: str) -> str:
+    """메일 칸 동작 뒤 초점 자리 이름(`shell.notify` 의 `focus`)."""
+    return f"{action}:{key}"
+
+
+def _label(reason: str) -> str:
+    try:
+        return Reason(reason).label
+    except ValueError:
+        return reason
+
+
+def _short(digest: str) -> str:
+    return f"{digest[:4]}…{digest[-3:]}" if len(digest) > 8 else digest
+
+
+def _rows(found: list[FilteredMail]) -> list[FilteredRow]:
+    return [FilteredRow(f.at, _label(f.reason), _short(f.sender_hash)) for f in found]
+
+
+def allowed(d: FlowDef) -> tuple[list[RouteChoice], list[RouteChoice]]:
+    """(허용 받기 경로, 허용 보내기 경로). 보내기는 메일로 답하는 업무만."""
+    ins = [RouteChoice(k, mail.INLET_LABELS.get(k, k)) for k in d.inlets]
+    outs = (
+        [RouteChoice(k, mail.OUTLET_LABELS.get(k, k)) for k in d.outlets]
+        if d.target == FlowDef.Target.MAIL_REPLY
+        else []
+    )
+    return ins, outs
+
+
+def check_routes(d: FlowDef, mail_route: str, reply_route: str) -> dict[str, str]:
+    """고른 경로가 업무 정의가 허용한 것인지. 칸 오류(폼 이름 → 말)."""
+    ins, outs = allowed(d)
+    errors = {}
+    if ins and mail_route not in {c.value for c in ins}:
+        errors["mail_route"] = "받기 경로를 고르세요."
+    if outs and reply_route not in {c.value for c in outs}:
+        errors["reply_route"] = "보내기 경로를 고르세요."
+    return errors
+
+
+def folder_choices(saved: FlowSettings, c: Connection) -> Folders:
+    """받을 폴더 후보. 연결이 끊겨 목록을 못 읽으면 그 연결로 저장해 둔 폴더 하나 — 다시 연결하면
+    그 폴더에서 다시 받으니 설정을 잃은 것이 아니다."""
+    if c.state == "connected":
+        return mailbox_link.folders(c.id)
+    if saved.mailbox_id == c.id and saved.mailbox_folder_id:
+        return Folders([Folder(saved.mailbox_folder_id, saved.mailbox_folder_name)])
+    return Folders()
+
+
+def check_mailbox(
+    flow_key: str, mail_route: str, reply_route: str, mailbox_id: str, folder_id: str
+) -> tuple[dict[str, str], Folder | None]:
+    """메일 연결·폴더 칸 오류와 고른 폴더. 메일 연결 길을 안 쓰면 검사하지 않는다."""
+    if mail_route != "mailbox" and reply_route != "customer":
+        return {}, None
+    c = mailbox_link.find(mailbox_id)
+    if c is None:
+        return {"mailbox": "메일 연결을 고르세요."}, None
+    if mail_route != "mailbox":
+        return {}, None
+    if c.provider == "google":
+        return {"mail_route": "Gmail 연결은 받는 곳으로 고를 수 없습니다. 보내기만 됩니다."}, None
+    if not c.can_read:
+        return {"mail_route": "받기 권한을 더해야 합니다."}, None
+    choices = folder_choices(FlowSettings.current(flow_key), c)
+    folder = next((f for f in choices if f.id == folder_id), None)
+    if folder is None:
+        return {"folder": "폴더를 고르세요."}, None
+    same = FlowSettings.objects.filter(mailbox_id=c.id, mailbox_folder_id=folder.id)
+    taken = same.filter(mail_route="mailbox").exclude(flow=flow_key).first()
+    if taken:
+        other = FlowDef.objects.filter(key=taken.flow).values_list("name", flat=True).first()
+        return {"folder": f"다른 업무가 쓰고 있습니다 ({other or taken.flow})."}, None
+    return {}, folder
+
+
+def _sender(reply_route: str, c: Connection | None) -> str:
+    if reply_route == "customer":
+        return f"{c.address} · {c.label}" if c else "—"
+    return conf.AX_MAIL_FROM or "—"
+
+
+def reply_sender(route: str, account: str, connection_id: str) -> str:
+    """답장 한 판을 보낸 계정 — 판에 적힌 길·계정(`ReplyMail`). 연결이면 「주소 · Outlook」."""
+    if route != "customer":
+        return conf.AX_MAIL_FROM or "—"
+    line = MailConnection.objects.filter(pk=connection_id).first() if connection_id else None
+    label = next(
+        (v for k, v in mailbox_link.PROVIDER_LABELS.items() if line and k == line.provider), ""
+    )
+    return " · ".join(filter(None, (account or "—", label)))
+
+
+def mail_flow(key: str) -> tuple[FlowDef, FlowSettings]:
+    """문맥 테넌트의 메일로 받는 DB 업무. 없으면(다른 테넌트 키 포함) 404."""
+    d = FlowDef.objects.filter(key=key, source=FlowDef.Source.MAIL).first() if key else None
+    if d is None:
+        raise Http404
+    return d, FlowSettings.current(d.key)
+
+
+def _default(route: str, choices: list[RouteChoice]) -> str:
+    """아직 안 골랐으면(또는 허용에서 빠졌으면) 허용된 첫 길을 골라 둔다."""
+    values = [c.value for c in choices]
+    return route if route in values else (values[0] if values else "")
+
+
+def _preselect(connections: list[Connection]) -> str:
+    """아직 연결을 안 골랐을 때 골라 둘 연결 — 받기 되는 Outlook, 없으면 연결된 것, 없으면 첫 것.
+    폴더 칸이 고른 자리에서 바로 차도록. 그 연결을 쓰는 경로로 저장할 때만 설정에 남는다."""
+    order = sorted(
+        connections,
+        key=lambda c: (c.state != "connected", not (c.provider == "microsoft" and c.can_read)),
+    )
+    return order[0].id if order else ""
+
+
+def panel(d: FlowDef, settings: FlowSettings, draft: Mapping[str, str] | None = None) -> MailPanel:
+    inquiry = settings.inquiry_address
+    staff = "\n".join(settings.staff_addresses)
+    ins, outs = allowed(d)
+    routes = _default(settings.mail_route, ins), _default(settings.reply_route, outs)
+    connections = mailbox_link.connections()
+    mailbox_id = settings.mailbox_id or _preselect(connections)
+    folder_id = settings.mailbox_folder_id
+    only = settings.mailbox_inquiry_only
+    if draft is not None:
+        inquiry, staff = draft.get("inquiry", ""), draft.get("staff", "")
+        routes = draft.get("mail_route", routes[0]), draft.get("reply_route", routes[1])
+        # 폴더 칸이 꺼져(목록 없음) 안 실려 왔으면 저장된 폴더를 그대로 둔다
+        mailbox_id, folder_id = draft.get("mailbox", ""), draft.get("folder", folder_id)
+        only = "inquiry_only" in draft
+    filtered = inbound.recent_filtered(d.key)
+    return MailPanel(
+        d,
+        settings,
+        inbound.active(d.key),
+        _rows(filtered),
+        inquiry,
+        staff,
+        inbound.last_confirmation(d.key),
+        *routes,
+        mailbox_id,
+        folder_id,
+        only,
+        connections=connections,
+        stale_forward=sum(f.reason == Reason.ROUTE_CHANGED for f in filtered),
+    )
+
+
+def panels(draft_for: str = "", draft: Mapping[str, str] | None = None) -> list[MailPanel]:
+    """메일로 받는 업무마다 칸 하나. `draft_for` 업무 칸은 저장 못 한 값(`draft`)으로."""
+    return [
+        panel(d, FlowSettings.current(d.key), draft if d.key == draft_for else None)
+        for d in FlowDef.objects.filter(source=FlowDef.Source.MAIL)
+    ]
+
+
+def _valid(addr: str) -> bool:
+    try:
+        validate_email(addr)
+    except ValidationError:
+        return False
+    return True
+
+
+def check_addresses(inquiry: str, staff: str) -> tuple[str, list[str], dict[str, str]]:
+    """(문의 주소, 직원 주소 목록, 칸 오류). 주소는 소문자, 직원 주소는 겹침을 뺀다."""
+    errors: dict[str, str] = {}
+    inquiry = inquiry.strip().lower()
+    if inquiry and not _valid(inquiry):
+        errors["inquiry"] = BAD_ADDRESS
+    found = list(dict.fromkeys(a.lower() for a in _SPLIT.split(staff) if a))
+    bad = [a for a in found if not _valid(a)]
+    if bad:
+        errors["staff"] = f"{BAD_ADDRESS} {', '.join(bad)}"
+    return inquiry, found, errors

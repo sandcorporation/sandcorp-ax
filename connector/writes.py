@@ -15,9 +15,11 @@ from django.db.models import Q
 from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.errors import Conflict
 
-from connector import jobs, snapshots
+from connector import jobs, replies, snapshots
 from connector.models import Job, Snapshot, Write
 from intake import flows
+from intake.card_hooks import card_changed
+from intake.config_flow import ConfigFlow
 from intake.models import LedgerEntry, Message
 
 W = Write.Status
@@ -63,6 +65,8 @@ def enqueue(message_id: str) -> Write | None:
     if entry is None or entry.message is None or not ids:
         return None
     flow = flows.of(entry.message)
+    if isinstance(flow, ConfigFlow) and flow.replies:
+        return replies.enqueue(entry.message, flow)
     if not flow.write_sheet:
         return None
     job, duplicated = _job(flow, ids), _duplicated(flow, ids)
@@ -103,13 +107,14 @@ def follow(job: Job) -> None:
     write.status, write.updated_at = status, now()
     write.save(update_fields=["status", "updated_at"])
     _ledger(write, action, None, result=job.result)
+    card_changed(write.message)
 
 
 def _open_write(message_id: str, allowed: tuple[str, ...]) -> Write:
     write = (
         Write.objects.select_for_update()
         .select_related("message__paste")
-        .filter(message_id=message_id)
+        .filter(message_id=message_id, target=Write.Target.EXCEL)
         .first()
     )
     if write is None or write.status not in allowed:
@@ -127,6 +132,7 @@ def resend(message_id: str, by: AbstractBaseUser) -> Write:
     write.job, write.status, write.updated_at = _job(flow, write.lines), W.WAITING, now()
     write.save(update_fields=["job", "status", "updated_at"])
     _ledger(write, LedgerEntry.Action.WRITE_RESENT, by)
+    card_changed(write.message)
     return write
 
 
@@ -134,11 +140,12 @@ def resend(message_id: str, by: AbstractBaseUser) -> Write:
 def manual(message_id: str, by: AbstractBaseUser) -> Write:
     """「엑셀에 직접 넣음」. 도우미가 쓰기 직전 확인 전이면 일감을 닫고, 쓰는 중이면 기다린다."""
     write = _open_write(message_id, OPEN)
-    if write.status == W.WAITING and not jobs.close(write.job_id):
+    if write.status == W.WAITING and write.job_id and not jobs.close(write.job_id):
         raise StillWriting("도우미가 쓰는 중입니다. 결과를 기다립니다.")
     write.status, write.updated_at = W.MANUAL, now()
     write.save(update_fields=["status", "updated_at"])
     _ledger(write, LedgerEntry.Action.WRITE_MANUAL, by)
+    card_changed(write.message)
     return write
 
 
@@ -148,6 +155,22 @@ def manual_lines() -> set[str]:
     for lines in Write.objects.filter(status=W.MANUAL).values_list("lines", flat=True):
         out.update(str(x) for x in lines)
     return out
+
+
+def reason(write: Write) -> str:
+    """쓰기 상태 줄·카드의 이유 한 줄."""
+    result = write.job.result if write.job and isinstance(write.job.result, dict) else {}
+    if write.status == W.FAILED:
+        return str(result.get("error") or "도우미가 쓰지 못했습니다.")
+    if write.status == W.MISMATCH:
+        if result.get("duplicate"):
+            return "엑셀에 겹친 줄이 있어 쓰지 않았습니다."
+        if result.get("missing"):
+            return "엑셀에서 줄을 찾지 못해 쓰지 않았습니다."
+        return "엑셀 줄이 확인한 값과 다릅니다."
+    if write.status == W.MANUAL:
+        return "엑셀에 직접 넣음 · 되돌릴 수 없음"
+    return ""
 
 
 def pending_lines(sheet: str) -> set[str]:
