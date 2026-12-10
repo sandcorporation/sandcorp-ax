@@ -108,6 +108,12 @@ class Card:
         return reason(self.c)
 
     @property
+    def send_only(self) -> bool:
+        """보내기만 허락받은 Outlook 연결 — 받기는 [받기 권한 더하기]로 동의를 한 번 더 지난다."""
+        c = self.c
+        return c.provider == "microsoft" and not c.can_read and c.state == "connected"
+
+    @property
     def refill_days(self) -> int:
         """시작점이 만료됐을 때 거꾸로 메우는 날 수(키트 `GAP_DAYS`)."""
         return conf.gap_days()

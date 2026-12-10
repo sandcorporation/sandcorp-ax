@@ -207,6 +207,7 @@ a.sc-chip.ax-seg-opt{text-decoration:none}
 .mb-count{margin:var(--space-3) 0}
 .mb-note{margin-top:var(--space-3)}
 .mb-note p,.mb-warns p{margin:2px 0 0}
+.mb-act{margin-top:var(--space-2)}
 .mb-warns{display:grid;gap:var(--space-2)}
 .mb-h{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:0;font-size:var(--text-base);font-weight:700;color:var(--color-ink);min-width:0}
 .mb-h .ax-mono{overflow-wrap:anywhere;min-width:0}

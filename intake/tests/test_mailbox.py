@@ -111,6 +111,8 @@ def test_scenario_1_connect_outlook_and_gmail(admin: Seat, fakes: FakeProviders)
     body = admin.client.get(admin.url(PAGE)).content.decode()
     assert "연결된 메일 계정이 없습니다" in body
     assert ">Outlook 연결</button>" in body and ">Gmail 연결</button>" in body
+    # 연결 전에 Outlook 은 보내기부터라는 것을 알린다(#158)
+    assert "Outlook 연결은 보내기부터 잇고, 받기는 연결 뒤 [받기 권한 더하기]로 더합니다." in body
 
     body = connect(admin, fakes)
     assert f"<strong>연결됨: {HELP.mail}</strong>" in body and 'role="status"' in body
@@ -118,11 +120,15 @@ def test_scenario_1_connect_outlook_and_gmail(admin: Seat, fakes: FakeProviders)
     assert '<span class="sc-badge sc-badge--success">연결됨</span>' in body
     assert "<dt>범위</dt><dd>보내기</dd>" in body and "받지 않음" in body
     assert f'aria-label="{HELP.mail} 받기 권한 더하기"' in body
+    assert "<strong>받기는 권한을 더해야 합니다</strong><p>Outlook 연결은 보내기부터" in body
+    assert body.count("받기 권한 더하기</button>") == 1  # 알림 안 단추 하나로 바로 이어진다
     assert "<dd>alpha 상사 관리자" not in body and "admin" in body  # 연결한 사람(메일 앞부분)
 
     body = connect(admin, fakes, provider="google", account="cs")
     assert f"<strong>연결됨: {CS.mail}</strong>" in body
     assert f'aria-label="{CS.mail} 받기 권한 더하기"' not in body
+    body = with_read(admin, fakes)
+    assert "받기는 권한을 더해야 합니다" not in body and "받기 권한 더하기</button>" not in body
     assert line(admin, CS.mail).scopes  # 키트 줄에 허락 범위
     body = admin.client.get(admin.url(PAGE)).content.decode()
     assert "data-focus" not in body  # 결과는 한 번만
