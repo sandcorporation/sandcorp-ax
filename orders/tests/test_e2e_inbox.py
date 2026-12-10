@@ -309,3 +309,18 @@ def test_change_without_open_orders_switches_to_new_order_by_keyboard(
 
     kind.select_option("change")  # 처리를 고르기만 해도 단추 글이 바로 바뀐다
     expect(ok).to_be_visible()
+
+
+def test_keyboard_open_from_list_focuses_case_title(
+    page: Page, live_server: LiveServer, staff: Seat
+) -> None:
+    staff.client.post(staff.url(), {"text": BATCH})
+    _login(page, live_server, staff)
+    page.goto(staff.url())
+    _press(page, page.get_by_role("link", name=re.compile("^2번 반영순")))
+    title = page.get_by_role("heading", level=2, name="2번반영순")
+    expect(title).to_be_focused()
+    page.keyboard.press("Tab")
+    expect(
+        page.get_by_role("form", name="초안").get_by_role("combobox", name="처리")
+    ).to_be_focused()

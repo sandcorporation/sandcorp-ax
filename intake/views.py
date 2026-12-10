@@ -182,6 +182,8 @@ def _page(
         "median": services.median_seconds_per_message(),
         "failed": failed,
         "kinds": flow.kinds,
+        "from_list": not failed
+        and request.GET.get("from") == "list",  # 목록에서 연 건은 제목에 초점
         "last_paste": last,
         "today_pastes": pasted.filter(pasted_at__date=today).count(),
         "today_mails": mailed.count(),
