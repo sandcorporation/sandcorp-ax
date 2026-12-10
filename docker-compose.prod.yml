@@ -35,7 +35,8 @@ services:
     volumes:
       - storage:/app/var
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
+      # Host 머리는 ALLOWED_HOSTS 첫 값 — 없으면 Django 가 400 으로 막아 unhealthy 가 된다.
+      test: ["CMD", "python", "-c", "import os, urllib.request as u; h = (os.environ.get('DJANGO_ALLOWED_HOSTS', '').split(',')[0].strip().lstrip('.') or 'localhost').replace('*', 'localhost'); u.urlopen(u.Request('http://127.0.0.1:8000/healthz', headers={'Host': h}), timeout=3)"]
       interval: 10s
       timeout: 5s
       retries: 6

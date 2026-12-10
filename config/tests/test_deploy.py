@@ -1,6 +1,7 @@
 """배포 점검: 운영 설정은 환경 변수만으로 `kit_check --deploy` 를 지나야 한다."""
 
 import ast
+import importlib
 import os
 import re
 import runpy
@@ -136,6 +137,31 @@ def test_deploy_script_stops_without_its_own_deploy_dir(tmp_path: Path) -> None:
     )
     assert (run.returncode, run.stderr.strip()) == (1, "AX_DEPLOY_DIR 없음")
     assert not (tmp_path / "called").exists()
+
+
+def _healthcheck_host(monkeypatch: pytest.MonkeyPatch, allowed: str) -> str:
+    """web healthcheck 의 python 줄을 돌려 보낸 Host 머리를 받는다(서버 없이)."""
+    request = importlib.import_module("urllib.request")  # 컨테이너 안 줄이 쓰는 모듈을 가린다
+    prod = (_ROOT / "docker-compose.prod.yml").read_text()
+    found = re.search(r'test: \["CMD", "python", "-c", "(.+)"\]', prod)
+    assert found
+    sent: list[Any] = []
+    monkeypatch.setattr(request, "urlopen", lambda req, timeout: sent.append(req))
+    monkeypatch.setenv("DJANGO_ALLOWED_HOSTS", allowed)
+    exec(found[1], {})
+    (req,) = sent
+    assert req.full_url == "http://127.0.0.1:8000/healthz"
+    return str(req.get_header("Host"))
+
+
+@pytest.mark.parametrize(
+    ("allowed", "host"),
+    [("ax.example.test,other.example.test", "ax.example.test"), (".example.test", "example.test")],
+)
+def test_web_healthcheck_sends_first_allowed_host(
+    monkeypatch: pytest.MonkeyPatch, allowed: str, host: str
+) -> None:
+    assert _healthcheck_host(monkeypatch, allowed) == host
 
 
 def _images(name: str, pattern: str) -> list[str]:
