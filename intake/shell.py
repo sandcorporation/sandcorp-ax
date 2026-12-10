@@ -1,6 +1,6 @@
 """직원 화면의 공통 틀: 사이드 메뉴·상단 줄·띠·알림.
 
-틀이 가진 자리(확인함·쓰기 상태·넘길 일·설정)와 흐름이 꽂는 자리(출력물·확인 필요 보기)를
+틀이 가진 자리(확인할 건·쓰기 상태·넘길 일·설정)와 흐름이 꽂는 자리(출력물·확인 필요 보기)를
 권한에 따라 메뉴로 만든다. 화면마다 `context(request, "<key>")` 를 문맥에 더한다.
 """
 
@@ -88,7 +88,7 @@ def _nav(request: HttpRequest, flow: flows.Flow) -> list[NavGroup]:
                 [
                     NavItem(
                         "inbox",
-                        "확인함",
+                        "확인할 건",
                         url("intake:inbox"),
                         Message.objects.filter(state__in=Message.OPEN).count(),
                     ),

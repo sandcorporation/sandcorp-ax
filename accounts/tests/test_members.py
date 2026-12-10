@@ -71,7 +71,7 @@ def test_admin_sees_flow_and_limit_read_only(two_tenants: tuple[Seat, Seat]) -> 
 
     call_command("set_ai_limit", "alpha", "4", "시험")
     body = a.client.get(a.url("members/")).content.decode()
-    assert "<dt>월 AI 한도</dt><dd>4.00 USD</dd>" in body
+    assert "<dt>월 AI 한도</dt><dd>$4.00</dd>" in body
     assert "<dt>흐름</dt><dd>켜짐</dd>" in body
     assert 'name="enabled"' not in body  # 바꾸기는 운영자 화면에서만
-    assert "4.00 USD" not in b.client.get(b.url("members/")).content.decode()
+    assert "$4.00" not in b.client.get(b.url("members/")).content.decode()

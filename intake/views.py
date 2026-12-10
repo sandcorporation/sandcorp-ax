@@ -1,4 +1,4 @@
-"""직원 확인함 화면과 API(`/t/<slug>/…`). 건마다 그릴 칸·확인은 테넌트가 고른 흐름이 맡는다."""
+"""직원 확인할 건 화면과 API(`/t/<slug>/…`). 건마다 그릴 칸·확인은 테넌트가 고른 흐름이 맡는다."""
 
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ class PasteForm(forms.Form):
 
 @dataclass
 class Row:
-    """확인함 왼쪽 줄 하나(확인 전·보류 건)."""
+    """확인할 건 왼쪽 줄 하나(확인 전·보류 건)."""
 
     card: flows.Card
     no: int
@@ -79,10 +79,23 @@ def _title(flow: flows.Flow, paste: Paste) -> str:
     return f"{flow.batch_prefix}-{day:%m%d}-{seq:02d}"
 
 
-def _groups(flow: flows.Flow, failed: flows.Card | None = None) -> list[Group]:
+def _ai_flags(status: ai.Status | None) -> list[flows.Flag]:
+    if status is None:
+        return []
+    if status.working:
+        return [flows.Flag("AI 후보 찾는 중", "info")]
+    return [flows.Flag("AI 후보 없음", "warning")] if status.reason else []
+
+
+def _groups(
+    flow: flows.Flow,
+    failed: flows.Card | None = None,
+    ai_status: dict[str, ai.Status] | None = None,
+) -> list[Group]:
     messages = list(
         Message.objects.filter(state__in=Message.OPEN, paste__flow=flow.key).select_related("paste")
     )
+    ai_status = ai_status if ai_status is not None else {}
     groups: dict[str, Group] = {}
     for card in flow.cards(messages, failed):
         message = card.message
@@ -90,7 +103,13 @@ def _groups(flow: flows.Flow, failed: flows.Card | None = None) -> list[Group]:
             paste = message.paste
             groups[message.paste_id] = Group(paste, _title(flow, paste), paste.messages.count())
         groups[message.paste_id].rows.append(
-            Row(card, message.position + 1, flow.title(card), flow.summary(card), flow.flags(card))
+            Row(
+                card,
+                message.position + 1,
+                flow.title(card),
+                flow.summary(card),
+                [*flow.flags(card), *_ai_flags(ai_status.get(message.pk))],
+            )
         )
     for message in Message.objects.filter(paste_id__in=groups, state=Message.State.SKIPPED):
         card = flows.Card(message, message.draft)
@@ -117,7 +136,10 @@ def _page(
     notice: str = "",
 ) -> HttpResponse:
     flow = flows.current()
-    groups = _groups(flow, failed)
+    ai_status = ai.statuses(
+        list(Message.objects.filter(state__in=Message.OPEN, paste__flow=flow.key))
+    )
+    groups = _groups(flow, failed, ai_status)
     rows = [r for g in groups for r in g.rows]
     current = _selected(groups, failed.message.pk if failed else request.GET.get("m"))
     today = timezone.localdate(now())
@@ -139,15 +161,18 @@ def _page(
         ).count(),
         "waiting": Write.objects.filter(status__in=writes.OPEN).count(),
         "notice": notice,
+        "ai_working": any(s.working for s in ai_status.values()),
         **flow.page_context(),
     }
     if current:
         card = current.card
+        state = ai_status.get(card.message.pk)
+        ai_alerts = [flows.Alert("AI 후보 없음.", state.reason)] if state and state.reason else []
         context |= {
             "card": card,
             "m": card.message,
             "d": card.draft,
-            "alerts": flow.alerts(card),
+            "alerts": [*flow.alerts(card), *ai_alerts],
             "raw": flow.evidence(card),
             "ok_label": flow.ok_label(card),
             "kind_tone": flow.kind_tones.get(str(_kind(card)), "neutral"),
@@ -169,7 +194,7 @@ def inbox(request: HttpRequest, slug: str) -> HttpResponse:
     if request.method == "POST" and form.is_valid():
         assert request.user.is_authenticated
         paste = services.receive_paste(form.cleaned_data["text"], request.user)
-        ai.suggest(paste, current_principal(request))
+        ai.queue(paste, current_principal(request))
         shell.notify(request, f"{paste.messages.count()}건으로 나눴습니다.", focus=True)
         return HttpResponseRedirect(request.path, status=303)
     return _page(request, form, status=400 if request.method == "POST" else 200)
@@ -275,6 +300,8 @@ def _reason(write: Write) -> str:
     if write.status == Write.Status.MISMATCH:
         if result.get("duplicate"):
             return "엑셀에 겹친 줄이 있어 쓰지 않았습니다."
+        if result.get("missing"):
+            return "엑셀에서 줄을 찾지 못해 쓰지 않았습니다."
         return "엑셀 줄이 확인한 값과 다릅니다."
     if write.status == Write.Status.MANUAL:
         return "엑셀에 직접 넣음 · 되돌릴 수 없음"
@@ -380,6 +407,12 @@ def report_pdf(request: HttpRequest, slug: str) -> HttpResponse:
     response = HttpResponse(body, content_type="application/pdf")
     response["Content-Disposition"] = f'attachment; filename="report-{r.month:%Y-%m}.pdf"'
     return response
+
+
+@member_api("intake.read")
+def api_ai(request: HttpRequest, slug: str) -> HttpResponse:
+    """확인할 건 폴링: 아직 AI 후보를 묻는 묶음 수."""
+    return JsonResponse({"working": ai.working()})
 
 
 @member_api("intake.read")

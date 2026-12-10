@@ -1,4 +1,4 @@
-"""확인함 틀의 일: 붙여넣기 → 건별 초안 → 확인·보류·버림·되살림 → 원장."""
+"""확인할 건 틀의 일: 붙여넣기 → 건별 초안 → 확인·보류·버림·되살림 → 원장."""
 
 from __future__ import annotations
 
@@ -103,7 +103,7 @@ def _close_held(message: Message, by: AbstractBaseUser) -> None:
 
 @transaction.atomic
 def skip(message_id: str, by: AbstractBaseUser) -> None:
-    """버림 — 확인함에서 빠지고 묶음의 「버림 n」에서 되살릴 수 있다."""
+    """버림 — 확인할 건에서 빠지고 묶음의 「버림 n」에서 되살릴 수 있다."""
     _step(
         message_id,
         by,
@@ -115,7 +115,7 @@ def skip(message_id: str, by: AbstractBaseUser) -> None:
 
 @transaction.atomic
 def hold(message_id: str, by: AbstractBaseUser) -> None:
-    """보류 — 확인함에 남아 나중에 확인한다."""
+    """보류 — 확인할 건에 남아 나중에 확인한다."""
     _step(
         message_id,
         by,
@@ -131,7 +131,7 @@ def hold(message_id: str, by: AbstractBaseUser) -> None:
         to=Handoff.HELD,
         customer="" if title == flows.NO_SENDER else title,
         text=flow.headline(message),
-        reason="확인함에서 보류",
+        reason="확인 전에 보류",
     )
 
 
@@ -143,7 +143,7 @@ def mark_handoff_done(handoff_id: int, by: AbstractBaseUser) -> None:
 
 @transaction.atomic
 def restore(message_id: str, by: AbstractBaseUser) -> None:
-    """버린 건을 확인함으로 되살린다."""
+    """버린 건을 확인할 건으로 되살린다."""
     _step(
         message_id,
         by,

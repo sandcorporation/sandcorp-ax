@@ -45,7 +45,79 @@ def test_keyboard_only_invite_at_390px(page: Page, live_server: LiveServer, owne
     )
     expect(row).to_contain_text("초대됨")
     expect(row).to_contain_text("직원")
-    expect(page.get_by_role("definition").filter(has_text="USD")).to_have_count(
+    expect(page.get_by_role("definition").filter(has_text="$")).to_have_count(
         2
     )  # 한도·이번 달 비용
     _no_side_scroll(page)
+
+
+def test_keyboard_only_limit_change_at_390px(
+    page: Page, live_server: LiveServer, owner: Seat
+) -> None:
+    page.context.add_cookies(
+        [{"name": "sessionid", "value": owner.client.cookies["sessionid"].value,
+          "url": live_server.url}]
+    )  # fmt: skip
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(owner.url("members/"))
+    _no_side_scroll(page)
+
+    form = page.get_by_role("form", name="월 AI 한도 바꾸기")
+    amount = form.get_by_role("spinbutton", name="월 AI 한도 (USD)")
+    amount.focus()
+    page.keyboard.press("ControlOrMeta+a")
+    page.keyboard.insert_text("12.5")
+    page.keyboard.press("Tab")
+    expect(form.get_by_role("textbox", name="바꾼 까닭")).to_be_focused()
+    page.keyboard.insert_text("성수기")
+    page.keyboard.press("Tab")
+    expect(form.get_by_role("button", name="한도 바꾸기")).to_be_focused()
+    page.keyboard.press("Enter")
+
+    expect(page.get_by_role("status")).to_have_text("월 AI 한도를 $12.50 로 바꿨습니다.")
+    expect(page.get_by_role("definition").filter(has_text="$12.50")).to_have_count(1)
+    _no_side_scroll(page)
+
+
+def test_keyboard_cancel_invite_with_confirm_and_block_at_390px(
+    page: Page, live_server: LiveServer, owner: Seat
+) -> None:
+    staff = seat("alpha", role="staff")
+    owner.client.post(
+        owner.url("members/"), {"email": "newbie@alpha.example.test", "role": "staff"}
+    )
+    page.context.add_cookies(
+        [{"name": "sessionid", "value": owner.client.cookies["sessionid"].value,
+          "url": live_server.url}]
+    )  # fmt: skip
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(owner.url("members/"))
+    _no_side_scroll(page)
+    people = page.get_by_role("list", name="직원")
+
+    people.get_by_role("button", name="newbie@alpha.example.test 초대 취소").focus()
+    page.keyboard.press("Enter")
+    confirm = page.get_by_role("dialog", name="초대 취소")
+    expect(confirm).to_be_visible()
+    expect(confirm.get_by_role("button", name="그대로 두기")).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(confirm).to_be_hidden()
+    people.get_by_role("button", name="newbie@alpha.example.test 초대 취소").focus()
+    page.keyboard.press("Enter")
+    page.keyboard.press("Tab")
+    expect(confirm.get_by_role("button", name="초대 취소")).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(page.get_by_role("status")).to_have_text(
+        "newbie@alpha.example.test 초대를 취소했습니다."
+    )
+    row = people.get_by_role("listitem").filter(has_text="newbie@alpha.example.test")
+    expect(row).to_contain_text("초대 취소됨")
+
+    people.get_by_role("button", name=f"{staff.user.email} 막기").focus()
+    page.keyboard.press("Enter")
+    row = people.get_by_role("listitem").filter(has_text=staff.user.email)
+    expect(row).to_contain_text("막힘")
+    _no_side_scroll(page)
+    row.get_by_role("button", name=f"{staff.user.email} 되살리기").focus()
+    page.keyboard.press("Enter")
+    expect(row).to_contain_text("사용 중")

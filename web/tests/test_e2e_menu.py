@@ -28,10 +28,10 @@ def test_narrow_menu_shows_names_and_counts(
     assert box and box["width"] >= 44 and box["height"] >= 44
     opener.click()
     menu = page.get_by_role("dialog")
-    inbox = menu.get_by_role("link", name="확인함")
+    inbox = menu.get_by_role("link", name="확인할 건")
     expect(inbox).to_be_visible()
     expect(inbox).to_have_attribute("aria-current", "page")
-    row = menu.get_by_role("listitem").filter(has_text="확인함")
+    row = menu.get_by_role("listitem").filter(has_text="확인할 건")
     expect(row.locator(".sc-badge")).to_have_text("0")
     menu.get_by_role("button", name="닫기").click()
     expect(menu).to_be_hidden()

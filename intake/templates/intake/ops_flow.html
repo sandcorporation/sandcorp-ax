@@ -1,4 +1,5 @@
 {% extends "web/plain.html" %}
+{% load intake_tags %}
 {% block title %}{{ tenant.name }} 흐름 · AX{% endblock %}
 {% block main %}
 <div class="sc-page-head"><div><h1 class="sc-page-head-title">{{ tenant.name }} 흐름</h1></div></div>
@@ -8,6 +9,6 @@
 <button type="submit" class="sc-btn">저장</button>
 </form>
 <dl class="ax-kv">
-<dt>월 AI 한도</dt><dd>{{ limit_usd|floatformat:2 }} USD</dd>
+<dt>월 AI 한도</dt><dd>{{ limit_usd|usd }}</dd>
 </dl>
 {% endblock %}

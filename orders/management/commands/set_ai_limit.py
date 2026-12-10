@@ -12,6 +12,8 @@ from sandcorp_kit.core.models import Tenant
 from sandcorp_kit.core.ops import system_principal, trusted_entry
 from sandcorp_kit.usage.limits import set_limit
 
+from intake import money
+
 
 class Command(BaseCommand):
     help = "테넌트의 월 AI 비용 한도(USD)를 바꾼다."
@@ -37,4 +39,4 @@ class Command(BaseCommand):
                 reason=reason,
                 entry=trusted_entry("cli"),
             )
-        self.stdout.write(f"{slug}: 월 AI 한도 {Decimal(row.limit) / 1_000_000} USD")
+        self.stdout.write(f"{slug}: 월 AI 한도 {money.usd(Decimal(row.limit) / 1_000_000)}")

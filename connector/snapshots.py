@@ -109,3 +109,12 @@ def rows(sheet: str) -> list[tuple[str, dict[str, Any]]]:
         .order_by("row")
         .values_list("key", "values")
     )
+
+
+def values(sheet: str, keys: list[str]) -> dict[str, dict[str, Any]]:
+    """그 시트 마지막 사본에서 키별 줄 값(같은 키 두 줄이면 앞 줄)."""
+    out: dict[str, dict[str, Any]] = {}
+    found = SnapshotRow.objects.filter(snapshot__sheet=sheet, key__in=keys).order_by("-row")
+    for key, v in found.values_list("key", "values"):
+        out[key] = v
+    return out

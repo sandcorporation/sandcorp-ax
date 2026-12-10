@@ -136,7 +136,8 @@ def _refresh_open_writes(line: OrderLine) -> None:
         lines = job.payload.get("lines", [])
         if job.payload.get("purpose") == PURPOSE or not any(x["id"] == line.ref for x in lines):
             continue
+        cells = flow.write_cells(line, snapshots.values(services.SHEET, [line.ref]).get(line.ref))
         job.payload["lines"] = [
-            {"id": x["id"], "cells": flow.cells(line)} if x["id"] == line.ref else x for x in lines
+            {"id": x["id"], "cells": cells} if x["id"] == line.ref else x for x in lines
         ]
         job.save(update_fields=["payload"])

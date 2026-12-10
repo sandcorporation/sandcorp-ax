@@ -5,7 +5,9 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
+from dataclasses import dataclass
 from typing import Any
 
 from sandcorp_kit.ai import prompts
@@ -18,7 +20,7 @@ PURPOSE = "orders.fill"
 prompts.default_prompt(
     PURPOSE,
     system=(
-        "농자재 도매상의 주문 메시지에서 비어 있는 칸만 채운다. 거래처·품목은 주어진 목록의 "
+        "농자재 도매상의 주문 메시지에서 비어 있는 칸만 채운다. 거래처·품목은 주어진 후보의 "
         "코드만 쓴다. 확실하지 않으면 null."
     ),
     template=("메시지:\n{{ text }}\n\n{{ lists }}채울 칸:\n{{ blanks }}"),
@@ -106,15 +108,90 @@ def candidates(ref: parser.Reference, wanted: list[str], answer: object) -> dict
     return found
 
 
-def _variables(ref: parser.Reference, draft: parser.Draft, wanted: list[str]) -> dict[str, str]:
-    """물을 칸에 필요한 목록만 싣는다: 거래처 칸이 있을 때만 거래처, 품목 칸이 있을 때만 품목."""
-    lists = ""
+CUSTOMER_LIMIT = 8
+"""AI 요청에 싣는 거래처 후보 상한. 장부 크기와 무관하다."""
+PRODUCT_LIMIT = 5
+"""품목 칸 하나에 싣는 품목 후보 상한. 줄 수는 메시지가 정한다."""
+
+_NOISE = re.compile(r"[\s\d\W_]+")
+
+
+def _grams(value: str) -> tuple[set[str], set[str]]:
+    """글자·두 글자 묶음. 공백·숫자·기호는 뺀다."""
+    plain = _NOISE.sub("", value.lower())
+    return set(plain), {plain[i : i + 2] for i in range(len(plain) - 1)}
+
+
+def _score(words: Iterable[str], query: tuple[set[str], set[str]]) -> int:
+    chars, pairs = _grams(" ".join(words))
+    return 10 * len(pairs & query[1]) + len(chars & query[0])
+
+
+def _top(scored: Iterable[tuple[int, str]], limit: int) -> list[str]:
+    ranked = sorted((item for item in scored if item[0] > 0), key=lambda item: -item[0])
+    return [code for _, code in ranked[:limit]]
+
+
+@dataclass(frozen=True)
+class Shortlist:
+    """물을 칸마다 입력 글로 좁힌 후보 코드. 빈 목록이면 그 칸은 묻지 않는다."""
+
+    customers: list[str]
+    products: dict[int, list[str]]
+
+
+def shortlist(ref: parser.Reference, draft: parser.Draft, wanted: list[str]) -> Shortlist:
+    """이름·별칭이 입력 글에 가까운 후보만 고른다. AI 호출과 떨어져 있어 어디서나 부를 수 있다."""
+    customers: list[str] = []
     if "customer" in wanted:
-        rows = "\n".join(f"{c.code} {c.name}" for c in ref.customers)
-        lists += f"거래처 목록(코드 이름):\n{rows}\n\n"
-    if any(w.startswith("item:") for w in wanted):
-        rows = "\n".join(f"{p.code} {p.name} {p.spec} {p.unit}" for p in ref.products)
-        lists += f"품목 목록(코드 이름 규격 단위):\n{rows}\n\n"
+        query = _grams(f"{draft.sender} {draft.text}")
+        scored = (
+            (_score((c.name, c.base, c.contact, c.village), query), c.code) for c in ref.customers
+        )
+        known = [code for code in draft.customer.candidates if ref.customer(code)]
+        customers = list(dict.fromkeys([*known, *_top(scored, CUSTOMER_LIMIT)]))[:CUSTOMER_LIMIT]
+    products: dict[int, list[str]] = {}
+    for name in wanted:
+        what, _, index = name.partition(":")
+        if what != "item":
+            continue
+        line = draft.lines[int(index)]
+        query = _grams(line.raw)
+        scored = ((_score((p.name, *p.aliases), query), p.code) for p in ref.products)
+        known = [code for code in line.item_cands if ref.product(code)]
+        found = list(dict.fromkeys([*known, *_top(scored, PRODUCT_LIMIT)]))[:PRODUCT_LIMIT]
+        if found:
+            products[int(index)] = found
+    return Shortlist(customers, products)
+
+
+def _answerable(wanted: list[str], short: Shortlist) -> list[str]:
+    """후보가 없는 거래처·품목 칸은 묻지 않는다(확인 필요로 남는다)."""
+    keep = []
+    for name in wanted:
+        what, _, index = name.partition(":")
+        if name == "customer" and not short.customers:
+            continue
+        if what == "item" and int(index) not in short.products:
+            continue
+        keep.append(name)
+    return keep
+
+
+def _variables(
+    ref: parser.Reference, draft: parser.Draft, wanted: list[str], short: Shortlist
+) -> dict[str, str]:
+    """물을 칸의 후보만 싣는다: 거래처 칸이 있을 때 거래처 후보, 품목 칸이 있을 때 품목 후보."""
+    lists = ""
+    if short.customers:
+        found = [c for code in short.customers if (c := ref.customer(code))]
+        rows = "\n".join(f"{c.code} {c.name}" for c in found)
+        lists += f"거래처 후보(코드 이름):\n{rows}\n\n"
+    codes = dict.fromkeys(code for line in short.products.values() for code in line)
+    if codes:
+        found_p = [p for code in codes if (p := ref.product(code))]
+        rows = "\n".join(f"{p.code} {p.name} {p.spec} {p.unit}" for p in found_p)
+        lists += f"품목 후보(코드 이름 규격 단위):\n{rows}\n\n"
     return {"text": draft.text, "lists": lists, "blanks": _blank_text(draft, wanted)}
 
 
@@ -122,4 +199,9 @@ def ask(draft: parser.Draft, skip: Iterable[str]) -> AiAsk | None:
     wanted = blanks(draft, skip)
     if not wanted:
         return None
-    return AiAsk(PURPOSE, _variables(reference.current(), draft, wanted), wanted)
+    ref = reference.current()
+    short = shortlist(ref, draft, wanted)
+    wanted = _answerable(wanted, short)
+    if not wanted:
+        return None
+    return AiAsk(PURPOSE, _variables(ref, draft, wanted, short), wanted)

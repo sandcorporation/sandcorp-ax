@@ -1,4 +1,4 @@
-"""주문 접수 흐름: 확인함 틀(`intake`)에 꽂는 자리.
+"""주문 흐름: 확인할 건 틀(`intake`)에 꽂는 자리.
 
 초안 칸(거래처·품목·수량·배송일), 파서, 후보(거래처·품목·「저번 거」·중복·단가), 변경·취소,
 배송 문의 답, 엑셀 주문장부 쓰기 칸과 원래 줄(id) 찾기, 배차(출력)를 맡는다.
@@ -14,6 +14,8 @@ from typing import Any
 from django.contrib.auth.base_user import AbstractBaseUser
 from django.http import QueryDict
 
+from axhelper.loop import norm
+from connector import snapshots
 from intake import flows
 from intake.models import Message
 from orders import ai, dispatch, parser, reference, services
@@ -40,7 +42,7 @@ MAX_LINES = 20
 
 
 def edits(post: QueryDict) -> services.Edits:
-    """확인함에서 사람이 고른·고친 값. 「이 줄 빼기」를 고른 줄은 뺀다."""
+    """확인할 건에서 사람이 고른·고친 값. 「이 줄 빼기」를 고른 줄은 뺀다."""
     kind = post.get("kind", "other")
     count = min(int(post.get("lines", "0") or 0), MAX_LINES)
     return services.Edits(
@@ -91,6 +93,23 @@ def cells(line: OrderLine) -> dict[str, Any]:
     }
 
 
+def write_cells(line: OrderLine, sheet: dict[str, Any] | None) -> dict[str, Any]:
+    """쓰기 일감에 실을 칸. 엑셀 사본에 있는 줄은 사본과 다른 칸만 — 손 편집한 칸을 덮지 않는다."""
+    full = cells(line)
+    if sheet is None:
+        return full
+    return {k: v for k, v in full.items() if k != "id" and norm(v) != norm(sheet.get(k))}
+
+
+def _write_line(line: OrderLine, sheet: dict[str, Any] | None) -> dict[str, Any]:
+    """일감의 줄 하나. 사본과 다른 칸만 실은 줄은 「있는 줄만」 — 엑셀에서 사라졌으면 덧붙이지 않고
+    불일치(`missing`)로 멈춘다. 반쪽 줄을 맨 아래에 더하지 않는다."""
+    out: dict[str, Any] = {"id": line.ref, "cells": write_cells(line, sheet)}
+    if sheet is not None:
+        out["update_only"] = True
+    return out
+
+
 OK_LABEL = {
     "change": "원래 주문에 적용",
     "cancel": "원래 주문 취소",
@@ -137,7 +156,7 @@ class LinkPicker:
 
 
 class LinkIndex:
-    """확인함 한 번 그리는 동안의 장부: 거래처별로 한 번 묶고, 같은 (거래처, 처리, 말한 품목)
+    """확인할 건 한 번 그리는 동안의 장부: 거래처별로 한 번 묶고, 같은 (거래처, 처리, 말한 품목)
     후보는 초안이 몇이든 한 번만 만든다."""
 
     def __init__(self, ref: parser.Reference, rows: Sequence[parser.Row]) -> None:
@@ -182,7 +201,7 @@ def _link_picker(index: LinkIndex, draft: parser.Draft, options: list[str]) -> L
 
 class OrderFlow(flows.Flow):
     key = "orders"
-    label = "주문 접수"
+    label = "주문"
     kinds = parser.KIND_LABEL
     fields = (
         flows.Field("customer", "거래처"),
@@ -291,7 +310,8 @@ class OrderFlow(flows.Flow):
 
     def write_rows(self, ids: Sequence[str]) -> list[dict[str, Any]]:
         lines = OrderLine.objects.filter(ref__in=list(ids)).order_by("ref")
-        return [{"id": x.ref, "cells": cells(x)} for x in lines]
+        sheet = snapshots.values(services.SHEET, [x.ref for x in lines])
+        return [_write_line(x, sheet.get(x.ref)) for x in lines]
 
     def on_snapshot(self, sheet: str, rows: list[dict[str, Any]]) -> None:
         if sheet in ("customers", "products"):

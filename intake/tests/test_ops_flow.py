@@ -44,12 +44,12 @@ def test_flow_page_is_for_operators_only(two_tenants: tuple[Seat, Seat]) -> None
 def test_set_ai_limit_command_changes_the_shown_limit(two_tenants: tuple[Seat, Seat]) -> None:
     ops = _operator()
     call_command("set_ai_limit", "alpha", "2.5", "시험: 작은 가게")
-    assert "2.50 USD" in ops.get("/ops/tenants/alpha/flow/").content.decode()
-    assert "2.50 USD" not in ops.get("/ops/tenants/bravo/flow/").content.decode()
+    assert "$2.50" in ops.get("/ops/tenants/alpha/flow/").content.decode()
+    assert "$2.50" not in ops.get("/ops/tenants/bravo/flow/").content.decode()
 
 
 @pytest.mark.skip(reason="kit #331 기다림: 운영자가 웹에서 테넌트 한도 값을 쓰는 길")
 def test_operator_sets_ai_limit_on_the_web(two_tenants: tuple[Seat, Seat]) -> None:
     ops = _operator()
     ops.post("/ops/tenants/alpha/flow/", {"enabled": "on", "limit_usd": "3"})
-    assert "3.00 USD" in ops.get("/ops/tenants/alpha/flow/").content.decode()
+    assert "$3.00" in ops.get("/ops/tenants/alpha/flow/").content.decode()
