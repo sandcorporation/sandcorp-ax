@@ -1,0 +1,179 @@
+"""AI 한도 Slack 알림과 운영자 실패 숫자 — kit 가짜 Slack 으로(시나리오 11·13, #82).
+
+80%(사용 기록 때)·100%(기존 한도 메일과 함께)를 관리자 채널에 달마다 각 한 번. 관리자 채널이
+비면 메일만. 버린 카드 알림 수는 운영자 테넌트 화면에 최근 24시간 창으로 나온다.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Generator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from django.contrib.auth.models import User
+from django.core import mail
+from django.test import Client, RequestFactory
+from sandcorp_kit.ai.providers import FakeProvider
+from sandcorp_kit.ai.slots import llm_provider
+from sandcorp_kit.ai.usage import MONTHLY_COST_RULE
+from sandcorp_kit.core import worker
+from sandcorp_kit.core.clock import FixedClock, use_clock
+from sandcorp_kit.core.context import with_tenant
+from sandcorp_kit.core.principal import Principal
+from sandcorp_kit.core.tenancy import session_principal
+from sandcorp_kit.perm.effective import with_scopes
+from sandcorp_kit.slack import fake, posting, service
+from sandcorp_kit.slack.models import SlackCard
+from sandcorp_kit.usage.limits import set_limit
+
+from accounts.testing import Seat, seat
+from intake import ai as intake_ai
+from intake.models import LedgerEntry
+from orders import reference
+from slack.cards import LIMIT
+from slack.models import CardDrop, SlackChannels
+
+DATA = Path(__file__).parents[2] / "orders" / "tests" / "data" / "reference.json"
+T0 = datetime(2026, 4, 14, 0, 0, tzinfo=UTC)
+TOKEN = "xoxb-T0ALPHA"
+WORK = "C0WORK"
+ADMIN = "C0ADMIN"
+ASKS = (
+    "--------------- 2026년 4월 14일 화요일 ---------------\n[모르는이] [오전 9:00] 상토 좀 보내줘"
+)
+
+
+@pytest.fixture(autouse=True)
+def _fake() -> Generator[None]:
+    fake.reset()
+    yield
+    fake.reset()
+
+
+def _principal(s: Seat) -> Principal:
+    request = RequestFactory().get(s.url())
+    request.user = s.user
+    found = session_principal(request)
+    assert found is not None
+    return with_scopes(found)
+
+
+def _connect(s: Seat, *, admin: str = ADMIN) -> None:
+    fake.workspace(TOKEN, "T0ALPHA", channels=(WORK, ADMIN))
+    with with_tenant(s.tenant):
+        reference.replace(json.loads(DATA.read_text()))
+        service.store_installation(s.tenant, team_id="T0ALPHA", bot_token=TOKEN)
+        SlackChannels.objects.create(
+            work_channel_id=WORK, work_channel_name="주문-접수", admin_channel_id=admin
+        )
+        # 1 USD
+        set_limit(_principal(s), MONTHLY_COST_RULE, limit=1_000_000, reason="시험: 한도")
+
+
+@pytest.fixture
+def a(db: None) -> Seat:
+    s = seat("alpha")
+    _connect(s)
+    return s
+
+
+def _at(minutes: float) -> FixedClock:
+    return FixedClock(T0 + timedelta(minutes=minutes))
+
+
+def _work(at: float = 1) -> None:
+    with use_clock(_at(at)):
+        worker.run_once("test")
+
+
+def _spent(s: Seat, usd: str, at: datetime) -> None:
+    """사용 기록 하나(AI 후보 비용) — 80% 는 기록 때 계산한다."""
+    with with_tenant(s.tenant), use_clock(FixedClock(at)):
+        LedgerEntry.objects.create(
+            at=at, action=LedgerEntry.Action.AI_SUGGESTED, data={"cost_usd": usd}
+        )
+        intake_ai.usage_recorded(at)
+
+
+def _admin_texts() -> list[str]:
+    return [m.text for (ch, _), m in fake.WORKSPACES[TOKEN].messages.items() if ch == ADMIN]
+
+
+def test_near_limit_goes_once_a_month(a: Seat) -> None:
+    _spent(a, "0.50", T0)
+    _work()
+    assert _admin_texts() == []  # 50% — 아직
+    _spent(a, "0.30", T0)
+    _spent(a, "0.05", T0)
+    _work(2)
+    assert _admin_texts() == ["AI 월 사용 80% · 2026-04"]  # 두 번 넘어도 한 번
+    may = datetime(2026, 5, 2, tzinfo=UTC)
+    _spent(a, "0.79", may)
+    with use_clock(FixedClock(may)):
+        worker.run_once("test")
+    assert len(_admin_texts()) == 1  # 새 달은 그달 사용으로 센다
+    _spent(a, "0.01", may)
+    with use_clock(FixedClock(may + timedelta(minutes=1))):
+        worker.run_once("test")
+    assert _admin_texts() == ["AI 월 사용 80% · 2026-04", "AI 월 사용 80% · 2026-05"]
+
+
+def test_over_limit_goes_with_the_mail_once_a_month(a: Seat) -> None:
+    with with_tenant(a.tenant):
+        set_limit(_principal(a), MONTHLY_COST_RULE, limit=100, reason="시험: 작은 한도")
+    for minute in (0, 10):
+        with use_clock(_at(minute)), llm_provider.override({"fake": FakeProvider()}):
+            assert a.client.post(a.url(), {"text": ASKS}).status_code == 303
+            worker.run_once("test")
+    _work(20)
+    assert len(mail.outbox) == 1
+    assert _admin_texts() == ["AI 월 한도에 닿았습니다 · 2026-04"]
+    work = [m for (ch, _), m in fake.WORKSPACES[TOKEN].messages.items() if ch == WORK]
+    assert all("한도" not in m.text for m in work)
+
+
+def test_no_admin_channel_means_mail_only(db: None) -> None:
+    s = seat("alpha")
+    _connect(s, admin="")
+    with with_tenant(s.tenant):
+        set_limit(_principal(s), MONTHLY_COST_RULE, limit=100, reason="시험: 작은 한도")
+    with use_clock(_at(0)), llm_provider.override({"fake": FakeProvider()}):
+        assert s.client.post(s.url(), {"text": ASKS}).status_code == 303
+        worker.run_once("test")
+    _spent(s, "0.90", T0)
+    _work(5)
+    assert len(mail.outbox) == 1
+    assert _admin_texts() == []
+    with with_tenant(s.tenant):
+        assert not SlackCard.objects.filter(target_kind=LIMIT).exists()
+
+
+def _operator() -> Client:
+    client = Client()
+    user = User.objects.create(username="ops@example.test", email="ops@example.test", is_staff=True)
+    client.force_login(user)
+    return client
+
+
+def _failed(page: str) -> str:
+    return page.split("<dt>Slack 알림 실패</dt><dd>", 1)[1].split("</dd>", 1)[0]
+
+
+def test_operator_sees_dropped_alerts_in_last_24_hours(a: Seat) -> None:
+    b = seat("bravo")
+    with with_tenant(a.tenant):
+        for hours in (30, 20, 1):
+            CardDrop.objects.create(
+                at=T0 - timedelta(hours=hours), card_id="x", topic=posting.TOPIC_POST
+            )
+    with with_tenant(b.tenant):
+        CardDrop.objects.create(at=T0, card_id="y", topic=posting.TOPIC_POST)
+    ops = _operator()
+    with use_clock(FixedClock(T0)):
+        page = ops.get("/ops/tenants/alpha/flow/").content.decode()
+    assert _failed(page) == "2(최근 24시간)"
+    with use_clock(FixedClock(T0 + timedelta(hours=23))):
+        page = ops.get("/ops/tenants/alpha/flow/").content.decode()
+    assert _failed(page) == "1(최근 24시간)"

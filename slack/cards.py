@@ -6,6 +6,8 @@
 - `post_case`(갈고리 `on_case_ready`): AI 후보 채움이 끝난 확인 필요 건을 업무 채널에 넣는다.
 - `refresh`(갈고리 `on_card_change`): 건이 바뀌면 그 건의 카드를 다시 그리고, 엑셀 쓰기가 처음
   실패·불일치하면 쓰기 카드를 넣는다.
+- `post_limit`(갈고리 `on_ai_limit`): AI 월 사용 80%·100% 를 관리자 채널에 달마다 각 한 번.
+  카드 대상 id 가 `<달>:<퍼센트>` 라 kit 카드 줄의 (테넌트·종류·대상) 유일 제약이 한 번을 지킨다.
 - `handle_case`(kit 단추 처리기): [확인]은 공용 `confirm_draft(via=slack)`, [보류]는 웹 보류와
   같다. 사람 잇기·카드 줄 찾기(채널·ts)·테넌트는 kit 가 한 뒤 부른다. 권한은 이어진 멤버십의
   스코프로 본다. 거부 글은 kit 가 누른 사람에게만 보인다.
@@ -22,6 +24,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from urllib.parse import urlsplit
 
+from django.db import IntegrityError, transaction
 from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import current_tenant
 from sandcorp_kit.core.errors import NotFound, NotPermitted, Rejected
@@ -34,12 +37,15 @@ from sandcorp_kit.slack.models import SlackCard, SlackInstallation
 
 from connector.models import Write
 from intake import confirming, services, slack_card, slack_cases
+from intake.card_hooks import Percent
 from intake.models import Message
 from slack.models import AlreadyShown, SlackChannels
 
 CASE = "ax.case"
 WRITE = "ax.write"
 WRITE_PREFIX = "axw"
+LIMIT = "ax.limit"
+LIMIT_PREFIX = "axl"
 LINKS = frozenset(slack_card.LINK_BUTTONS)  # 웹으로 가는 단추 — Slack 이 알리기만 한다
 # 카드를 넣는 주체 — 테넌트 확인에만 쓰인다(kit `post_card`).
 SYSTEM = Principal(iss="kit:system", sub="ax.slack", kind="system", via="job", display="ax.slack")
@@ -98,6 +104,12 @@ def render_write(tenant: Tenant, target_id: str) -> CardView:
     return _view("write", shape, case_id=message.pk, url=url, prefix=WRITE_PREFIX)
 
 
+def render_limit(tenant: Tenant, target_id: str) -> CardView:
+    month, _, percent = target_id.partition(":")
+    shape = slack_card.limit_card(100 if percent == "100" else 80, month)
+    return _view("limit", shape, case_id="", url="", prefix=LIMIT_PREFIX)
+
+
 def _mark_already(message: Message) -> str:
     """이미 결정된 건 — 그 결정이 그대로인 동안 카드를 「이미 <상태>(이름)」으로."""
     case = slack_cases.case_of(message)
@@ -154,11 +166,16 @@ def handle_write(action: CardAction) -> str:
     return action.action  # 쓰기 카드엔 웹으로 가는 단추뿐이다
 
 
+def handle_limit(action: CardAction) -> str:
+    return action.action  # 한도 카드엔 단추가 없다
+
+
 def register() -> None:
     # kit v0.12.0 은 잇기 거부 글을 설정으로 받지 않는다 — 부를 때마다 읽는 상수를 바꾼다.
     replies.NO_ACCOUNT = NOT_LINKED
     register_card_kind(CASE, prefix=slack_card.CASE_PREFIX, handle=handle_case, render=render_case)
     register_card_kind(WRITE, prefix=WRITE_PREFIX, handle=handle_write, render=render_write)
+    register_card_kind(LIMIT, prefix=LIMIT_PREFIX, handle=handle_limit, render=render_limit)
 
 
 # ── 넣기·다시 그리기 ─────────────────────────────────────────────────────────────────────
@@ -224,3 +241,18 @@ def refresh(message: Message) -> None:
     problem = Write.objects.filter(message=message, status__in=slack_cases.PROBLEMS).exists()
     if problem and (channel := _channel()):
         posting.post_card(SYSTEM, WRITE, message.pk, channel)
+
+
+def post_limit(percent: Percent, month: str) -> None:
+    """AI 월 사용 알림을 관리자 채널에 — 그달 그 퍼센트 카드가 이미 있으면 그대로."""
+    installation, channel = _installation(), SlackChannels.current().admin_channel_id
+    if installation is None or not channel:
+        return  # 관리자 채널이 비면 메일만
+    target = f"{month}:{percent}"
+    if SlackCard.objects.filter(target_kind=LIMIT, target_id=target).exists():
+        return
+    try:
+        with transaction.atomic():
+            posting.post_card(SYSTEM, LIMIT, target, channel)
+    except IntegrityError:
+        return  # 동시에 넣은 쪽이 있다

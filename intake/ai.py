@@ -12,10 +12,13 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
 from django.db import transaction
 from django.db.models import Q
+from django.utils import timezone
 from sandcorp_kit.ai import service as ai
 from sandcorp_kit.ai.models import AiRun
 from sandcorp_kit.core import outbox
@@ -26,13 +29,15 @@ from sandcorp_kit.core.principal import Principal
 from sandcorp_kit.perm.models import RoleAssignment
 
 from accounts import mailing
-from intake import flows
-from intake.card_hooks import cases_ready
+from intake import flows, report
+from intake.card_hooks import ai_limit, cases_ready
 from intake.models import FlowSettings, LedgerEntry, Message, Paste
+from intake.money import monthly_limit
 
 ADMIN_ROLES = ("owner", "admin")
 TOPIC = "intake.ai.suggest"
 ATTEMPTS = 3  # 1분·5분 뒤 다시 — 그래도 안 되면 확인할 건에 「후보 없음」으로 남는다
+NEAR = Decimal("0.8")  # 한도 근접 알림
 
 
 def admin_emails() -> list[str]:
@@ -75,6 +80,15 @@ def _limited(paste: Paste, message: Message, run: AiRun, rest: list[str]) -> Non
         if not sent:
             entry.data = {**entry.data, "mailed": False, "mail_failed": True}
             entry.save(update_fields=["data"])
+        ai_limit(100, month)  # 관리자 채널이 있으면 메일과 함께 — 달마다 한 번은 받는 쪽이 지킨다
+
+
+def usage_recorded(at: datetime) -> None:
+    """AI 사용을 원장에 남겼다 — 그달 비용이 월 한도의 80% 이상이면 근접 알림 자리를 부른다."""
+    limit = monthly_limit()
+    month = timezone.localdate(at).replace(day=1)
+    if limit and report.ai_cost(month) >= limit * NEAR:
+        ai_limit(80, month.strftime("%Y-%m"))
 
 
 def _handled(paste: Paste) -> set[str]:
@@ -121,7 +135,7 @@ def suggest(paste: Paste, principal: Principal) -> int:
             _limited(paste, message, run, [m.pk for m, _ in asks[i + 1 :]])
             return done
         found = flow.ai_found(ask, (run.output or {}).get("json"))
-        LedgerEntry.objects.create(
+        entry = LedgerEntry.objects.create(
             at=now(),
             action=LedgerEntry.Action.AI_SUGGESTED,
             actor_id=paste.pasted_by_id,
@@ -135,6 +149,7 @@ def suggest(paste: Paste, principal: Principal) -> int:
                 "found": found,
             },
         )
+        usage_recorded(entry.at)
         if found:
             message.ai = found
             message.save(update_fields=["ai"])

@@ -5,18 +5,24 @@
 
 - `on_card_change`: 건의 상태가 바뀌었다(카드를 지금 상태로 다시 그릴 자리).
 - `on_case_ready`: 새 확인 필요 건이 AI 후보 채움까지 끝났다(카드를 넣을 자리).
+- `on_ai_limit`: 그달 AI 사용이 80%·100% 에 닿았다(관리자 채널 알림 자리). 한 달에 몇 번
+  불려도 된다 — 걸린 쪽이 달마다 한 번만 보낸다.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+from typing import Literal
 
 from intake.models import Message
 
 CardHook = Callable[[Message], None]
+type Percent = Literal[80, 100]
+LimitHook = Callable[[Percent, str], None]
 
 CARD_HOOKS: list[CardHook] = []
 READY_HOOKS: list[CardHook] = []
+LIMIT_HOOKS: list[LimitHook] = []
 
 
 def on_card_change(hook: CardHook) -> CardHook:
@@ -26,6 +32,11 @@ def on_card_change(hook: CardHook) -> CardHook:
 
 def on_case_ready(hook: CardHook) -> CardHook:
     READY_HOOKS.append(hook)
+    return hook
+
+
+def on_ai_limit(hook: LimitHook) -> LimitHook:
+    LIMIT_HOOKS.append(hook)
     return hook
 
 
@@ -40,3 +51,9 @@ def cases_ready(messages: Iterable[Message]) -> None:
     for message in messages:
         for hook in READY_HOOKS:
             hook(message)
+
+
+def ai_limit(percent: Percent, month: str) -> None:
+    """그달(`YYYY-MM`) AI 사용이 `percent` 에 닿았다."""
+    for hook in LIMIT_HOOKS:
+        hook(percent, month)
