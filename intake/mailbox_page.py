@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
 from django.db import transaction
@@ -22,6 +22,7 @@ from accounts.access import member_page
 from intake import mailbox_link, shell
 from intake.mailbox_link import Connection, Outcome
 from intake.models import FlowDef, FlowSettings
+from mailgate.service import INLET_LABELS, OUTLET_LABELS
 
 # needs_reconnect 이유(키트 오류 가름의 `reason` → 화면 말).
 REASONS = {
@@ -102,6 +103,12 @@ def uses(connection_id: str) -> list[str]:
 class Card:
     c: Connection
     uses: list[str]
+    effects: list[Effect] = field(default_factory=list)  # 끊으면 생길 일(`plan`)
+
+    @property
+    def cut_lines(self) -> list[str]:
+        """끊기 확인 창 — 꺼질 업무·새 문의 멈춤·받는 곳·보내는 곳이 어디로 돌아가는지."""
+        return tell(self.effects, done=False)
 
     @property
     def reason(self) -> str:
@@ -176,43 +183,80 @@ def _read(request: HttpRequest) -> HttpResponse:
     return _start(request, url)
 
 
+def _ro(word: str) -> str:
+    """「(으)로」 — 받침이 없거나 ㄹ이면 「로」."""
+    last = ord(word[-1]) - 0xAC00 if word else -1
+    tail = last % 28 if 0 <= last < 11172 else 0
+    return "로" if tail in (0, 8) else "으로"
+
+
 @dataclass(frozen=True)
-class Released:
-    """끊은 연결을 놓은 결과 — 끈 업무 이름, 전달 웹훅·우리 발송으로 되돌린 받는 곳·보내는 곳."""
+class Effect:
+    """연결을 끊으면 그 연결을 고른 업무 하나에 생기는 일. 받는 곳·보내는 곳은 그 연결을 썼을
+    때만 — 돌아갈 길의 이름(업무 정의가 허용하면 전달 웹훅·우리 발송 주소), 없으면 `NOWHERE`."""
 
-    off: list[str]
-    inlet: bool
-    outlet: bool
-
-    def say(self) -> str:
-        """끊은 뒤 알림 꼬리 문구(앞에 공백). 아무것도 안 했으면 빈 문자열."""
-        parts = [f" {', '.join(self.off)} 업무를 껐습니다."] if self.off else []
-        if self.inlet and self.outlet:
-            parts.append(" 받는 곳·보내는 곳을 전달 웹훅·우리 발송 주소로 되돌렸습니다.")
-        elif self.inlet:
-            parts.append(" 받는 곳을 전달 웹훅으로 되돌렸습니다.")
-        elif self.outlet:
-            parts.append(" 보내는 곳을 우리 발송 주소로 되돌렸습니다.")
-        return "".join(parts)
+    name: str
+    on: bool  # 켜져 있어 끈다
+    inlet: str | None = None
+    outlet: str | None = None
 
 
-def release(connection_id: str) -> Released:
-    """끊은 연결을 쓰던 업무를 끄고, 허용되면 전달 주소·우리 발송으로 되돌린다."""
+NOWHERE = ""
+
+
+def _route(place: str, to: str | None, done: bool) -> str:
+    if to is None:
+        return ""
+    if to == NOWHERE:
+        return f"{place}을 되돌릴 길이 없어 흐름 설정에서 다시 골라야 합니다."
+    say = f"「{to}」{_ro(to)}"
+    return f"{place}을 {say} 되돌렸습니다." if done else f"{place}은 {say} 돌아갑니다."
+
+
+def tell(effects: list[Effect], *, done: bool) -> list[str]:
+    """끊기 확인 창(`done` 거짓)과 끊은 뒤 알림(참)의 문장 — 같은 계획에서 나온다(#171)."""
+    lines = []
+    for e in effects:
+        words = []
+        if e.on:
+            words.append(f"{e.name} 업무를 {'껐습니다' if done else '끕니다'}.")
+            words.append("다시 켤 때까지 새 문의를 받지 않습니다.")
+        words += [_route("받는 곳", e.inlet, done), _route("보내는 곳", e.outlet, done)]
+        words = [w for w in words if w]
+        if words and not e.on:
+            words[0] = f"{e.name}: {words[0]}"
+        lines.append(" ".join(words))
+    return [w for w in lines if w]
+
+
+def plan(connection_id: str) -> list[Effect]:
+    """그 연결을 끊으면 업무마다 생길 일(아직 바꾸지 않는다)."""
     defs = {d.key: d for d in FlowDef.objects.all()}
-    off: list[str] = []
-    inlet = outlet = False
-    for s in FlowSettings.objects.filter(mailbox_id=connection_id):
+    effects = []
+    for s in FlowSettings.objects.filter(mailbox_id=connection_id).order_by("flow"):
         d = defs.get(s.flow)
+        inlet = outlet = None
+        if s.mail_route == "mailbox":
+            inlet = INLET_LABELS["forward"] if d and "forward" in d.inlets else NOWHERE
+        if s.reply_route == "customer":
+            outlet = OUTLET_LABELS["ours"] if d and "ours" in d.outlets else NOWHERE
+        effects.append(Effect(d.name if d else s.flow, s.enabled, inlet, outlet))
+    return effects
+
+
+def release(connection_id: str) -> list[Effect]:
+    """끊은 연결을 쓰던 업무를 끄고, 허용되면 전달 주소·우리 발송으로 되돌린다(`plan` 그대로)."""
+    effects = plan(connection_id)
+    for s in FlowSettings.objects.filter(mailbox_id=connection_id):
+        d = FlowDef.objects.filter(key=s.flow).first()
         if s.mail_route == "mailbox" and d and "forward" in d.inlets:
-            s.mail_route, inlet = "forward", True
+            s.mail_route = "forward"
         if s.reply_route == "customer" and d and "ours" in d.outlets:
-            s.reply_route, outlet = "ours", True
+            s.reply_route = "ours"
         s.mailbox_id, s.mailbox_folder_id, s.mailbox_folder_name = "", "", ""
-        if s.enabled:
-            off.append(d.name if d else s.flow)
         s.enabled = False
         s.save()
-    return Released(off, inlet, outlet)
+    return effects
 
 
 def _disconnect(request: HttpRequest) -> HttpResponse:
@@ -220,7 +264,8 @@ def _disconnect(request: HttpRequest) -> HttpResponse:
     with transaction.atomic():
         mailbox_link.disconnect(request, c.id)
         done = release(c.id)
-    shell.notify(request, f"연결을 끊었습니다: {c.address}.{done.say()}", focus=True)
+    said = " ".join([f"연결을 끊었습니다: {c.address}.", *tell(done, done=True)])
+    shell.notify(request, said, focus=True)
     return HttpResponseRedirect(request.path, status=303)
 
 
@@ -244,7 +289,7 @@ def mailbox_page(request: HttpRequest, slug: str) -> HttpResponse:
             raise Http404
         return action(request)
     outcome = mailbox_link.outcome(request)
-    cards = [Card(c, uses(c.id)) for c in mailbox_link.connections()]
+    cards = [Card(c, uses(c.id), plan(c.id)) for c in mailbox_link.connections()]
     context = shell.context(request, "mailbox") | {
         "cards": cards,
         "notice": notice(outcome) if outcome else None,
