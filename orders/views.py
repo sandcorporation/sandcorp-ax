@@ -19,11 +19,12 @@ from django.urls import reverse
 from django.utils import timezone
 from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import current_tenant
+from sandcorp_kit.documents.errors import RenderFailed
 from sandcorp_kit.perm.check import Allowed, check, current_principal
 
 from accounts.access import member_api, member_page
 from connector import snapshots, writes
-from orders import ai, dispatch, parser, reference, services
+from orders import ai, dispatch, parser, reference, report, services
 from orders.models import FlowSettings, Handoff, Message, Paste, Printout
 
 
@@ -265,6 +266,26 @@ def printout(request: HttpRequest, slug: str, printout_id: int) -> HttpResponse:
     p = get_object_or_404(Printout, pk=printout_id)
     context = _tab_context(request, p.rows) | {"printout": p, "earlier": dispatch.earlier(p)}
     return render(request, "orders/printout.html", context)
+
+
+@member_page("member.manage")
+def report_page(request: HttpRequest, slug: str) -> HttpResponse:
+    context = _tab_context(request, None) | {
+        "r": report.build(report.month_of(request.GET.get("month")))
+    }
+    return render(request, "orders/report.html", context)
+
+
+@member_page("member.manage")
+def report_pdf(request: HttpRequest, slug: str) -> HttpResponse:
+    r = report.build(report.month_of(request.GET.get("month")))
+    try:
+        body = report.pdf(r, current_tenant().name)
+    except RenderFailed:
+        return HttpResponse("PDF 를 만들지 못했습니다. 잠시 뒤 다시 받으세요.", status=503)
+    response = HttpResponse(body, content_type="application/pdf")
+    response["Content-Disposition"] = f'attachment; filename="report-{r.month:%Y-%m}.pdf"'
+    return response
 
 
 @member_api("orders.read")

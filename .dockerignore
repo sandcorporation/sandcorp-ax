@@ -4,5 +4,8 @@
 !manage.py
 !config
 !web
+!accounts
+!orders
+!connector
 **/__pycache__
 **/tests

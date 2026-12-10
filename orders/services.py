@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -363,7 +364,8 @@ def seconds_per_message(paste: Paste) -> float | None:
     return (last.at - pasted.at).total_seconds() / len(messages)
 
 
-def median_seconds_per_message() -> float | None:
-    """문맥 테넌트의 다 끝난 묶음들의 건당 확인 시간 중앙값."""
-    values = [v for p in Paste.objects.all() if (v := seconds_per_message(p)) is not None]
+def median_seconds_per_message(pastes: Iterable[Paste] | None = None) -> float | None:
+    """문맥 테넌트의 다 끝난 묶음들(`pastes`, 기본 전부)의 건당 확인 시간 중앙값."""
+    chosen = Paste.objects.all() if pastes is None else pastes
+    values = [v for p in chosen if (v := seconds_per_message(p)) is not None]
     return median(values) if values else None

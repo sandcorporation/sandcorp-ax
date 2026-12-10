@@ -175,3 +175,24 @@ def test_keyboard_only_round_and_print_at_390px(
     expect(page.get_by_role("heading", level=1, name="4/15 오후 배차표")).to_be_visible()
     expect(page.get_by_role("list", name="배차 주문")).to_contain_text("박말순")
     _no_side_scroll(page)
+
+
+def test_keyboard_report_month_at_390px(page: Page, live_server: LiveServer) -> None:
+    owner = seat("omega")
+    page.context.add_cookies(
+        [{"name": "sessionid", "value": owner.client.cookies["sessionid"].value,
+          "url": live_server.url}]
+    )  # fmt: skip
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(owner.url())
+    page.get_by_role("link", name="보고서").focus()
+    page.keyboard.press("Enter")
+    expect(page.get_by_role("heading", level=1, name="보고서")).to_be_visible()
+    page.get_by_role("textbox", name="달").focus()
+    page.get_by_role("button", name="보기").focus()
+    page.keyboard.press("Enter")
+    expect(page.get_by_text("처리 건수")).to_be_visible()
+    expect(page.get_by_role("link", name="PDF 받기")).to_have_attribute(
+        "href", re.compile(r"report\.pdf\?month=\d{4}-\d{2}$")
+    )
+    _no_side_scroll(page)

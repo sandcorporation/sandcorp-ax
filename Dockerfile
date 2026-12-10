@@ -10,6 +10,8 @@ RUN uv sync --locked --no-dev
 FROM mirror.gcr.io/library/python:3.14-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604
 WORKDIR /app
 ENV PATH=/opt/venv/bin:$PATH PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+# 보고서 PDF(키트 문서 렌더러, WeasyPrint)가 쓰는 Pango.
+RUN apt-get update && apt-get install -y --no-install-recommends libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 && rm -rf /var/lib/apt/lists/*
 COPY --from=build /opt/venv /opt/venv
 COPY manage.py ./
 COPY config ./config
@@ -18,7 +20,7 @@ COPY accounts ./accounts
 COPY orders ./orders
 COPY connector ./connector
 # 운영 이미지에는 dev 의존(pytest 등)이 없다.
-RUN python -c 'import django, sandcorp_kit' && ! python -c 'import pytest' 2>/dev/null
+RUN python -c 'import django, sandcorp_kit, weasyprint' && ! python -c 'import pytest' 2>/dev/null
 RUN useradd --system --uid 10001 app && mkdir -p /app/var && chown app /app/var
 USER app
 EXPOSE 8000
