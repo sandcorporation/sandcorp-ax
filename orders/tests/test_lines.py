@@ -68,3 +68,20 @@ def test_last_line_cannot_be_dropped(two_tenants: tuple[Seat, Seat]) -> None:
         r = a.client.post(a.url(f"m/{m.id}/"), _form(m, **{"drop-0": "1"}))
     assert r.status_code == 400 and "품목 줄" in r.content.decode()
     assert _codes(a) == []
+
+
+def test_ai_hints_follow_lines_after_drop_and_add(two_tenants: tuple[Seat, Seat]) -> None:
+    a, _ = two_tenants
+    m = _one(a, "[선우길] [오전 5:50] 상토 삼십포")
+    with use_clock(FixedClock(T0)):
+        a.client.post(a.url(f"m/{m.id}/"), _form(m, action="add_line"))
+    m.refresh_from_db()
+    with with_tenant(a.tenant):
+        m.ai = {"customer": ["C001"], "lines": {"0": {"qty": 5}, "1": {"code": "F04"}}}
+        m.save(update_fields=["ai"])
+
+    with use_clock(FixedClock(T0)):
+        a.client.post(a.url(f"m/{m.id}/"), _form(m, action="add_line", **{"drop-0": "1"}))
+    m.refresh_from_db()
+    assert len(m.draft["lines"]) == 2
+    assert m.ai == {"customer": ["C001"], "lines": {"0": {"code": "F04"}}}  # 새 줄 1 은 빈 후보

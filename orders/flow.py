@@ -220,8 +220,18 @@ class OrderFlow(flows.Flow):
         if len(draft.lines) < MAX_LINES:
             draft.lines.append(parser.Line())
         hints = message.ai.get("lines") if isinstance(message.ai, dict) else None
-        if isinstance(hints, list) and change.lines_posted:  # AI 후보도 남은 줄을 따라간다
-            message.ai["lines"] = [hints[e.at] if e.at < len(hints) else {} for e in change.lines]
+        if (
+            isinstance(hints, dict) and change.lines_posted
+        ):  # AI 후보(줄 번호 열쇠)도 남은 줄을 따라간다
+            moved = {
+                str(new): hints[str(e.at)]
+                for new, e in enumerate(change.lines)
+                if str(e.at) in hints
+            }
+            if moved:
+                message.ai["lines"] = moved
+            else:
+                message.ai.pop("lines")
         message.draft = parser.draft_to_dict(draft)
         message.save(update_fields=["draft", "ai"])
         return True
