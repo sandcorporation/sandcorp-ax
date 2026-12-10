@@ -16,7 +16,10 @@ def test_held_message_goes_to_handoffs_and_can_be_marked_done(
     with use_clock(FixedClock(T0)):
         a.client.post(a.url(), {"text": BATCH})
         first, second, _ = _messages(a)
+        inbox = a.client.get(a.url(f"?m={first.id}")).content.decode()
+        assert ">넘길 일로 보류</button>" in inbox  # 단추 이름에 넘길 곳이 보인다(#50)
         a.client.post(a.url(f"m/{first.id}/"), {"action": "hold"})
+        assert "보류해 넘길 일에 올렸습니다." in a.client.get(a.url()).content.decode()
         a.client.post(a.url(f"m/{second.id}/"), {"action": "hold"})
 
     page = a.client.get(a.url("handoffs/")).content.decode()

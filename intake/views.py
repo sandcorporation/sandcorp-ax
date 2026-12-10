@@ -65,13 +65,9 @@ class Group:
         return self.total - len(self.rows) - len(self.dropped)
 
 
-def name_of(message: Message) -> str:
-    return str(message.draft.get("sender") or "보낸 사람 없음")
-
-
 def label_of(message: Message) -> str:
     """알림·단추 이름에 쓰는 「n번 이름」."""
-    return f"{message.position + 1}번 {name_of(message)}"
+    return f"{message.position + 1}번 {flows.of(message).title(flows.Card(message, message.draft))}"
 
 
 def _title(flow: flows.Flow, paste: Paste) -> str:
@@ -94,12 +90,12 @@ def _groups(flow: flows.Flow, failed: flows.Card | None = None) -> list[Group]:
             paste = message.paste
             groups[message.paste_id] = Group(paste, _title(flow, paste), paste.messages.count())
         groups[message.paste_id].rows.append(
-            Row(card, message.position + 1, name_of(message), flow.summary(card), flow.flags(card))
+            Row(card, message.position + 1, flow.title(card), flow.summary(card), flow.flags(card))
         )
     for message in Message.objects.filter(paste_id__in=groups, state=Message.State.SKIPPED):
-        summary = flow.summary(flows.Card(message, message.draft))
+        card = flows.Card(message, message.draft)
         groups[message.paste_id].dropped.append(
-            Dropped(message, message.position + 1, name_of(message), summary)
+            Dropped(message, message.position + 1, flow.title(card), flow.summary(card))
         )
     return sorted(groups.values(), key=lambda g: g.paste.pasted_at, reverse=True)
 
@@ -174,7 +170,7 @@ def inbox(request: HttpRequest, slug: str) -> HttpResponse:
         assert request.user.is_authenticated
         paste = services.receive_paste(form.cleaned_data["text"], request.user)
         ai.suggest(paste, current_principal(request))
-        shell.notify(request, f"{paste.messages.count()}건으로 나눴습니다.")
+        shell.notify(request, f"{paste.messages.count()}건으로 나눴습니다.", focus=True)
         return HttpResponseRedirect(request.path, status=303)
     return _page(request, form, status=400 if request.method == "POST" else 200)
 
@@ -188,7 +184,7 @@ STEPS = {
 }
 DONE = {
     "skip": "버렸습니다.",
-    "hold": "보류했습니다.",
+    "hold": "보류해 넘길 일에 올렸습니다.",
     "restore": "되살렸습니다.",
     "resend": "다시 보냈습니다.",
     "manual": "닫았습니다.",
@@ -233,8 +229,12 @@ def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
     if action and action not in STEPS and action != "confirm":  # 초안만 고쳤다 — 그 건에 머문다
         return HttpResponseRedirect(f"{back}?m={message.pk}", status=303)
     done = DONE.get(action) or "확인했습니다."
+    message.refresh_from_db(fields=["draft", "ai"])  # 확인한 거래처로 알린다
     shell.notify(
-        request, f"{label_of(message)} {done}", undo=message.pk if action == "skip" else ""
+        request,
+        f"{label_of(message)} {done}",
+        undo=message.pk if action == "skip" else "",
+        focus=not to_writes,
     )
     if action == "restore":
         return HttpResponseRedirect(f"{back}?m={message.pk}", status=303)
@@ -302,7 +302,7 @@ def _writes_page(request: HttpRequest, status: int = 200, notice: str = "") -> H
         label, tone = WRITE_STATES[state]
         card = flows.Card(w.message, w.message.draft)
         rows.append(
-            WriteRow(w, state, label, tone, name_of(w.message), flow.summary(card), _reason(w))
+            WriteRow(w, state, label, tone, flow.title(card), flow.summary(card), _reason(w))
         )
     rows.sort(key=lambda r: order.index(r.state))
     stats = [

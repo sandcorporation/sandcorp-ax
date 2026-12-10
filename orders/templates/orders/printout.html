@@ -3,7 +3,7 @@
 <section class="ax-view" aria-labelledby="p-h">
 <div class="sc-page-head">
 <div><h1 id="p-h" class="sc-page-head-title">{{ printout.day|date:"n/j" }} {{ printout.group }} 배차표</h1><p class="sc-page-head-sub">출력 <span class="ax-mono">{{ printout.at|date:"n/j H:i" }}</span> · {{ items|length }}건</p></div>
-<div class="sc-page-head-actions ax-noprint"><a class="sc-btn sc-btn--secondary sc-btn--sm" href="{% url 'orders:dispatch' slug=tenant.slug %}?day={{ printout.day|date:'Y-m-d' }}&amp;round={{ printout.group }}">배차표로</a></div>
+<div class="sc-page-head-actions ax-noprint"><button type="button" class="sc-btn sc-btn--primary sc-btn--sm" data-print>인쇄</button><a class="sc-btn sc-btn--secondary sc-btn--sm" href="{% url 'orders:dispatch' slug=tenant.slug %}?day={{ printout.day|date:'Y-m-d' }}&amp;round={{ printout.group }}">배차표로</a></div>
 </div>
 {% if earlier %}<ol class="ax-phist ax-noprint" aria-label="이전 출력">{% for p in earlier %}<li>이전 출력 <span class="ax-mono">{{ p.at|date:"n/j H:i" }}</span></li>{% endfor %}</ol>{% endif %}
 {% if items %}<div class="sc-table-scroll">

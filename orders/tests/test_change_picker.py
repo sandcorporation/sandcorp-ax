@@ -65,3 +65,27 @@ def test_order_draft_has_picker_ready_for_switch_to_change(
     with with_tenant(a.tenant):
         line = OrderLine.objects.get()
     assert (line.ref, line.qty) == (ref, Decimal(40))
+
+
+def test_links_of_every_customer_wait_for_customer_pick(two_tenants: tuple[Seat, Seat]) -> None:
+    a, _ = two_tenants
+    ref = _confirmed_order(a)
+    m = _open(a, "상토 사십포로 바꿔줘요")  # 보낸 사람 없음 — 거래처가 비었다
+    assert m.draft["kind"] == "change" and m.draft["customer"]["code"] is None
+    picker = _picker(a.client.get(a.url()).content.decode(), m)
+    link = re.search(
+        rf'<label[^>]*data-customer="(\w+)"[^>]*>(<input[^>]*value="{ref}"[^>]*>)', picker
+    )
+    assert link, "다른 거래처의 미출고 주문이 칸에 실려 있어야 거래처를 고르면 바로 보인다"
+    assert " hidden" in link.group(0).split(">", 1)[0] and "disabled" in link.group(2)
+    assert "연결할 미출고 주문이 없음" in picker
+
+    with with_tenant(a.tenant):
+        m.ai = {"customer": [link.group(1)]}  # 처음 그려질 때 거래처 후보가 있으면
+        m.save(update_fields=["ai"])
+    picker = _picker(a.client.get(a.url()).content.decode(), m)
+    shown = re.search(
+        rf'<label[^>]*data-customer="\w+"[^>]*><input[^>]*value="{ref}"[^>]*>', picker
+    )
+    assert shown and " hidden" not in shown.group(0) and "disabled" not in shown.group(0)
+    assert "후보 1건" in picker

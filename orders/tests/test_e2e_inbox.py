@@ -73,7 +73,7 @@ def test_keyboard_only_paste_and_confirm_at_390px(
     expect(page.locator("[aria-live=polite]")).to_have_text("2건으로 나눴습니다.")
 
     draft = page.get_by_role("form", name="초안")
-    expect(page.get_by_role("heading", level=2, name="1번선우길")).to_be_visible()
+    expect(page.get_by_role("heading", level=2, name="1번선우길")).to_be_focused()
     expect(page.get_by_role("figure", name="원문")).to_contain_text("상토 삼십포")
     expect(draft.get_by_role("combobox", name="거래처")).to_have_value("C007")
     expect(draft.get_by_role("combobox", name="품목")).to_have_value("M05")
@@ -107,6 +107,7 @@ def test_keyboard_only_hold_drop_restore(page: Page, live_server: LiveServer, st
     expect(page.get_by_role("heading", level=2, name="1번선우길")).to_be_visible()
     _press(page, draft.get_by_role("button", name="버리기"))
     expect(queue.get_by_role("link", name=re.compile("^1번 선우길"))).to_have_count(0)
+    expect(page.get_by_role("heading", level=2, name="2번반영순")).to_be_focused()
     expect(page.locator("[aria-live=polite]")).to_contain_text("버렸습니다.")
 
     _press(page, queue.get_by_text("버림 1"))
@@ -118,6 +119,11 @@ def test_keyboard_only_hold_drop_restore(page: Page, live_server: LiveServer, st
     page.keyboard.press("Enter")
     expect(page.get_by_role("heading", level=2, name="1번선우길")).to_be_visible()
     _no_side_scroll(page)
+
+    for name in ("1번선우길", "2번반영순"):  # 남은 초안이 없으면 목록에 초점
+        expect(page.get_by_role("heading", level=2, name=name)).to_be_visible()
+        _press(page, draft.get_by_role("button", name="버리기"))
+    expect(page.get_by_role("heading", level=2, name="확인할 주문이 없습니다")).to_be_focused()
 
 
 def test_keyboard_only_manual_excel_close(page: Page, live_server: LiveServer, staff: Seat) -> None:
@@ -188,6 +194,10 @@ def test_keyboard_only_round_and_print_at_390px(
     pick = page.get_by_role("combobox", name=re.compile(r"^박말순 석회고토.* 회차$"))
     expect(pick).to_have_value("오전")
     _no_side_scroll(page)
+    # 390px 에서도 회차 값(글자 칸 = 폭 - 화살표 자리 42px)과 품목이 읽힌다(#52)
+    assert pick.evaluate("e => e.getBoundingClientRect().width") - 42 >= 40
+    item = page.get_by_role("cell", name="석회고토 20kg 4포")
+    assert item.evaluate("e => e.scrollWidth <= e.clientWidth && e.clientWidth >= 80")
     pick.focus()
     page.keyboard.press("ArrowDown")
     expect(pick).to_have_value("오후")
@@ -200,6 +210,11 @@ def test_keyboard_only_round_and_print_at_390px(
     expect(page.get_by_role("heading", level=1, name="4/15 오후 배차표")).to_be_visible()
     expect(page.get_by_role("table")).to_contain_text("박말순")
     _no_side_scroll(page)
+    page.evaluate("() => { window.print = () => { document.body.dataset.printed = '1'; }; }")
+    _press(page, page.get_by_role("button", name="인쇄"))
+    expect(page.locator("body")).to_have_attribute("data-printed", "1")
+    page.emulate_media(media="print")
+    expect(page.get_by_role("button", name="인쇄")).to_be_hidden()
 
 
 def test_keyboard_report_month_at_390px(page: Page, live_server: LiveServer) -> None:
@@ -238,3 +253,22 @@ def test_switching_to_change_shows_existing_orders(
     expect(existing).to_be_hidden()
     card.get_by_role("combobox", name="처리").select_option("change")
     expect(existing.get_by_role("checkbox", name=re.compile("박말순 · 석회고토"))).to_be_visible()
+
+
+def test_picking_customer_shows_its_open_orders_at_once(
+    page: Page, live_server: LiveServer, staff: Seat
+) -> None:
+    from orders.tests.test_dispatch import SHEET_ROW
+
+    with with_tenant(staff.tenant):
+        snapshots.receive("orders", "h", [{"row": 2, "id": "XL1", "values": SHEET_ROW}])
+    assert staff.client.post(staff.url(), {"text": "상토 사십포로 바꿔줘요"}).status_code == 303
+    _login(page, live_server, staff)
+    page.goto(staff.url())
+    links = page.get_by_role("group", name=re.compile("^기존 주문"))
+    expect(links).to_contain_text("연결할 미출고 주문이 없음")
+
+    page.get_by_role("combobox", name="거래처").select_option("C001")  # 박말순
+    expect(links.get_by_role("checkbox")).to_have_count(1)
+    expect(links).to_contain_text("후보 1건")
+    expect(links.get_by_text("연결할 미출고 주문이 없음")).to_be_hidden()

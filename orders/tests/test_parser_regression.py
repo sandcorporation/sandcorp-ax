@@ -332,7 +332,7 @@ def test_배차표는_배송일별_취소_제외_단가_칸_없음() -> None:
     assert len(rows) == 1
     assert [k for k in rows[0] if k != "id"] == [
         "date", "driver", "seq", "customer", "village", "phone", "item", "qty", "note", "alert",
-        "cancelled",
+        "cancelled", "twin",
     ]  # fmt: skip
     assert rows[0]["village"] == "솔내읍"
 

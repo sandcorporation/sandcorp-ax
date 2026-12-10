@@ -2,6 +2,7 @@
 {% block title %}테넌트 관리 · AX{% endblock %}
 {% block main %}
 <div class="sc-page-head"><div><h1 class="sc-page-head-title">테넌트 관리</h1></div></div>
+{% include "accounts/_mail_notice.html" %}
 <form method="post" class="sc-panel ax-form" aria-label="새 테넌트">
 {% csrf_token %}
 {% include "web/_form.html" %}

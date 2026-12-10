@@ -4,7 +4,6 @@ from django import forms
 from django.conf import settings
 from django.contrib.auth.models import User
 from django.contrib.auth.views import redirect_to_login
-from django.core.exceptions import PermissionDenied
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
@@ -57,6 +56,23 @@ class TenantForm(forms.Form):
         return slug
 
 
+MAIL_NOTICE = "ax_mail_notice"
+
+
+def _mailed(
+    request: HttpRequest, sent: bool, invite: Invite, done: str = "", **resend: str
+) -> None:
+    """초대 메일 결과를 다음 화면 알림으로. 실패면 그 알림에 다시 보내기(`resend` 숨은 칸)."""
+    result = "보냈습니다" if sent else "보내지 못했습니다"
+    text = f"{done} {invite.email} 에 초대 메일을 {result}.".strip()
+    request.session[MAIL_NOTICE] = {"ok": sent, "text": text, **resend}
+
+
+def _notice(request: HttpRequest) -> dict[str, object] | None:
+    notice: dict[str, object] | None = request.session.pop(MAIL_NOTICE, None)
+    return notice
+
+
 @operator_page
 def ops_tenants(request: HttpRequest) -> HttpResponse:
     if request.method == "POST" and request.POST.get("action") == "resend":
@@ -64,20 +80,27 @@ def ops_tenants(request: HttpRequest) -> HttpResponse:
         made = members.first_admin_invite(tenant)
         if made is None:
             raise Http404
-        members.send_invite(made, request.build_absolute_uri("/"))
+        sent = members.send_invite(made, request.build_absolute_uri("/"))
+        _mailed(request, sent, made, tenant=tenant.slug)
         return HttpResponseRedirect(request.path, status=303)
     form = TenantForm(request.POST or None)
     if request.method == "POST" and form.is_valid():
-        members.create_tenant(
+        tenant = members.create_tenant(
             slug=form.cleaned_data["slug"],
             name=form.cleaned_data["name"],
             admin_email=form.cleaned_data["admin_email"],
             by=request.user if request.user.is_authenticated else None,
-            home_url=request.build_absolute_uri("/"),
+        )
+        made = members.first_admin_invite(tenant)
+        assert made is not None
+        sent = members.send_invite(made, request.build_absolute_uri("/"))
+        _mailed(
+            request, sent, made, f"테넌트 「{tenant.name}」를 만들었습니다.", tenant=tenant.slug
         )
         return HttpResponseRedirect(request.path, status=303)
     tenants = [(t, members.first_admin_invite(t)) for t in Tenant.objects.order_by("name")]
-    return render(request, "accounts/ops_tenants.html", {"form": form, "tenants": tenants})
+    context = {"form": form, "tenants": tenants, "mail_notice": _notice(request)}
+    return render(request, "accounts/ops_tenants.html", context)
 
 
 class InviteForm(forms.Form):
@@ -88,19 +111,15 @@ class InviteForm(forms.Form):
     )
 
 
-ADMIN_ROLES = ("관리자", "owner", "소유자")
-
-
-@member_page("intake.paste")
+@member_page("member.manage")
 def tenant_members(request: HttpRequest, slug: str) -> HttpResponse:
-    """설정: 직원(누구나 보고, 초대는 관리자만)과 흐름 값(읽기 전용)."""
-    if request.method == "POST" and not shell.can(request, "member.manage"):
-        raise PermissionDenied
+    """설정(관리자만): 직원·초대와 흐름 값(읽기 전용)."""
     if request.method == "POST" and request.POST.get("action") == "resend":
         made = members.open_invite(request.POST.get("email", ""))
         if made is None:
             raise Http404
-        members.send_invite(made, request.build_absolute_uri("/"))
+        sent = members.send_invite(made, request.build_absolute_uri("/"))
+        _mailed(request, sent, made, email=made.email)
         return HttpResponseRedirect(request.path, status=303)
     form = InviteForm(request.POST or None)
     if request.method == "POST" and form.is_valid():
@@ -113,14 +132,15 @@ def tenant_members(request: HttpRequest, slug: str) -> HttpResponse:
         except members.AlreadyMember:
             form.add_error("email", "이미 들어온 사람입니다.")
         else:
-            members.send_invite(made, request.build_absolute_uri("/"))
+            sent = members.send_invite(made, request.build_absolute_uri("/"))
+            _mailed(request, sent, made, email=made.email)
             return HttpResponseRedirect(request.path, status=303)
     rows = members.roster()
     summary = flow_summary()
     context = shell.context(request, "settings") | {
         "form": form,
+        "mail_notice": _notice(request),
         "rows": rows,
-        "admins": [email for email, role, _, _ in rows if role in ADMIN_ROLES],
         "flow": [(k, v) for k, v in summary if k != NOT_AI],
         "not_ai": [x for k, v in summary if k == NOT_AI for x in v.split(", ") if v != "없음"],
     }

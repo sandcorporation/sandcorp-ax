@@ -81,31 +81,37 @@ def _sheet_row(key: str, v: dict[str, Any]) -> parser.Row | None:
         return None
 
 
-def ledger() -> tuple[list[parser.Row], set[str]]:
+def ledger(twins: bool = False) -> tuple[list[parser.Row], set[str]]:
     """해석기 장부와 엑셀 사본에서 온 줄 id.
 
     장부 = 엑셀 주문장부 사본(id 가 있는 줄) + 아직 사본에 없는 확인 주문 줄(「직접 넣음」으로
     닫힌 쓰기의 줄은 빼고 — 손으로 넣은 엑셀 줄이 그 주문이다). 출력 여부와
     「출력 뒤 변경」 표시는 엑셀이 아니라 출력 틀(`intake.printing`)에 남긴 값을 겹친다.
+    엑셀에 같은 id 두 줄이면 첫 줄만 싣고, `twins` 면(배차표) 둘째 줄부터도 사본 차례에 싣는다.
     """
     rows: dict[str, parser.Row] = {}
+    order: list[parser.Row] = []
     for key, values in snapshots.rows(SHEET):
         row = _sheet_row(key, values)
-        if row is not None:
+        if row is not None and (twins or key not in rows):
             rows.setdefault(key, row)
+            order.append(row)
     sheet = set(rows)
-    for key in snapshots.mismatches(SHEET) & sheet:
-        rows[key].mismatch = True
+    twice = snapshots.mismatches(SHEET)
+    for row in order:
+        row.mismatch = row.id in twice
     manual = writes.manual_lines()
     for line in OrderLine.objects.exclude(ref__in=manual):
         row = rows.setdefault(line.ref, _line_row(line))
         # 엑셀에 쓴 줄: 주문장부에 누가·언제·출처 열이 없으면 사본엔 빈 값 — 확인 기록으로 채운다.
         row.at, row.by, row.source = row.at or line.at, row.by or line.by, row.source or line.source
-    for line_id in printing.printed(rows):
-        rows[line_id].printed = True
-    for line_id, text in printing.changes(rows).items():
-        rows[line_id].alert = text
-    return list(rows.values()), sheet
+    every = order + [r for key, r in rows.items() if key not in sheet]
+    printed = printing.printed(rows)
+    changes = printing.changes(rows)
+    for row in every:
+        row.printed = row.printed or row.id in printed
+        row.alert = changes.get(row.id, row.alert)
+    return every, sheet
 
 
 def ledger_rows() -> list[parser.Row]:
@@ -121,7 +127,7 @@ def parse(text: str, today: str) -> list[parser.Draft]:
     ref, rows, memory = reference.current(), ledger_rows(), unit_memory()
     return [
         parser.parse(ref, part, today=today, ledger=rows, unit_memory=memory)
-        for part in parser.split_paste(text)
+        for part in parser.split_paste(text, ref)
     ]
 
 

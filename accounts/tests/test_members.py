@@ -45,7 +45,8 @@ def test_invite_mail_then_login_joins_only_that_tenant(two_tenants: tuple[Seat, 
     assert [t.slug for t in members.active_tenants(user)] == ["alpha"]
     assert client.get(a.url()).status_code == 200
     assert client.get(b.url()).status_code == 403
-    assert client.get(a.url("members/")).status_code == 200  # 설정은 읽는다
+    blocked = client.get(a.url("members/"), HTTP_ACCEPT="text/html")  # 설정은 관리자만(#44)
+    assert blocked.status_code == 403 and "권한이 없습니다" in blocked.content.decode()
     invite_again = {"email": "x@example.test", "role": "staff"}
     assert client.post(a.url("members/"), invite_again).status_code == 403  # 직원은 초대 못 함
 

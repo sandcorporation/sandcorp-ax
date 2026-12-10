@@ -60,22 +60,38 @@ class Board:
         return [*out, (UNSET, self.of(UNSET), [])]
 
 
+def _day(text: str) -> date | None:
+    """엑셀 배송일 칸 — 날짜(YYYY-MM-DD)로 읽히지 않는 글(`4/15`·`내일`)은 None."""
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        return None
+
+
 def next_day(today: date) -> date:
-    """다음 배송 회차 날짜: 오늘부터 배송일이 잡힌 (취소 아닌) 주문 중 가장 이른 날, 없으면 내일."""
-    days = sorted(
-        r.delivery_date
+    """다음 배송 회차 날짜: 오늘부터 배송일이 잡힌 (취소 아닌) 주문 중 가장 이른 날, 없으면 내일.
+
+    배송일이 날짜로 읽히지 않는 줄은 건너뛴다.
+    """
+    days = [
+        day
         for r in services.ledger_rows()
-        if r.delivery_date >= today.isoformat() and r.status != parser.CANCELLED and not r.shipped
-    )
-    return date.fromisoformat(days[0]) if days else today + timedelta(days=1)
+        if r.status != parser.CANCELLED and not r.shipped
+        for day in [_day(r.delivery_date)]
+        if day is not None and day >= today
+    ]
+    return min(days, default=today + timedelta(days=1))
 
 
 def board(day: date) -> Board:
-    rows, sheet = services.ledger()
+    rows, sheet = services.ledger(twins=True)
     chosen = picks()
-    by_id = {r.id: r for r in rows}
     lines = [
-        Line(d, round_of(by_id[d["id"]], chosen), d["id"] not in sheet)
+        Line(
+            d,
+            round_of(parser.Row(id=d["id"], received_at="", seq=d["seq"]), chosen),
+            d["id"] not in sheet,
+        )
         for d in parser.dispatch_rows(reference.current(), rows, day.isoformat())
     ]
     return Board(day, lines, printing.of_day(FLOW, day))

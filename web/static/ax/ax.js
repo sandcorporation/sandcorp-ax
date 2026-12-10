@@ -16,6 +16,9 @@ document.addEventListener("DOMContentLoaded", () => {
       live.textContent = live.dataset.say;
     });
   }
+  // 나누기·확인·버리기 뒤엔 다음 초안(없으면 목록)으로 초점을 옮긴다.
+  const next = document.querySelector("[data-focus]");
+  if (next) next.focus();
 });
 
 // 처리를 바꾸면 그 처리에만 쓰는 칸(data-kinds)을 바로 보이거나 숨긴다.
@@ -25,4 +28,36 @@ document.addEventListener("change", (event) => {
   for (const box of select.form.querySelectorAll("[data-kinds]")) {
     box.hidden = box.disabled = !box.dataset.kinds.split(" ").includes(select.value);
   }
+});
+
+// 거래처를 고르면 「기존 주문」 후보를 그 거래처의 것으로 바로 바꾼다(고르기 전엔 거래처 후보들).
+document.addEventListener("change", (event) => {
+  const input = event.target;
+  const form = input.form;
+  if (!form || !["customer", "customer_other"].includes(input.name)) return;
+  const box = form.querySelector("[data-links]");
+  if (!box) return;
+  const other = form.querySelector('[name="customer_other"]');
+  const picked =
+    (other && other.value) ||
+    (form.querySelector('[name="customer"]:checked') || {}).value ||
+    (form.querySelector('select[name="customer"]') || {}).value ||
+    "";
+  const pool = picked ? [picked] : box.dataset.links.split(" ").filter(Boolean);
+  let shown = 0;
+  for (const label of box.querySelectorAll("[data-customer]")) {
+    const on = pool.includes(label.dataset.customer);
+    const check = label.querySelector("input");
+    label.hidden = !on;
+    check.disabled = !on;
+    if (!on) check.checked = false;
+    shown += on ? 1 : 0;
+  }
+  box.querySelector("[data-link-count]").textContent = shown ? ` · 후보 ${shown}건` : "";
+  box.querySelector("[data-link-empty]").hidden = shown > 0;
+});
+
+// 인쇄 단추(data-print): 브라우저 인쇄 창을 연다.
+document.addEventListener("click", (event) => {
+  if (event.target instanceof Element && event.target.closest("[data-print]")) window.print();
 });
