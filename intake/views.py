@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import timedelta
 
@@ -44,6 +43,7 @@ class Row:
     name: str
     summary: str
     flags: list[flows.Flag]
+    url: str
 
 
 @dataclass
@@ -90,10 +90,7 @@ def _ai_flags(status: ai.Status | None) -> list[flows.Flag]:
 
 def _summary(flow: flows.Flow, card: flows.Card) -> str:
     """확인할 건 줄의 요약 — 메일로 받은 건은 메일 제목(보낸 이는 줄 제목에 있다)."""
-    draft = card.message.draft if isinstance(card.message.draft, Mapping) else {}
-    if card.message.paste.source == Paste.Source.MAIL and draft.get("subject"):
-        return str(draft["subject"])
-    return flow.summary(card)
+    return flows.mail_subject(card.message) or flow.summary(card)
 
 
 DROPPED_DAYS = 7
@@ -123,6 +120,7 @@ def _groups(
                 flow.title(card),
                 _summary(flow, card),
                 [*flow.flags(card), *_ai_flags(ai_status.get(message.pk))],
+                shell.case_url(message, flow, from_list=True),
             )
         )
     skipped = Message.objects.filter(paste__flow=flow.key, state=Message.State.SKIPPED)
@@ -232,7 +230,7 @@ def _mail(flow: flows.Flow, message: Message) -> dict[str, object]:
     if head.previous_id is not None:
         before = Message.objects.filter(paste__mail__pk=head.previous_id).first()
         if before is not None:
-            previous = f"{shell.flow_url('inbox', flow)}?m={before.pk}"
+            previous = shell.case_url(before)
     return {"mail": head, "previous_url": previous}
 
 
@@ -582,7 +580,7 @@ def _handoff_row(h: Handoff) -> HandoffRow:
     닫힌 건은 그 업무의 쓰기 상태."""
     m = h.message
     flow = flows.of(m)
-    url = shell.flow_url("inbox", flow) + f"?m={m.pk}&from=list" if m.state in Message.OPEN else ""
+    url = shell.case_url(m, flow, from_list=True) if m.state in Message.OPEN else ""
     return HandoffRow(
         h, flows.label_of(m), url or shell.flow_url("writes", flow), m.get_state_display()
     )

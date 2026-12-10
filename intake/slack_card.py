@@ -1,7 +1,8 @@
 """Slack 카드 모양: 건의 현재 상태 → 카드 글·단추(순수 함수, DB·네트워크 없음).
 
 - `case_card`: 확인 필요·보류·확인됨·버림 건 카드. 빈 칸이 있으면 [확인] 대신 [웹에서 채우기].
-  배송일이 있는 흐름은 품목 아래 배송일 줄(없으면 「배송일 미정」).
+  첫 줄 아래 업무 이름(메일 건은 메일 제목도) 줄. 배송일이 있는 흐름은 품목 아래 배송일 줄
+  (없으면 「배송일 미정」).
 - `press`: 상태 × 단추 전이표 — 누른 단추에 할 일, 본인에게 보일 말, 뒤 카드.
 - `write_card`·`limit_card`: 엑셀 쓰기 실패·불일치, AI 한도 알림.
 - `blocks`: 카드 → Slack 블록 JSON(앱 쪽 자료). 전송은 kit `slack` 이 한다.
@@ -53,6 +54,8 @@ class Case:
     kind: str = ""
     sender: str = ""  # 원문 보낸 사람 — 거래처 미정일 때 첫 줄에 함께
     delivery: str | None = None  # 배송일 표기, 빈 글은 미정. None 은 배송일 없는 흐름(줄 없음)
+    flow: str = ""  # 업무 이름 — 한 채널에 여러 업무 건이 올라온다
+    subject: str = ""  # 메일로 받은 건의 메일 제목
 
     @property
     def special(self) -> bool:
@@ -114,6 +117,12 @@ def _who(case: Case) -> str:
     return f"{NO_CUSTOMER} · {case.sender}" if case.sender else NO_CUSTOMER
 
 
+def _about(case: Case) -> list[str]:
+    """업무 이름 · 메일 제목 한 줄(둘 다 없으면 줄 없음)."""
+    text = " · ".join(escape(p) for p in (case.flow, case.subject) if p)
+    return [text] if text else []
+
+
 def _delivery(day: str) -> str:
     return f"배송일 {escape(day)}" if day else NO_DELIVERY
 
@@ -126,6 +135,7 @@ def _card(case: Case, status: str, buttons: tuple[Button, ...]) -> Shape:
     delivery = [] if case.delivery is None else [_delivery(case.delivery)]
     lines = (
         f"*{escape(_who(case))}*",
+        *_about(case),
         *kind,
         *items,
         *delivery,

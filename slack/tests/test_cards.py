@@ -28,8 +28,8 @@ from sandcorp_kit.slack.models import SlackCard
 from accounts.testing import Seat, seat
 from connector import writes
 from connector.models import Job, Write
-from intake import slack_cases
-from intake.models import FlowSettings, Message
+from intake import flows, services, slack_cases
+from intake.models import FlowDef, FlowSettings, Message, Paste
 from orders import reference
 from slack import cards, expiry
 from slack.cards import CASE, WRITE
@@ -123,6 +123,7 @@ def test_new_case_gets_one_card_in_work_channel(a: Seat) -> None:
     card = _card(a, first)
     assert _lines(card) == [
         "*선우길*",
+        "주문",
         "원예용 상토 30포",
         "배송일 4/15",
         "확인 필요",
@@ -130,12 +131,43 @@ def test_new_case_gets_one_card_in_work_channel(a: Seat) -> None:
     ]
     assert _buttons(card) == ["확인", "보류", "웹에서 열기"]
     url = card.blocks[1]["elements"][2]["url"]  # type: ignore[index]
-    assert url == f"https://ax.example.test/t/alpha/?m={first.pk}"
+    assert url == f"https://ax.example.test/t/alpha/w/orders/?m={first.pk}"  # 주문 건은 주문 확인함
     _work(2)  # 다시 돌아도 카드는 그대로
     assert len(_posted()) == 2
     with with_tenant(a.tenant):
         assert SlackCard.objects.filter(target_kind=CASE).count() == 2
         assert {c.target_id for c in SlackCard.objects.all()} == {first.pk, second.pk}
+
+
+def test_mail_case_card_links_to_its_flow_inbox_and_shows_flow_and_subject(a: Seat) -> None:
+    """문의(메일 업무) 건 카드: 업무 이름·메일 제목 줄, [웹에서 채우기]·[웹에서 열기]는 그 업무
+    확인함의 그 건(#173 — 주문 확인함으로 가던 것)."""
+    with with_tenant(a.tenant):
+        FlowDef.objects.create(
+            key="inquiry",
+            name="문의 응대",
+            source="mail",
+            target="mail_reply",
+            fields=[{"id": "f1", "name": "답장 초안", "type": "long"}],
+        )
+        paste = services.receive_paste(
+            "배송 문의\n\n언제 와요?",
+            None,
+            flows.find("inquiry"),
+            source=Paste.Source.MAIL,
+            extra={"sender": "김고객", "subject": "배송 문의"},
+        )
+        m = paste.messages.get()
+        view = cards.render_case(a.tenant, m.pk)
+    text = str(view.blocks[0]["text"]["text"])  # type: ignore[index]
+    assert text.split("\n")[1] == "문의 응대 · 배송 문의"
+    elements: Any = view.blocks[1]["elements"]
+    links = {e["text"]["text"]: e["url"] for e in elements if "url" in e}
+    there = f"https://ax.example.test/t/alpha/w/inquiry/?m={m.pk}"
+    assert links == {"웹에서 채우기": there, "웹에서 열기": there}
+    page = a.client.get(there.removeprefix("https://ax.example.test")).content.decode()
+    opened = f'href="/t/alpha/w/inquiry/?m={m.pk}&amp;from=list" aria-current="true"'
+    assert opened in page  # 문의 확인함에서 그 건이 열렸다
 
 
 def test_blank_field_card_offers_fill_on_web(a: Seat) -> None:
@@ -204,7 +236,7 @@ def test_not_an_order_card_shows_kind_and_web_ok_label(
         Message.objects.filter(pk=m.pk).update(draft={**m.draft, "kind": kind})
     _work()
     card = _card(a, m)
-    assert _lines(card)[:2] == ["*선우길*", label]
+    assert _lines(card)[:3] == ["*선우길*", "주문", label]
     assert _buttons(card) == [first, "보류", "웹에서 열기"]
 
 

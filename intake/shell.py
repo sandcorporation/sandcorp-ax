@@ -105,6 +105,15 @@ def flow_url(name: str, flow: flows.Flow) -> str:
     return reverse(f"intake:flow_{name}", kwargs={"slug": current_tenant().slug, "flow": flow.key})
 
 
+def case_url(message: Message, flow: flows.Flow | None = None, *, from_list: bool = False) -> str:
+    """건 하나의 주소 — 그 건 업무의 확인할 건에서 그 건(`?m=`). 웹 목록·넘길 일·앞 건·Slack 카드.
+
+    `from_list` 면 목록에서 연 건처럼 제목에 초점. `flow` 는 이미 아는 그 건의 업무(없으면 찾는다).
+    """
+    tail = "&from=list" if from_list else ""
+    return f"{flow_url('inbox', flow or flows.of(message))}?m={message.pk}{tail}"
+
+
 def flow_of(request: HttpRequest) -> flows.Flow:
     """화면이 고른 업무(`request.ax_flow`), 고르지 않았으면 첫 켜진 업무."""
     chosen = getattr(request, "ax_flow", None)
