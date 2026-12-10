@@ -27,7 +27,7 @@ from sandcorp_kit.perm.check import current_principal
 
 from connector import replies
 from connector.mailbox_out import reads
-from intake.models import MailboxPoll
+from intake.models import MailboxAlert, MailboxPoll
 from intake.slack_cases import person
 
 type Provider = Literal["google", "microsoft"]
@@ -102,6 +102,23 @@ class Outcome:
     address: str = ""
     failure: Failure | None = None
     consent_url: str = ""  # admin_consent_required 일 때 관리자 동의 주소
+
+
+def days_down(start: datetime | None, end: datetime) -> int:
+    """끊긴 날 수 — 끊긴 때부터 지난 온 날(내림). 끊김 카드(「…부터(N일 지남)」)와 다시 받을 때의
+    경고(「N일 끊겨」)가 같은 셈을 쓴다(#169)."""
+    return (end - start).days if start else 0
+
+
+def broke_at(connection_id: str) -> datetime | None:
+    """그 연결이 마지막으로 끊긴 때 — 키트가 `needs_reconnect` 로 바꾼 때(`reason_at`, 다시
+    연결하면 지운다)를 앱이 받아 둔 줄(`MailboxAlert`)."""
+    return (
+        MailboxAlert.objects.filter(connection_id=connection_id)
+        .order_by("-at")
+        .values_list("at", flat=True)
+        .first()
+    )
 
 
 def _last_received(line: MailConnection) -> datetime | None:

@@ -237,7 +237,7 @@ def test_folders_by_kind_not_name_and_subfolder_path(admin: Seat, fakes: FakePro
         assert r.status_code == 400 and "폴더를 고르세요." in r.content.decode()
     body = admin.client.get(admin.url(FLOW)).content.decode()
     assert '<option value="de-q">Posteingang / Anfragen</option>' in body
-    assert "폴더가 많아 일부만 보입니다" not in body
+    assert '<p class="sc-field-hint" role="status" data-truncated hidden>' in body
     assert admin.client.post(admin.url(FLOW), post | {"folder": "de-q"}).status_code == 303
     s = _settings(admin)
     assert (s.mailbox_folder_id, s.mailbox_folder_name) == ("de-q", "Posteingang / Anfragen")
@@ -252,7 +252,10 @@ def test_truncated_folder_list_says_only_some_shown(
     cut = [Folder("f1", "Inbox", "root", ("Inbox",), "inbox", truncated=True)]
     monkeypatch.setattr(service, "list_folders", lambda _line: cut)
     body = admin.client.get(admin.url(FLOW)).content.decode()
-    assert '<p class="sc-field-hint" role="status">폴더가 많아 일부만 보입니다</p>' in body
+    assert (
+        '<p class="sc-field-hint" role="status" data-truncated>폴더가 많아 일부만 보입니다</p>'
+        in body
+    )
 
 
 def test_scenario_3_add_read_then_pick_folder(admin: Seat, fakes: FakeProviders) -> None:
@@ -453,7 +456,7 @@ def test_folder_stays_shown_while_connection_needs_reconnect(
     body = admin.client.get(admin.url(FLOW)).content.decode()
     assert f"{HELP.mail} · Outlook (다시 연결 필요)</option>" in body
     assert f'<option value="{ASK}" selected>받은 편지함 / 문의</option>' in body
-    assert "연결을 먼저 고르세요" not in body
+    assert '<option value="">연결을 먼저 고르세요</option>' not in body
     assert "받기 멈춤 · 다시 연결하면 이 폴더에서 다시 받습니다" in body
     assert "<strong>메일 연결을 다시 해야 합니다</strong>" in body
 
@@ -481,6 +484,13 @@ def test_scenario_14_disconnect_turns_flows_off_and_routes_back(
     assert (
         f'data-open="mb-{help_id}-cut"' in body and "<strong>되돌릴 수 없습니다.</strong>" in body
     )
+    # 확인 창: 꺼질 업무·새 문의 멈춤·받는 곳·보내는 곳이 돌아갈 곳을 쉬운 말로(#171)
+    assert (
+        "<p>문의 응대 업무를 끕니다. 다시 켤 때까지 새 문의를 받지 않습니다. "
+        "받는 곳은 「전달 웹훅」으로 돌아갑니다. 보내는 곳은 「우리 발송 주소」로 돌아갑니다.</p>"
+        in body
+    )
+    assert "토큰" not in body and "허용되면" not in body
 
     r = admin.client.post(admin.url(PAGE), {"action": "disconnect", "id": help_id})
     assert r.status_code == 303
@@ -495,7 +505,8 @@ def test_scenario_14_disconnect_turns_flows_off_and_routes_back(
     body = admin.client.get(admin.url(PAGE)).content.decode()
     assert (
         f"연결을 끊었습니다: {HELP.mail}. 문의 응대 업무를 껐습니다. "
-        "받는 곳·보내는 곳을 전달 웹훅·우리 발송 주소로 되돌렸습니다." in body
+        "다시 켤 때까지 새 문의를 받지 않습니다. 받는 곳을 「전달 웹훅」으로 되돌렸습니다. "
+        "보내는 곳을 「우리 발송 주소」로 되돌렸습니다." in body
     )
     assert HELP.mail not in body.split("연결을 끊었습니다")[0]
 
@@ -507,19 +518,30 @@ def test_scenario_14_disconnect_turns_flows_off_and_routes_back(
     assert r.status_code == 404  # 끊은 줄은 다시 연결하지 않는다 — 새로 연결
 
 
+E = mailbox_page.Effect
+
+
 @pytest.mark.parametrize(
-    ("done", "tail"),
+    ("effects", "ask", "said"),
     [
-        (mailbox_page.Released([], False, False), ""),
-        (mailbox_page.Released(["문의 응대"], True, False),
-         " 문의 응대 업무를 껐습니다. 받는 곳을 전달 웹훅으로 되돌렸습니다."),
-        (mailbox_page.Released([], False, True), " 보내는 곳을 우리 발송 주소로 되돌렸습니다."),
+        ([], [], []),
+        ([E("문의 응대", True, "전달 웹훅", None)],
+         ["문의 응대 업무를 끕니다. 다시 켤 때까지 새 문의를 받지 않습니다. "
+          "받는 곳은 「전달 웹훅」으로 돌아갑니다."],
+         ["문의 응대 업무를 껐습니다. 다시 켤 때까지 새 문의를 받지 않습니다. "
+          "받는 곳을 「전달 웹훅」으로 되돌렸습니다."]),
+        ([E("견적 문의", False, None, mailbox_page.NOWHERE)],
+         ["견적 문의: 보내는 곳을 되돌릴 길이 없어 흐름 설정에서 다시 골라야 합니다."],
+         ["견적 문의: 보내는 곳을 되돌릴 길이 없어 흐름 설정에서 다시 골라야 합니다."]),
     ],
 )  # fmt: skip
-def test_disconnect_notice_says_which_routes_went_back(
-    done: mailbox_page.Released, tail: str
+def test_disconnect_dialog_and_notice_say_the_same_plan(
+    effects: list[mailbox_page.Effect], ask: list[str], said: list[str]
 ) -> None:
-    assert done.say() == tail
+    """끊기 확인 창과 끊은 뒤 알림은 같은 계획에서 — 꺼질 업무, 새 문의 멈춤, 받는 곳·보내는 곳이
+    돌아갈 곳(또는 못 돌아감). 「토큰」 낱말은 없다(#171)."""
+    assert mailbox_page.tell(effects, done=False) == ask
+    assert mailbox_page.tell(effects, done=True) == said
 
 
 def test_scenario_15_leaver_keeps_connection_with_warning(

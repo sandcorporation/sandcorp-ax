@@ -1,4 +1,5 @@
-"""메일 연결 화면 e2e: 키보드만으로 연결 끊기 확인 창, 390px 주소 줄바꿈, 돌아온 결과 초점(#103)."""
+"""메일 연결 화면 e2e: 키보드만으로 연결 끊기 확인 창, 390px 주소 줄바꿈, 돌아온 결과 초점(#103),
+끊은 뒤 결과 알림은 초점 받은 제목의 설명으로 읽힌다(#172)."""
 
 from __future__ import annotations
 
@@ -70,7 +71,8 @@ def test_keyboard_disconnect_at_390px(page: Page, live_server: LiveServer, admin
     page.keyboard.press("Tab")
     expect(dialog.get_by_role("button", name="연결 끊기")).to_be_focused()
     page.keyboard.press("Enter")
-    expect(page.locator("[data-say]")).to_have_text(f"연결을 끊었습니다: {LONG}.")
-    expect(page.get_by_role("heading", name="연결 1")).to_be_focused()
+    heading = page.get_by_role("heading", name="연결 1")
+    expect(heading).to_be_focused()
+    expect(heading).to_have_accessible_description(f"연결을 끊었습니다: {LONG}.")  # #172
     with with_tenant(admin.tenant):
         assert MailConnection.objects.get(address=LONG).status == "disconnected"

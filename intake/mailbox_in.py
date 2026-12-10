@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 import logging
-import math
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -31,6 +30,7 @@ from sandcorp_kit.mailbox.provider import MessageHead
 from connector import replies
 from intake import flows
 from intake.mail_in import Via, context, dedupe_key, receive_mail
+from intake.mailbox_link import broke_at, days_down
 from intake.models import FlowSettings, MailboxPoll, MailHead
 from mailgate import inbound
 from mailgate.service import InboundMail
@@ -139,8 +139,9 @@ def _poll_folder(
         last_ok = _gap(line, folder)
         page = service.delta(line, folder)
         if page.truncated:
-            days = math.ceil((now() - last_ok).total_seconds() / 86400) if last_ok else 0
-            state.gap_days, state.gap_at = days, now()
+            # 끊김 카드와 같은 시작점(끊긴 때)·같은 셈 — 끊긴 줄이 없으면 마지막 받기
+            start = broke_at(line.pk) or last_ok
+            state.gap_days, state.gap_at = days_down(start, now()), now()
             state.save(update_fields=["gap_days", "gap_at"])
         for head in page.items:
             if head.id in reports:
