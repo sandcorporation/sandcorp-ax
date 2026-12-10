@@ -299,3 +299,33 @@ def test_cancel_of_row_gone_from_excel_is_missing_not_appended(
     assert list(excel.tabs["주문장부"]) == [1]
     with with_tenant(a.tenant):
         assert Write.objects.get().job.result == {"missing": ["XL1"]}
+
+
+def test_change_of_written_row_gone_from_excel_and_copy_is_missing(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    """한 번 쓴 줄을 엑셀에서 지워 사본에도 없을 때 변경은 「있는 줄만」 — 되살리지 않는다(#108)."""
+    a, _ = two_tenants
+    _setup(a)
+    excel = FakeExcel({"주문장부": {1: HEADER}})
+    helper = Helper(LocalServer(a.tenant), excel, {"orders": ORDERS})
+    _say(a, "[박말순] [오전 7:00] 석회고토 다섯포", timedelta())
+    with use_clock(FixedClock(T0 + timedelta(minutes=1))):
+        assert helper.tick() == 1
+    del excel.tabs["주문장부"][2]
+    with use_clock(FixedClock(T0 + timedelta(minutes=2))):
+        helper.send_snapshots()
+    change = _say(a, "[박말순] [오전 9:00] 석회고토 세포로 바꿔줘요", timedelta(minutes=3))
+    with with_tenant(a.tenant):
+        line_id = OrderLine.objects.values_list("ref", flat=True).get()
+        write = Write.objects.get(message=change)
+        assert write.job.payload["lines"][0]["update_only"] is True
+    with use_clock(FixedClock(T0 + timedelta(minutes=4))):
+        assert helper.tick() == 1
+    assert list(excel.tabs["주문장부"]) == [1]
+    with with_tenant(a.tenant):
+        write.refresh_from_db()
+        assert write.status == "mismatch"
+        assert write.job.result == {"missing": [line_id]}
+    page = a.client.get(a.url("writes/")).content.decode()
+    assert "엑셀에서 줄을 찾지 못해 쓰지 않았습니다." in page

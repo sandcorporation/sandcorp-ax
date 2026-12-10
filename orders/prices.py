@@ -138,10 +138,10 @@ def _refresh_open_writes(line: OrderLine) -> bool:
         lines = job.payload.get("lines", [])
         if job.payload.get("purpose") == PURPOSE or not any(x["id"] == line.ref for x in lines):
             continue
-        cells = flow.write_cells(line, snapshots.values(services.SHEET, [line.ref]).get(line.ref))
+        (fresh,) = flow.write_lines([line])  # 「있는 줄만」 규칙도 flow 한 곳에서
         job.payload["lines"] = [
-            {"id": x["id"], "cells": cells} if x["id"] == line.ref else x for x in lines
-        ]
+            {**x, **fresh} if x["id"] == line.ref else x for x in lines
+        ]  # 줄의 다른 표시는 그대로 둔다
         job.save(update_fields=["payload"])
         carried = True
     return carried
