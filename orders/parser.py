@@ -405,9 +405,20 @@ def _native(s: str) -> int:
     return value
 
 
-def find_qtys(text: str) -> list[Qty]:
+def _mask_names(ref: Reference | None, text: str) -> str:
+    """품목 이름(목록 이름 그대로) 속 숫자를 가린다 — 「복합비료 21-17-17」의 21 은 수량이 아니다.
+    길이는 그대로라 찾은 자리로 원문을 자를 수 있다."""
+    if ref is None:
+        return text
+    for p in sorted(ref.products, key=lambda x: len(x.name), reverse=True):
+        if any(ch.isdigit() for ch in p.name) and p.name in text:
+            text = text.replace(p.name, re.sub(r"\d", "#", p.name))
+    return text
+
+
+def find_qtys(text: str, ref: Reference | None = None) -> list[Qty]:
     out = []
-    for m in _QTY.finditer(text):
+    for m in _QTY.finditer(_mask_names(ref, text)):
         if m[1] is not None:
             value, unit_raw = int(m[1].replace(",", "")), m[2]
         elif m[3] is not None:
@@ -925,7 +936,7 @@ def build_lines(ref: Reference, text: str) -> list[Line]:
     lines = []
     segs = [s.strip() for s in re.split(r"[\n,.;·]|그리고", _no_photo(text))]
     for seg in filter(None, segs):
-        qs = find_qtys(seg)
+        qs = find_qtys(seg, ref)
         if not qs:
             if find_aliases(ref, seg):
                 lines.append(make_line(ref, seg, seg, None))
@@ -979,7 +990,7 @@ def parse(
         at = f"{pasted.date} {pasted.time or '00:00'}"
     day = at[:10] or today
     no_photo = _no_photo(body_text)
-    qtys = find_qtys(no_photo)
+    qtys = find_qtys(no_photo, ref)
     mentioned = find_aliases(ref, no_photo)
     kind, kind_reason = decide_kind(body_text, qtys, mentioned)
     draft = Draft(
