@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
 from django.contrib.auth.base_user import AbstractBaseUser
@@ -166,3 +167,19 @@ def pending_lines(sheet: str) -> set[str]:
 
 def status_of(message: Message) -> Write | None:
     return Write.objects.filter(message=message).first()
+
+
+def written(ids: Iterable[str]) -> set[str]:
+    """이미 엑셀에 한 번 들어간 줄 id — 쓰기 완료나 「직접 넣음」 기록이 있는 줄."""
+    ids = list(ids)
+    if not ids:
+        return set()
+    has = Q()
+    for i in ids:
+        has |= Q(lines__contains=[i])
+    out: set[str] = set()
+    for lines in Write.objects.filter(has, status__in=(W.DONE, W.MANUAL)).values_list(
+        "lines", flat=True
+    ):
+        out.update(str(x) for x in lines)
+    return out & set(ids)
