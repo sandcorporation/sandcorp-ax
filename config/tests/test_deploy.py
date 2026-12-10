@@ -176,3 +176,14 @@ def test_pr_check_runs_only_for_main() -> None:
     """staging 으로 가는 PR 에는 PR 검사가 돌지 않는다."""
     text = (_ROOT / ".github/workflows/pr-check.yml").read_text()
     assert re.search(r"^  pull_request:\n    branches: \[main\]$", text, flags=re.M)
+
+
+def test_every_local_app_is_in_the_image() -> None:
+    """이미지(`COPY . ./`)는 .dockerignore 허용 목록만 담는다 — 로컬 앱이 빠지면 부팅이 죽는다."""
+    allowed = {
+        line[1:].strip("/")
+        for line in (_ROOT / ".dockerignore").read_text().splitlines()
+        if line.startswith("!")
+    }
+    local = {app for app in settings.INSTALLED_APPS if (_ROOT / app / "apps.py").exists()}
+    assert local and local <= allowed, sorted(local - allowed)
