@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import timedelta
 
 from django import forms
 from django.db import transaction
@@ -60,6 +61,8 @@ class Group:
     total: int
     rows: list[Row] = field(default_factory=list)
     dropped: list[Dropped] = field(default_factory=list)
+    opened: str = ""
+    """주소(`?m=`)가 가리킨 버린 건 — 그 묶음의 「버림」을 펼치고 되살리기에 초점."""
 
     @property
     def done(self) -> int:
@@ -83,10 +86,15 @@ def _ai_flags(status: ai.Status | None) -> list[flows.Flag]:
     return [flows.Flag("AI 후보 없음", "warning")] if status.reason else []
 
 
+DROPPED_DAYS = 7
+"""모든 건을 버린 묶음도 이 날수 동안 확인함 「버림」에 남는다(그 뒤엔 주소로 가리킬 때만)."""
+
+
 def _groups(
     flow: flows.Flow,
     failed: flows.Card | None = None,
     ai_status: dict[str, ai.Status] | None = None,
+    wanted: str | None = None,
 ) -> list[Group]:
     messages = list(
         Message.objects.filter(state__in=Message.OPEN, paste__flow=flow.key).select_related("paste")
@@ -107,11 +115,22 @@ def _groups(
                 [*flow.flags(card), *_ai_flags(ai_status.get(message.pk))],
             )
         )
-    for message in Message.objects.filter(paste_id__in=groups, state=Message.State.SKIPPED):
+    skipped = Message.objects.filter(paste__flow=flow.key, state=Message.State.SKIPPED)
+    recent = now() - timedelta(days=DROPPED_DAYS)
+    pastes = skipped.filter(
+        Q(paste_id__in=groups) | Q(decided_at__gte=recent) | Q(pk=wanted or "")
+    ).values("paste_id")
+    for message in skipped.filter(paste_id__in=pastes).select_related("paste").order_by("position"):
+        if message.paste_id not in groups:
+            paste = message.paste
+            groups[message.paste_id] = Group(paste, _title(flow, paste), paste.messages.count())
         card = flows.Card(message, message.draft)
-        groups[message.paste_id].dropped.append(
+        group = groups[message.paste_id]
+        group.dropped.append(
             Dropped(message, message.position + 1, flow.title(card), flow.summary(card))
         )
+        if message.pk == wanted:
+            group.opened = message.pk
     return sorted(groups.values(), key=lambda g: g.paste.pasted_at, reverse=True)
 
 
@@ -135,9 +154,10 @@ def _page(
     ai_status = ai.statuses(
         list(Message.objects.filter(state__in=Message.OPEN, paste__flow=flow.key))
     )
-    groups = _groups(flow, failed, ai_status)
+    wanted = failed.message.pk if failed else request.GET.get("m")
+    groups = _groups(flow, failed, ai_status, wanted)
     rows = [r for g in groups for r in g.rows]
-    current = _selected(groups, failed.message.pk if failed else request.GET.get("m"))
+    current = _selected(groups, wanted)
     today = timezone.localdate(now())
     last = Paste.objects.filter(flow=flow.key).first()
     context = shell.context(request, "inbox") | {
@@ -153,9 +173,11 @@ def _page(
         "last_paste": last,
         "today_pastes": Paste.objects.filter(flow=flow.key, pasted_at__date=today).count(),
         "today_confirmed": Message.objects.filter(
-            state=Message.State.CONFIRMED, decided_at__date=today
+            paste__flow=flow.key, state=Message.State.CONFIRMED, decided_at__date=today
         ).count(),
-        "waiting": Write.objects.filter(status__in=writes.OPEN).count(),
+        "waiting": Write.objects.filter(
+            message__paste__flow=flow.key, status__in=writes.OPEN
+        ).count(),
         "notice": notice,
         "ai_working": any(s.working for s in ai_status.values()),
         **flow.page_context(),

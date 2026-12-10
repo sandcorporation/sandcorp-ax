@@ -23,17 +23,17 @@
 </section>
 {% else %}
 <div class="ax-inbox">
-<nav class="ax-queue" aria-label="확인 전·보류 건" tabindex="-1"{% if toast.focus and not current %} data-focus{% endif %}>
+<nav class="ax-queue" aria-label="확인 전·보류 건" tabindex="-1"{% if toast.focus and not current and left %} data-focus{% endif %}>
 {% for g in groups %}
 <section class="sc-panel ax-grp" aria-label="묶음 {{ g.title }}, 남음 {{ g.rows|length }}건">
 <div class="ax-grp-h">
 <h2 class="ax-grp-title ax-mono">{{ g.title }}</h2>
 <span class="ax-grp-meta"><span class="ax-mono">{{ g.paste.pasted_at|date:"H:i" }}</span> 붙여넣음 · {{ g.total }}건 · 확인 {{ g.done }} · 남음 {{ g.rows|length }}</span>
-{% if g.dropped %}<details class="ax-drop">
+{% if g.dropped %}<details class="ax-drop"{% if g.opened %} open{% endif %}>
 <summary class="sc-chip">버림 {{ g.dropped|length }}</summary>
 <ul class="ax-dropbox" aria-label="버린 건">{% for x in g.dropped %}
-<li><span><span class="ax-mono">{{ x.no }}</span> <span class="ax-struck">{{ x.name }}</span> · {{ x.summary }}</span>
-<form method="post" action="{% url 'intake:decide' slug=tenant.slug message_id=x.message.id %}">{% csrf_token %}<button type="submit" name="action" value="restore" class="sc-btn sc-btn--secondary sc-btn--sm" aria-label="{{ x.no }}번 {{ x.name }} 되살리기">되살리기</button></form></li>
+<li{% if g.opened == x.message.id %} aria-current="true"{% endif %}><span><span class="ax-mono">{{ x.no }}</span> <span class="ax-struck">{{ x.name }}</span> · {{ x.summary }}</span>
+<form method="post" action="{% url 'intake:decide' slug=tenant.slug message_id=x.message.id %}">{% csrf_token %}<button type="submit" name="action" value="restore" class="sc-btn sc-btn--secondary sc-btn--sm" aria-label="{{ x.no }}번 {{ x.name }} 되살리기"{% if g.opened == x.message.id %} data-focus{% endif %}>되살리기</button></form></li>
 {% endfor %}</ul>
 </details>{% endif %}
 </div>
@@ -49,7 +49,7 @@
 <section class="sc-panel ax-detail" aria-labelledby="dt-h">
 {% if not current %}
 <div class="sc-panel-section" style="align-items: flex-start">
-<h2 id="dt-h" class="ax-dt-title" tabindex="-1"{% if toast.focus and not groups %} data-focus{% endif %}>확인할 {{ flow_def.noun }}이 없습니다</h2>
+<h2 id="dt-h" class="ax-dt-title" tabindex="-1"{% if toast.focus and not left %} data-focus{% endif %}>확인할 {{ flow_def.noun }}이 없습니다</h2>
 <a class="sc-btn sc-btn--secondary sc-btn--sm" href="{{ writes_url }}">쓰기 상태 보기</a>
 </div>
 {% else %}
