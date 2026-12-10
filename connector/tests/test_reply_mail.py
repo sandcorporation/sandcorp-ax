@@ -67,6 +67,11 @@ def test_scenario_6_confirm_sends_reply_with_four_headers(desk: tuple[Seat, Seat
     assert FakeSent.objects.count() == 0  # 웹 요청은 메일 서비스를 부르지 않는다
     page = a.client.get(a.url(f"w/{KEY}/writes/")).content.decode()
     assert "대기" in page and f"받는 이 {CUSTOMER}" in page
+    assert (
+        "1번 김고객 확인해 답장을 보낼 차례에 넣었습니다." in page
+    )  # 「확인했습니다」가 아니다(#129)
+    assert '<h1 id="w-h" class="sc-page-head-title">답장 상태</h1>' in page
+    assert '<span class="sc-sidenav-label">답장 상태</span>' in page
     assert '보낸 계정 <span class="ax-mono">reply@example.test</span>' in page
 
     _work()

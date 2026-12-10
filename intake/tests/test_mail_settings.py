@@ -60,7 +60,9 @@ def test_scenario_2_inquiry_then_on_with_copy(admin: Seat) -> None:
     body = admin.client.get(admin.url(PAGE)).content.decode()
     addr = _address(admin)
     assert '<h2 id="ml-quote_mail-h" class="sc-panel-title">견적 문의</h2>' in body
-    assert f'data-copy="{addr}" aria-label="받는 주소 복사">복사</button>' in body
+    copy = f'data-copy="{addr}" aria-label="받는 주소 복사" aria-describedby="ml-{KEY}-addr-m">'
+    assert copy in body
+    assert f'id="ml-{KEY}-addr-m">문의 주소로 온 메일을 이 주소로 자동 전달</p>' in body  # #128
     assert '<span class="sc-badge sc-badge--neutral">꺼짐</span>' in body
     assert "reply@example.test" in body and "500통" in body and "90일" in body
 

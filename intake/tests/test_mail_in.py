@@ -146,8 +146,14 @@ def test_scenario_4_inquiry_becomes_case_without_waiting_for_ai(
     assert head.sender_hash == sender_hash(CUSTOMER)  # 걸러낸 줄(`FilteredMail`)과 같은 함수
     # 응답 전에 AI 를 부르지 않았다 — 워커 일감만 남았다.
     assert (jobs, runs) == ([Outbox.Status.PENDING], 0)
-    page = a.client.get(a.url(f"w/{KEY}/")).content.decode()
+    with use_clock(FixedClock(T0)):  # 「오늘」은 받은 날
+        page = a.client.get(a.url(f"w/{KEY}/")).content.decode()
     assert "견적 문의드립니다" in page and CUSTOMER in page and "받은 메일" in page
+    # 메일 묶음은 「메일 받음」, 목록 줄 요약은 메일 제목(#129)
+    assert "메일 받음 · 1건" in page and "붙여넣음 · " not in page
+    assert '<span class="ax-row-sum">견적 문의드립니다</span>' in page
+    assert '붙여넣은 묶음 <span class="ax-mono">0</span>개' in page
+    assert '오늘 받은 메일 <span class="ax-mono">1</span>통' in page
 
 
 def test_ai_runs_later_as_system_with_tenant_cost(desk: tuple[Seat, Seat]) -> None:

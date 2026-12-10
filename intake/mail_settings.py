@@ -67,6 +67,24 @@ class MailPanel:
     focus_folder: bool = False
 
     @property
+    def error_focus(self) -> str:
+        """저장·켜기를 못 했을 때 초점이 갈 칸(오류가 있는 문의·직원 주소 칸)."""
+        return next((k for k in ("inquiry", "staff") if k in self.errors), "")
+
+    @property
+    def focus_switch(self) -> str:
+        """켜기·끄기 뒤 알림의 `focus` — 같은 업무 칸의 켜기·끄기 단추로."""
+        return focus_of("mail_switch", self.d.key)
+
+    @property
+    def focus_save(self) -> str:
+        return focus_of("mail_save", self.d.key)
+
+    @property
+    def focus_reissue(self) -> str:
+        return focus_of("mail_reissue", self.d.key)
+
+    @property
     def chosen(self) -> Connection | None:
         return next((c for c in self.connections if c.id == self.mailbox_id), None)
 
@@ -131,6 +149,11 @@ class MailPanel:
             ("하루 상한", f"{DAILY_LIMIT}통", False),
             ("본문 보관", f"{KEEP_DAYS}일", False),
         ]
+
+
+def focus_of(action: str, key: str) -> str:
+    """메일 칸 동작 뒤 초점 자리 이름(`shell.notify` 의 `focus`)."""
+    return f"{action}:{key}"
 
 
 def _label(reason: str) -> str:

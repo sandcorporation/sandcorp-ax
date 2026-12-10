@@ -112,6 +112,8 @@ def test_scenario_8_bounce_blocks_address_and_resend_needs_fixed_address(
     assert _act(a, write, "reply_resend", to=NEW) == 303
     write = _write(a)
     assert (write.status, write.reply.edition, write.reply.to) == ("waiting", 2, NEW)
+    page = _page(a)  # 알림은 줄 상태(대기)와 맞는다 — 「다시 보냈습니다」가 아니다(#129)
+    assert "답장을 보낼 차례에 다시 넣었습니다." in page and "다시 보냈습니다" not in page
     assert _rows(write) == [(f"reply:{write.pk}:1", "done"), (f"reply:{write.pk}:2", "pending")]
     _work()
     again = FakeSent.objects.get(to=NEW)

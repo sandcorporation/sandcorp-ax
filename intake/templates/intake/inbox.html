@@ -10,7 +10,7 @@
 <textarea id="paste" name="text" class="sc-input" rows="2" aria-describedby="paste-meta{% if form.text.errors %} paste-e{% endif %}"{% if form.text.errors %} aria-invalid="true" autofocus{% endif %}>{{ form.text.value|default_if_none:"" }}</textarea>
 </div>
 <button type="submit" class="sc-btn sc-btn--secondary">건별로 나누기</button>
-<p id="paste-meta" class="sc-field-hint" style="flex: 1 1 100%">오늘 붙여넣은 묶음 <span class="ax-mono">{{ today_pastes }}</span>개{% if last_paste %} · 마지막 <span class="ax-mono">{{ last_paste.pasted_at|date:"H:i" }}</span>{% endif %}</p>
+<p id="paste-meta" class="sc-field-hint" style="flex: 1 1 100%">오늘 붙여넣은 묶음 <span class="ax-mono">{{ today_pastes }}</span>개{% if last_paste %} · 마지막 <span class="ax-mono">{{ last_paste.pasted_at|date:"H:i" }}</span>{% endif %}{% if today_mails %} · 오늘 받은 메일 <span class="ax-mono">{{ today_mails }}</span>통{% endif %}</p>
 {% if form.text.errors %}<p id="paste-e" role="alert" class="sc-field-error" style="flex: 1 1 100%">붙여넣을 글을 넣으세요.</p>{% endif %}
 </form>{% else %}<div role="status" class="sc-alert ax-alert ax-alert--warning">{% include "web/_icon.html" with name="warn" %}<span>흐름이 꺼져 있습니다.</span></div>{% endif %}
 {% if ai_working %}<div role="status" class="sc-alert ax-alert" data-ai-poll="{% url 'intake:api_ai' slug=tenant.slug %}"><span data-ai-text>AI 후보 찾는 중</span><a class="sc-btn sc-btn--secondary sc-btn--sm ax-push" href="{{ request.get_full_path }}">새로 고침</a></div>{% endif %}
@@ -28,7 +28,7 @@
 <section class="sc-panel ax-grp" aria-label="묶음 {{ g.title }}, 남음 {{ g.rows|length }}건">
 <div class="ax-grp-h">
 <h2 class="ax-grp-title ax-mono">{{ g.title }}</h2>
-<span class="ax-grp-meta"><span class="ax-mono">{{ g.paste.pasted_at|date:"H:i" }}</span> 붙여넣음 · {{ g.total }}건 · 확인 {{ g.done }} · 남음 {{ g.rows|length }}</span>
+<span class="ax-grp-meta"><span class="ax-mono">{{ g.paste.pasted_at|date:"H:i" }}</span> {% if g.paste.source == "mail" %}메일 받음{% else %}붙여넣음{% endif %} · {{ g.total }}건 · 확인 {{ g.done }} · 남음 {{ g.rows|length }}</span>
 {% if g.dropped %}<details class="ax-drop"{% if g.opened %} open{% endif %}>
 <summary class="sc-chip">버림 {{ g.dropped|length }}</summary>
 <ul class="ax-dropbox" aria-label="버린 건">{% for x in g.dropped %}
@@ -50,7 +50,7 @@
 {% if not current %}
 <div class="sc-panel-section" style="align-items: flex-start">
 <h2 id="dt-h" class="ax-dt-title" tabindex="-1"{% if toast.focus and not left %} data-focus{% endif %}>확인할 {{ flow_def.noun }}이 없습니다</h2>
-<a class="sc-btn sc-btn--secondary sc-btn--sm" href="{{ writes_url }}">쓰기 상태 보기</a>
+<a class="sc-btn sc-btn--secondary sc-btn--sm" href="{{ writes_url }}">{{ flow_def.writes_label }} 보기</a>
 </div>
 {% else %}
 <div class="sc-panel-section ax-dt-head">

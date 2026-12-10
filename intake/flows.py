@@ -129,6 +129,7 @@ class Flow:
     noun: str = "글"  # 「확인할 글이 없습니다」의 글
     source_label: str = "받은 글"  # 원문 머리
     pipe: str = ""  # 들어오는 곳 → 쓰는 곳(사이드 메뉴)
+    writes_label: str = "쓰기 상태"  # 쓰기 상태 화면·메뉴 이름(메일 답장 업무는 「답장 상태」)
     kind_tones: Mapping[str, str] = {}  # 건 종류 → 배지 tone(없으면 neutral)
     output: Slot | None = None  # 출력물 화면
     review: Slot | None = None  # 확인 필요 보기 화면
