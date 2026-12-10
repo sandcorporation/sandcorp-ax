@@ -97,6 +97,8 @@ def active_tenants(user: AbstractBaseUser) -> list[Tenant]:
 
 
 STATUS_LABEL = {"invited": "초대됨", "active": "들어옴", "disabled": "막힘"}
+NO_INVITE = "초대 없음"
+"""invited 멤버십인데 열린 초대 행이 없다 — 첫 화면에 받을 초대가 없어 「초대됨」이 아니다."""
 
 
 class AlreadyMember(Exception):
@@ -167,8 +169,17 @@ def create_tenant(
     return tenant
 
 
+def _state(membership: Membership, waiting: bool) -> str:
+    if membership.status == Membership.Status.INVITED and not waiting:
+        return NO_INVITE
+    return STATUS_LABEL.get(membership.status, membership.status)
+
+
 def roster() -> list[tuple[str, str, str, bool]]:
-    """문맥 테넌트의 (메일, 역할 이름, 상태 이름, 열린 초대 있음) — 초대한 사람과 들어온 사람."""
+    """문맥 테넌트의 (메일, 역할 이름, 상태 이름, 열린 초대 있음) — 초대한 사람과 들어온 사람.
+
+    「초대됨」은 열린 초대 행이 있을 때만이다. 첫 화면(`open_invites`)도 같은 행을 본다.
+    """
     tenant = current_tenant()
     rows = Membership.objects.filter(tenant=tenant).select_related("user").order_by("user__email")
     roles = {
@@ -180,7 +191,7 @@ def roster() -> list[tuple[str, str, str, bool]]:
         (
             m.user.email,
             roles.get(m.pk) or waiting.get(m.user.email, ""),
-            STATUS_LABEL.get(m.status, m.status),
+            _state(m, m.user.email in waiting),
             m.user.email in waiting,
         )
         for m in rows
