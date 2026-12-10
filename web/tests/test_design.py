@@ -53,10 +53,12 @@ def test_raw_color_check_catches_hex_and_rgb() -> None:
     assert not RAW_COLOR.search('href="#main"') and not RAW_COLOR.search("&#123;")
 
 
-def test_static_files_are_served_with_cache_rules(client: Client) -> None:
+def test_static_files_are_served_with_cache_rules(client: Client, db: None) -> None:
     design = client.get(f"/assets/design/{DESIGN_VERSION}/sandcorp.css")
     assert design.status_code == 200
     assert "immutable" in design["Cache-Control"]
+    design.close()  # FileResponse 는 파일을 열어 둔다
     ours = client.get("/assets/ax/ax.css")
     assert ours.status_code == 200 and ours["Cache-Control"] == "no-cache"
+    ours.close()
     assert client.get("/assets/../config/settings.py").status_code in {400, 404}  # 폴더 밖은 막는다

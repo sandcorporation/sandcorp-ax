@@ -57,7 +57,7 @@ def test_suspended_tenant_gets_page_with_home_link() -> None:
 @pytest.mark.django_db
 def test_staff_without_scope_gets_page_with_home_link() -> None:
     staff = seat("alpha", role=Invite.Role.STAFF)
-    body = _page(staff.client.get(staff.url("members/"), headers=PAGE), 403, "insufficient_scope")
+    body = _page(staff.client.get(staff.url("report/"), headers=PAGE), 403, "insufficient_scope")
     assert "이 화면을 열 권한이 없습니다." in body
     assert 'href="/">처음 화면으로</a>' in body
 
@@ -65,7 +65,7 @@ def test_staff_without_scope_gets_page_with_home_link() -> None:
 @pytest.mark.django_db
 def test_api_requests_keep_json() -> None:
     staff = seat("alpha", role=Invite.Role.STAFF)
-    response = staff.client.get(staff.url("members/"), headers={"Accept": "application/json"})
+    response = staff.client.get(staff.url("report/"), headers={"Accept": "application/json"})
     assert response.json()["error"] == "insufficient_scope"
     signed_out = Client().get(staff.url("api/messages"), headers=PAGE)
     assert signed_out.json()["error"] == "unauthenticated"

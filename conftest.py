@@ -26,6 +26,7 @@ if TYPE_CHECKING:
 
 _CPU_LIMIT_SECONDS = float(os.environ.get("TEST_CPU_LIMIT", "1.0"))
 _DEADLINE = float(os.environ.get("TEST_DEADLINE", "0"))
+STATIC = Path(__file__).resolve().parent / "web" / "static"
 _spent_key = pytest.StashKey[float]()
 call_failed_key = pytest.StashKey[bool]()
 _security_writes_seen = 0
@@ -227,6 +228,15 @@ def page(
 ) -> Generator[Page]:
     context = browser.new_context(base_url=live_server.url)
     context.route(lambda url: not url.startswith(live_server.url), lambda route: route.abort())
+    # 정적 파일(디자인 시스템·글꼴 조각)은 시험마다 새 문맥이라 캐시가 비어 Django 가 수십 번
+    # 내준다. 같은 파일을 브라우저 쪽에서 바로 내줘 서버 CPU 를 화면 그리기에만 쓰게 한다.
+    assets = f"{live_server.url}/assets/"
+    context.route(
+        lambda url: url.startswith(assets),
+        lambda route: route.fulfill(
+            path=STATIC / route.request.url.removeprefix(assets).split("?", 1)[0]
+        ),
+    )
     context.tracing.start(screenshots=True, snapshots=True)
     opened = context.new_page()
     opened.set_default_timeout(2_500)

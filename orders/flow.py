@@ -165,6 +165,7 @@ class OrderFlow(flows.Flow):
             else:
                 card = flows.Card(message, services.current_draft(message))
             draft: parser.Draft = card.draft
+            card.extra["ref"] = ref
             card.extra["line_miss"] = {
                 i: {f.split(".", 1)[1] for f in card.missing if f.startswith(f"line{i}.")}
                 for i in range(len(draft.lines))
@@ -240,7 +241,7 @@ class OrderFlow(flows.Flow):
         draft = _draft(card)
         if draft.kind == "inquiry":
             return "배송 문의"
-        ref = reference.current()
+        ref = card.extra.get("ref") or reference.current()
         parts = []
         for line in draft.lines:
             product = ref.product(line.code)
