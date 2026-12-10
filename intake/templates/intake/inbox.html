@@ -76,7 +76,7 @@
 {% include flow_def.card_template %}
 {% if d.handoffs %}<ul class="ax-alerts" aria-label="넘길 일">{% for h in d.handoffs %}<li class="ax-check"><span><strong>{{ h.to }}으로 넘김</strong> · {{ h.reason }}</span></li>{% endfor %}</ul>{% endif %}
 <div class="ax-actions">
-<button type="submit" name="action" value="confirm" class="sc-btn sc-btn--sm">{{ ok_label }} <span class="ax-kbd" aria-hidden="true">Enter</span></button>
+<button type="submit" name="action" value="confirm" class="sc-btn sc-btn--sm"{% if ok_labels %} data-ok-labels="{{ ok_labels }}"{% endif %}><span data-ok-text>{{ ok_label }}</span> <span class="ax-kbd" aria-hidden="true">Enter</span></button>
 {% if m.state == "pending" %}<button type="submit" name="action" value="hold" class="sc-btn sc-btn--secondary sc-btn--sm" formnovalidate>넘길 일로 보류</button>{% endif %}
 {% if flow_def.card_actions_template %}{% include flow_def.card_actions_template %}{% endif %}
 <button type="submit" name="action" value="skip" class="sc-btn sc-btn--danger sc-btn--sm ax-push" formnovalidate>버리기</button>

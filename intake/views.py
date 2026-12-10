@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -205,11 +206,19 @@ def _page(
             "alerts": [*flow.alerts(card), *ai_alerts],
             "raw": flow.evidence(card),
             "ok_label": flow.ok_label(card),
+            "ok_labels": _ok_labels(flow),
             "kind_tone": flow.kind_tones.get(card.kind, "neutral"),
             "kind_label": flow.kind_label(card),
             **_mail(flow, card.message),
         }
     return render(request, "intake/inbox.html", context, status=status)
+
+
+def _ok_labels(flow: flows.Flow) -> str:
+    """처리 종류를 고르면 확인 단추 글을 바로 바꾸도록 종류별 글을 넘긴다(ax.js)."""
+    if not flow.ok_labels:
+        return ""
+    return json.dumps({k: flow.ok_labels.get(k, "확인") for k in flow.kinds}, ensure_ascii=False)
 
 
 def _mail(flow: flows.Flow, message: Message) -> dict[str, object]:

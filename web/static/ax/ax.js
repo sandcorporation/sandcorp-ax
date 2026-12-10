@@ -28,6 +28,18 @@ document.addEventListener("change", (event) => {
   for (const box of select.form.querySelectorAll("[data-kinds]")) {
     box.hidden = box.disabled = !box.dataset.kinds.split(" ").includes(select.value);
   }
+  const ok = select.form.querySelector("[data-ok-labels]");
+  if (ok) ok.querySelector("[data-ok-text]").textContent = JSON.parse(ok.dataset.okLabels)[select.value] || "확인";
+});
+
+// 처리 바꾸기 단추(data-set-kind): 처리 칸을 그 값으로 바꾼다(위 change 처리가 칸·단추 글을 맞춘다).
+document.addEventListener("click", (event) => {
+  const button = event.target instanceof Element && event.target.closest("[data-set-kind]");
+  if (!button || !button.form) return;
+  const select = button.form.querySelector('select[name="kind"]');
+  select.value = button.dataset.setKind;
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+  select.focus();
 });
 
 // 거래처를 고르면 「기존 주문」 후보를 그 거래처의 것으로 바로 바꾼다(고르기 전엔 거래처 후보들).
