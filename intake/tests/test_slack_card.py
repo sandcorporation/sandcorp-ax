@@ -138,7 +138,7 @@ def test_blocks_are_slack_section_and_actions() -> None:
     assert actions[0]["url"] == "https://example.test/m/01ABC/"
     assert actions[1] == {
         "type": "button",
-        "action_id": "ax.hold",
+        "action_id": "ax:hold",
         "value": "01ABC",
         "text": {"type": "plain_text", "text": "보류"},
     }

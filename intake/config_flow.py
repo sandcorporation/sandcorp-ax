@@ -40,7 +40,7 @@ prompts.default_prompt(
 )
 
 
-def _is_address(value: str) -> bool:
+def is_address(value: str) -> bool:
     try:
         validate_email(value)
     except ValidationError:
@@ -109,7 +109,7 @@ class ConfigFlow(flows.Flow):
             str(draft.get(text.name, "")).strip() if text else "",
         )
 
-    def customer(self, name: str, mail: str) -> dict[str, str]:
+    def sender_fields(self, name: str, mail: str) -> dict[str, str]:
         """보낸 이로 채울 고객 칸 — 칸 「고객 이름」·「고객 메일」(없으면 비슷한 이름)."""
         out = {}
         for labels, value in ((CUSTOMER_NAME, name), (CUSTOMER_MAIL, mail)):
@@ -146,7 +146,7 @@ class ConfigFlow(flows.Flow):
             if not values.get(f.name) or (f.choices and values[f.name] not in f.choices)
         ]
         to = self.reply_to_field if self.replies else None
-        if to is not None and values.get(to.name) and not _is_address(values[to.name]):
+        if to is not None and values.get(to.name) and not is_address(values[to.name]):
             bad.append({"field": to.name, "msg": f"{to.label} 주소 형식"})
         return bad
 

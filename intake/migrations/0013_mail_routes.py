@@ -24,7 +24,7 @@ UPDATE intake_flowdef SET
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("intake", "0010_mail_in"),
+        ("intake", "0012_drop_flow_settings_slack"),
     ]
 
     operations = [

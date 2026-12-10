@@ -162,7 +162,6 @@ def test_flow_settings_unique_per_flow_rolls_back_and_forward() -> None:
         FlowSettings.objects.create(flow="orders", enabled=True)
     executor = MigrationExecutor(connection)
     executor.migrate([("intake", "0006_flow_defs")])
-    # 0007(테넌트마다 한 줄 ↔ 업무마다 한 줄) 바로 앞까지만 — 뒤 마이그레이션이 늘면 왕복이 무겁다.
     with connection.cursor() as c:
         c.execute("SELECT flow FROM intake_flowsettings")
         assert c.fetchall() == [("orders",)]

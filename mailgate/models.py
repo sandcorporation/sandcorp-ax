@@ -68,6 +68,46 @@ class FilteredMail(TenantScoped):
         return f"{self.flow} {self.reason} {self.at:%m-%d %H:%M}"
 
 
+class BlockedAddress(TenantScoped):
+    """반송(hard)·수신 거부가 온 받는 이 주소 — 그 테넌트는 이 주소로 다시 보내지 않는다."""
+
+    class Kind(models.TextChoices):
+        BOUNCE = "bounce", "반송"
+        COMPLAINT = "complaint", "수신 거부"
+
+    address = models.CharField(max_length=320)  # 소문자
+    kind = models.CharField(max_length=10, choices=Kind.choices)
+    reason = models.CharField(max_length=500, blank=True)
+    at = models.DateTimeField(default=now)
+
+    class Meta:
+        constraints = [  # noqa: RUF012 — Django Meta
+            models.UniqueConstraint(fields=["tenant", "address"], name="mailgate_blocked_unique")
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.address} {self.kind}"
+
+
+class FakeFault(models.Model):
+    """가짜 서비스의 다음 보내기 `remaining` 번을 망가뜨린다(검토 환경 `fake_mail fail`).
+
+    `rejected` 는 받지 않음, `unavailable` 은 닿지 못함, `crash` 는 보낸 뒤(보냄 결과 unknown)
+    처리기가 끊긴 꼴이다.
+    """
+
+    class Kind(models.TextChoices):
+        REJECTED = "rejected"
+        UNAVAILABLE = "unavailable"
+        CRASH = "crash"
+
+    kind = models.CharField(max_length=12, choices=Kind.choices)
+    remaining = models.PositiveIntegerField(default=1)
+
+    def __str__(self) -> str:
+        return f"{self.kind}×{self.remaining}"
+
+
 class ForwardingConfirmation(TenantScoped):
     """받은 전달 확인 메일 — 코드와 링크만 남긴다(건 없음). `linked` 는 허용 도메인 링크일 때."""
 

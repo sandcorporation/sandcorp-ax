@@ -18,11 +18,13 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any, ClassVar
 
+from django.db import transaction
+from django.db.models import F
 from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.ext import Adapter
 from sandcorp_kit.core.ids import new_ulid
 
-from mailgate.models import FakeSent
+from mailgate.models import FakeFault, FakeSent
 from mailgate.service import (
     INLET_LABELS,
     OUTLET_LABELS,
@@ -36,6 +38,9 @@ from mailgate.service import (
     OutgoingMail,
     OutletKind,
     Route,
+    SendRejected,
+    SendUnavailable,
+    SendUncertain,
     Signed,
 )
 
@@ -178,9 +183,15 @@ class FakeMailService(Adapter):
     def send(self, mail: OutgoingMail) -> str:
         if mail.via not in self.connected_outlets:
             raise NotConnected(mail.via)
+        fault = _take_fault()
+        if fault == FakeFault.Kind.REJECTED:
+            raise SendRejected("가짜: 받는 이 주소를 받지 않음")
+        if fault == FakeFault.Kind.UNAVAILABLE:
+            raise SendUnavailable("가짜: 메일 서비스에 닿지 못함")
         domain = mail.from_addr.rpartition("@")[2] or "example.invalid"
         message_id = mail.message_id or f"<{new_ulid().lower()}@{domain}>"
         FakeSent.objects.create(
+            state=FakeSent.State.UNKNOWN if fault == FakeFault.Kind.CRASH else FakeSent.State.SENT,
             message_id=message_id,
             sent_at=now(),
             from_name=mail.from_name,
@@ -191,6 +202,8 @@ class FakeMailService(Adapter):
             text=mail.text,
             headers=dict(mail.headers),
         )
+        if fault == FakeFault.Kind.CRASH:
+            raise SendUncertain("가짜: 보낸 뒤 답을 못 받음")
         return message_id
 
     def lookup(self, message_id: str) -> Lookup:
@@ -201,6 +214,31 @@ class FakeMailService(Adapter):
         if found == FakeSent.State.FAILED:
             return "failed"
         return "unknown"
+
+
+def _take_fault() -> str:
+    """걸어 둔 고장 하나를 쓴다(`fake_mail fail`). 없으면 빈 글."""
+    with transaction.atomic():
+        fault = FakeFault.objects.select_for_update().filter(remaining__gt=0).first()
+        if fault is None:
+            return ""
+        FakeFault.objects.filter(pk=fault.pk).update(remaining=F("remaining") - 1)
+        return fault.kind
+
+
+def delivery_body(
+    kind: str, *, message_id: str, address: str, reason: str = "", permanent: bool = True
+) -> bytes:
+    """반송(`bounce`)·수신 거부(`complaint`) 한 건의 웹훅 본문. 이벤트 id 는 새로 만든다."""
+    event = {
+        "kind": kind,
+        "message_id": message_id,
+        "address": address,
+        "reason": reason,
+        "permanent": permanent,
+    }
+    payload = {"type": "delivery", "event_id": new_ulid(), "events": [event]}
+    return json.dumps(payload, ensure_ascii=False).encode()
 
 
 KINDS = ("normal", "fwd", "auto-reply", "spam", "loop", "forwarding", "replay", "bad-signature")

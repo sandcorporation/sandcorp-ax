@@ -141,7 +141,10 @@ class ReplyMail(TenantScoped):
     """메일 답장 쓰기(`Write` 1:1)의 보낼 메일. `message_id` 는 우리가 지은 `Message-ID` 다 —
     받은 메일이 우리 답장인지(루프) 가리고, 서비스에 결과를 묻는(`lookup`) 키다.
 
-    `edition` 은 판 번호(다시 보내면 +1, 새 Outbox 행). `reason` 은 실패·반송 이유.
+    `edition` 은 판 번호(다시 보내면 +1, 새 Outbox 행·새 `message_id`). `reason` 은 실패·반송
+    이유(하루 상한으로 미룬 대기면 그 까닭). `rejected` 는 서비스가 받지 않아(`Rejected`) 실패한
+    판 — 다시 보내지 않는다. `unknown_since` 는 알 수 없음에 든 때(24시간 뒤 사람 판정),
+    `looked_at` 은 주기 `lookup` 을 마지막으로 한 때.
     """
 
     write = models.OneToOneField(Write, on_delete=models.CASCADE, related_name="reply")
@@ -151,7 +154,10 @@ class ReplyMail(TenantScoped):
     message_id = models.CharField(max_length=300, db_index=True)
     edition = models.PositiveIntegerField(default=1)
     reason = models.CharField(max_length=500, blank=True)
+    rejected = models.BooleanField(default=False)
     sent_at = models.DateTimeField(null=True, blank=True)
+    unknown_since = models.DateTimeField(null=True, blank=True)
+    looked_at = models.DateTimeField(null=True, blank=True)
 
     def __str__(self) -> str:
         return f"{self.write_id}#{self.edition}"

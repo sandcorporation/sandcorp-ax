@@ -47,8 +47,13 @@ SANDCORP_KIT = {
         },
     },
     "OUTBOUND": {"ALLOW": []},
-    # 저장소 바인딩 없음 → 시험에서는 메모리 fake.
-    "SLOTS": {"mailgate.service": "fake"},
+    "SLACK": {
+        **SANDCORP_KIT["SLACK"],
+        "SIGNING_SECRET": "test-only-slack-signing-secret",
+        "REDIRECT_URI": "https://ax.example.test/kit/slack/oauth/callback/",
+    },
+    # 저장소 바인딩 없음 → 시험에서는 메모리 fake. Slack·메일은 가짜 어댑터.
+    "SLOTS": {"slack.api": "fake", "mailgate.service": "fake"},
     "ADAPTERS": {
         "mailgate.service": {
             "fake": {

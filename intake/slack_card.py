@@ -31,6 +31,7 @@ STATES = {"pending": "확인 필요", "held": "보류", "confirmed": "확인됨"
 NO_CUSTOMER = "거래처 미정"
 SHOWN_ITEMS = 3
 FILL_ON_WEB = "웹에서 채우세요"
+CASE_PREFIX = "ax"  # 건 카드의 kit 카드 종류 접두사
 
 
 @dataclass(frozen=True)
@@ -145,22 +146,29 @@ def status_line(card: Shape) -> str:
     return card.status
 
 
-def blocks(card: Shape, *, case_id: str, web_url: str) -> list[dict[str, Any]]:
-    """카드 → Slack 블록. 확인·보류 단추 값은 건 id, 웹 단추는 `web_url` 로 간다."""
+def blocks(
+    card: Shape, *, case_id: str, web_url: str, prefix: str = CASE_PREFIX
+) -> list[dict[str, Any]]:
+    """카드 → Slack 블록. 확인·보류 단추 값은 건 id, 웹 단추는 `web_url` 로 간다.
+
+    `action_id` 는 kit 꼴 `<카드 종류 접두사>:<단추>` — 접두사로 kit 가 처리기를 찾는다."""
     out: list[dict[str, Any]] = [
         {"type": "section", "text": {"type": "mrkdwn", "text": "\n".join(card.lines)}}
     ]
     if card.buttons:
         out.append(
-            {"type": "actions", "elements": [_button(b, case_id, web_url) for b in card.buttons]}
+            {
+                "type": "actions",
+                "elements": [_button(b, case_id, web_url, prefix) for b in card.buttons],
+            }
         )
     return out
 
 
-def _button(button: Button, case_id: str, web_url: str) -> dict[str, Any]:
+def _button(button: Button, case_id: str, web_url: str, prefix: str) -> dict[str, Any]:
     element: dict[str, Any] = {
         "type": "button",
-        "action_id": f"ax.{button}",
+        "action_id": f"{prefix}:{button}",
         "text": {"type": "plain_text", "text": LABELS[button]},
     }
     if button in LINK_BUTTONS:

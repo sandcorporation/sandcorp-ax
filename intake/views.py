@@ -18,7 +18,7 @@ from sandcorp_kit.perm.check import current_principal
 from accounts.access import member_api, member_page
 from connector import replies, writes
 from connector.models import Job, Write
-from intake import ai, confirming, flows, report, services, shell
+from intake import ai, card_hooks, confirming, flows, report, services, shell
 from intake.config_flow import ConfigFlow
 from intake.models import FlowSettings, Handoff, MailHead, Message, Paste
 
@@ -63,11 +63,6 @@ class Group:
     @property
     def done(self) -> int:
         return self.total - len(self.rows) - len(self.dropped)
-
-
-def label_of(message: Message) -> str:
-    """알림·단추 이름에 쓰는 「n번 이름」."""
-    return f"{message.position + 1}번 {flows.of(message).title(flows.Card(message, message.draft))}"
 
 
 def _title(flow: flows.Flow, paste: Paste) -> str:
@@ -232,8 +227,9 @@ def inbox(request: HttpRequest, slug: str, flow: str = "") -> HttpResponse:
         return _page(request, PasteForm(), status=409, notice="흐름이 꺼져 있습니다.")
     if request.method == "POST" and form.is_valid():
         assert request.user.is_authenticated
-        paste = services.receive_paste(form.cleaned_data["text"], request.user, chosen)
-        ai.queue(paste, current_principal(request))
+        with transaction.atomic():  # 건·AI 일감(없으면 카드 넣기)이 함께 남는다
+            paste = services.receive_paste(form.cleaned_data["text"], request.user, chosen)
+            ai.queue(paste, current_principal(request))
         shell.notify(request, f"{paste.messages.count()}건으로 나눴습니다.", focus=True)
         return HttpResponseRedirect(request.path, status=303)
     return _page(request, form, status=400 if request.method == "POST" else 200)
@@ -255,6 +251,35 @@ DONE = {
 }
 
 
+ADMIN_SCOPE = "flow.manage"
+"""알 수 없는 답장을 24시간 뒤 처리하는 관리자(소유자·관리자 역할)."""
+REPLY_DONE = {
+    "reply_resend": "답장을 다시 보냈습니다.",
+    "reply_mark": "직접 보냄으로 표시했습니다.",
+}
+
+
+def _reply_step(request: HttpRequest, message: Message, action: str) -> HttpResponse:
+    """쓰기 상태 화면의 답장 단추 — 다시 보내기·주소 고쳐 다시 보내기·직접 보냄(표시)."""
+    assert request.user.is_authenticated
+    admin = shell.can(request, ADMIN_SCOPE)
+    try:
+        if action == "reply_mark":
+            replies.mark_sent(message.pk, request.user, admin=admin)
+        else:
+            replies.resend(
+                message.pk,
+                request.user,
+                to=request.POST.get("to", ""),
+                admin=admin,
+                sure=request.POST.get("sure") == "1",
+            )
+    except replies.Refused as e:
+        return _writes_page(request, status=409, notice=str(e))
+    shell.notify(request, f"{flows.label_of(message)} {REPLY_DONE[action]}")
+    return HttpResponseRedirect(shell.flow_url("writes", request.ax_flow), status=303)  # type: ignore[attr-defined]
+
+
 @member_page("intake.confirm")
 def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
     message = get_object_or_404(Message.objects.select_related("paste"), pk=message_id)
@@ -265,6 +290,8 @@ def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
         return HttpResponseRedirect(back)
     assert request.user.is_authenticated
     action = request.POST.get("action", "confirm")
+    if action in REPLY_DONE:
+        return _reply_step(request, message, action)
     try:
         if action == "manual" and request.POST.get("sure") != "1":
             notice = "확인 단계를 거치지 않아 닫지 않았습니다."
@@ -278,11 +305,12 @@ def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
                     raise services.AlreadyDecided(locked.state)
                 if not flows.of(message).rework(locked, request.POST, action):
                     return HttpResponse(status=400)
+                card_hooks.card_changed(locked)
         else:
             confirming.confirm(message.pk, request.POST, request.user, via="web")
     except services.AlreadyDecided:
         return HttpResponseRedirect(back, status=303)
-    except (writes.StillWriting, writes.NotOpen, writes.Duplicated) as e:
+    except (writes.StillWriting, writes.NotOpen, writes.Duplicated, replies.Refused) as e:
         if to_writes:
             return _writes_page(request, status=409, notice=str(e))
         return _page(request, PasteForm(), status=409, notice=str(e))
@@ -295,7 +323,7 @@ def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
     message.refresh_from_db(fields=["draft", "ai"])  # 확인한 거래처로 알린다
     shell.notify(
         request,
-        f"{label_of(message)} {done}",
+        f"{flows.label_of(message)} {done}",
         undo=message.pk if action == "skip" else "",
         focus=not to_writes,
     )
@@ -313,6 +341,7 @@ class WriteRow:
     name: str
     summary: str
     reason: str
+    acts: frozenset[str] = frozenset()  # 메일 답장 단추(`_reply_acts`)
 
     @property
     def can_act(self) -> bool:
@@ -345,25 +374,29 @@ REPLY_STATES = {
 def _reply_reason(write: Write) -> str:
     reply = write.reply
     if write.status in (Write.Status.FAILED, Write.Status.BOUNCED, Write.Status.COMPLAINED):
-        return reply.reason or "메일 서비스가 보내지 못했습니다."
+        return f"{reply.to} · {reply.reason or '메일 서비스가 보내지 못했습니다.'}"
+    if write.status == Write.Status.WAITING and reply.reason:
+        return f"받는 이 {reply.to} · {reply.reason}"
     return f"받는 이 {reply.to}"
+
+
+def _reply_acts(write: Write, admin: bool) -> frozenset[str]:
+    """답장 줄의 단추: `fix` 주소 고쳐 다시 보내기, `mark` 직접 보냄(표시), `resend` 같은 주소로
+    다시 보내기, `sure` 「두 번 갈 수 있습니다」 확인 뒤 다시 보내기."""
+    status = write.status
+    if status in (Write.Status.BOUNCED, Write.Status.COMPLAINED):
+        return frozenset({"fix", "mark"})
+    if status == Write.Status.FAILED and not write.reply.rejected:
+        return frozenset({"resend"})
+    if status == Write.Status.UNKNOWN and admin and replies.decided(write):
+        return frozenset({"mark", "sure"})
+    return frozenset()
 
 
 def _reason(write: Write) -> str:
     if write.target == Write.Target.MAIL_REPLY:
         return _reply_reason(write)
-    result = write.job.result if write.job and isinstance(write.job.result, dict) else {}
-    if write.status == Write.Status.FAILED:
-        return str(result.get("error") or "도우미가 쓰지 못했습니다.")
-    if write.status == Write.Status.MISMATCH:
-        if result.get("duplicate"):
-            return "엑셀에 겹친 줄이 있어 쓰지 않았습니다."
-        if result.get("missing"):
-            return "엑셀에서 줄을 찾지 못해 쓰지 않았습니다."
-        return "엑셀 줄이 확인한 값과 다릅니다."
-    if write.status == Write.Status.MANUAL:
-        return "엑셀에 직접 넣음 · 되돌릴 수 없음"
-    return ""
+    return writes.reason(write)
 
 
 def _state(write: Write) -> str:
@@ -395,6 +428,7 @@ def _writes_page(request: HttpRequest, status: int = 200, notice: str = "") -> H
     flow = shell.flow_of(request)
     today = timezone.localdate(now())
     replying = isinstance(flow, ConfigFlow) and flow.replies
+    admin = shell.can(request, ADMIN_SCOPE)
     states = REPLY_STATES if replying else WRITE_STATES
     still = writes.OPEN + (replies.STILL if replying else ())
     items = (
@@ -412,8 +446,9 @@ def _writes_page(request: HttpRequest, status: int = 200, notice: str = "") -> H
             continue
         label, tone = states[state]
         card = flows.Card(w.message, w.message.draft)
+        acts = _reply_acts(w, admin) if replying else frozenset()
         rows.append(
-            WriteRow(w, state, label, tone, flow.title(card), flow.summary(card), _reason(w))
+            WriteRow(w, state, label, tone, flow.title(card), flow.summary(card), _reason(w), acts)
         )
     rows.sort(key=lambda r: order.index(r.state))
     stats = [

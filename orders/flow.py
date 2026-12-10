@@ -358,6 +358,9 @@ class OrderFlow(flows.Flow):
 
     def title(self, card: flows.Card) -> str:
         """확인한 주문은 그 거래처, 확인 전은 거래처 후보(파서·AI) 첫째, 없으면 보낸 사람."""
+        return self.customer(card) or super().title(card)
+
+    def customer(self, card: flows.Card) -> str:
         draft = _draft(card)
         ai = (
             (card.message.ai or {}).get("customer", []) if isinstance(card.message.ai, dict) else []
@@ -368,12 +371,15 @@ class OrderFlow(flows.Flow):
             found = ref.customer(code)
             if found is not None:
                 return found.name
-        return super().title(card)
+        return ""
 
     def summary(self, card: flows.Card) -> str:
+        return " · ".join(self.items(card)) or self.kinds.get(_draft(card).kind, "")
+
+    def items(self, card: flows.Card) -> list[str]:
         draft = _draft(card)
         if draft.kind == "inquiry":
-            return "배송 문의"
+            return ["배송 문의"]
         ref = card.extra.get("ref") or reference.current()
         parts = []
         for line in draft.lines:
@@ -381,7 +387,7 @@ class OrderFlow(flows.Flow):
             name = product.name if product else line.raw
             qty = f" {qty_text(line.qty)}{line.unit or ''}" if line.qty is not None else ""
             parts.append(f"{name}{qty}")
-        return " · ".join(parts) or self.kinds.get(draft.kind, "")
+        return parts
 
     def flags(self, card: flows.Card) -> list[flows.Flag]:
         draft = _draft(card)
