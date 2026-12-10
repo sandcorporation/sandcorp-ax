@@ -9,9 +9,9 @@ from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat, seat
 from intake import slack_link
-from intake.models import FlowSettings
 from intake.slack_link import Channel
 from intake.tests.slack_fake import CHANNELS, FakeSlack
+from slack.models import SlackChannels
 
 PAGE = "settings/flow/"
 
@@ -29,16 +29,16 @@ def admin(db: None) -> Seat:
     return seat("alpha", role="admin")
 
 
-def _saved(who: Seat) -> FlowSettings:
+def _saved(who: Seat) -> SlackChannels:
     with with_tenant(who.tenant):
-        return FlowSettings.current()
+        return SlackChannels.current()
 
 
 def _save_channels(who: Seat, work: str = "C1", admin_ch: str = "C2") -> None:
     with with_tenant(who.tenant):
-        s = FlowSettings.current()
-        s.slack_channel_id, s.slack_channel_name = work, "주문-접수"
-        s.slack_admin_channel_id, s.slack_admin_channel_name = admin_ch, "ax-관리"
+        s = SlackChannels.current()
+        s.work_channel_id, s.work_channel_name = work, "주문-접수"
+        s.admin_channel_id, s.admin_channel_name = admin_ch, "ax-관리"
         s.save()
 
 
@@ -82,16 +82,16 @@ def test_connected_lists_channels_with_public_warning(admin: Seat, slack: FakeSl
     assert "되돌릴 수 없습니다." in body
 
 
-def test_saving_channels_keeps_them_in_flow_settings(admin: Seat, slack: FakeSlack) -> None:
+def test_saving_channels_keeps_them_per_tenant(admin: Seat, slack: FakeSlack) -> None:
     r = admin.client.post(admin.url(PAGE), {"action": "channels", "work": "C1", "admin": "C2"})
     assert r.status_code == 303
     s = _saved(admin)
-    assert (s.slack_channel_id, s.slack_channel_name) == ("C1", "주문-접수")
-    assert (s.slack_admin_channel_id, s.slack_admin_channel_name) == ("C2", "ax-관리")
+    assert (s.work_channel_id, s.work_channel_name) == ("C1", "주문-접수")
+    assert (s.admin_channel_id, s.admin_channel_name) == ("C2", "ax-관리")
     assert "채널을 저장했습니다" in admin.client.get(admin.url(PAGE)).content.decode()
 
     admin.client.post(admin.url(PAGE), {"action": "channels", "work": "", "admin": "C2"})
-    assert _saved(admin).slack_channel_id == ""
+    assert _saved(admin).work_channel_id == ""
 
 
 def test_channel_without_app_is_refused(admin: Seat, slack: FakeSlack) -> None:
@@ -100,13 +100,13 @@ def test_channel_without_app_is_refused(admin: Seat, slack: FakeSlack) -> None:
     assert r.status_code == 400
     assert "#물류 채널에 앱이 없습니다. 채널에 앱을 초대하세요." in body
     assert 'aria-invalid="true" aria-describedby="ch-work-m"' in body
-    assert _saved(admin).slack_channel_id == ""
+    assert _saved(admin).work_channel_id == ""
 
 
 def test_unknown_channel_is_refused(admin: Seat, slack: FakeSlack) -> None:
     r = admin.client.post(admin.url(PAGE), {"action": "channels", "work": "C9", "admin": ""})
     assert r.status_code == 400
-    assert _saved(admin).slack_channel_id == ""
+    assert _saved(admin).work_channel_id == ""
 
 
 def test_no_channel_with_app(admin: Seat, slack: FakeSlack) -> None:
@@ -143,7 +143,7 @@ def test_revoked_keeps_channels_and_asks_relink(admin: Seat, slack: FakeSlack) -
     assert "# 주문-접수" in body
     r = admin.client.post(admin.url(PAGE), {"action": "channels", "work": "", "admin": ""})
     assert r.status_code == 400
-    assert _saved(admin).slack_channel_id == "C1"
+    assert _saved(admin).work_channel_id == "C1"
 
 
 def test_disconnect_revokes_and_clears_channels(admin: Seat, slack: FakeSlack) -> None:
@@ -152,7 +152,7 @@ def test_disconnect_revokes_and_clears_channels(admin: Seat, slack: FakeSlack) -
     assert r.status_code == 303
     assert slack.disconnected
     s = _saved(admin)
-    assert (s.slack_channel_id, s.slack_admin_channel_id) == ("", "")
+    assert (s.work_channel_id, s.admin_channel_id) == ("", "")
     body = admin.client.get(admin.url(PAGE)).content.decode()
     assert "Slack 연결을 끊었습니다." in body
     assert "연결 안 됨" in body
@@ -161,4 +161,4 @@ def test_disconnect_revokes_and_clears_channels(admin: Seat, slack: FakeSlack) -
 def test_channels_stay_per_tenant(admin: Seat, slack: FakeSlack) -> None:
     other = seat("bravo", role="admin")
     admin.client.post(admin.url(PAGE), {"action": "channels", "work": "C1", "admin": ""})
-    assert _saved(other).slack_channel_id == ""
+    assert _saved(other).work_channel_id == ""
