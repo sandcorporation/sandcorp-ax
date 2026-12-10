@@ -84,11 +84,14 @@ def next_day(today: date) -> date:
 
 
 def board(day: date) -> Board:
-    rows, sheet = services.ledger()
+    rows, sheet = services.ledger(twins=True)
     chosen = picks()
-    by_id = {r.id: r for r in rows}
     lines = [
-        Line(d, round_of(by_id[d["id"]], chosen), d["id"] not in sheet)
+        Line(
+            d,
+            round_of(parser.Row(id=d["id"], received_at="", seq=d["seq"]), chosen),
+            d["id"] not in sheet,
+        )
         for d in parser.dispatch_rows(reference.current(), rows, day.isoformat())
     ]
     return Board(day, lines, printing.of_day(FLOW, day))

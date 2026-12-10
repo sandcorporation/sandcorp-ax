@@ -213,3 +213,23 @@ def test_board_skips_delivery_dates_that_are_not_dates(two_tenants: tuple[Seat, 
         r = a.client.get(a.url("dispatch/"))
     assert r.status_code == 200
     assert 'name="day" value="2026-04-15"' in r.content.decode()  # 잡힌 날 없으면 내일
+
+
+def test_both_rows_with_the_same_excel_id_are_on_the_board(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    a, _ = two_tenants
+    rows = [
+        {"row": 2, "id": "XL1", "values": SHEET_ROW},
+        {"row": 3, "id": "XL1", "values": SHEET_ROW | {"code": "M05", "qty": "30"}},  # 손으로 넣음
+    ]
+    with with_tenant(a.tenant):
+        reference.replace(json.loads(DATA.read_text()))
+        snapshots.receive("orders", "h", rows)
+        lines = dispatch.board(date.fromisoformat(SHIP)).lines
+    assert [(x.row["item"], x.row["twin"], x.round) for x in lines] == [
+        ("석회고토 20kg", True, "오전"),
+        ("원예용 상토 50L", True, "오전"),
+    ]
+    page = _board(a, "오전")
+    assert page.count('<span class="sc-badge sc-badge--danger">같은 id 두 줄</span>') == 2

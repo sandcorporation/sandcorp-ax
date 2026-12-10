@@ -1264,6 +1264,7 @@ class DispatchRow(TypedDict):
     note: str
     alert: str
     cancelled: bool
+    twin: bool  # 엑셀에 같은 id 두 줄
 
 
 def dispatch_rows(ref: Reference, ledger: Sequence[Row], day: str) -> list[DispatchRow]:
@@ -1287,6 +1288,7 @@ def dispatch_rows(ref: Reference, ledger: Sequence[Row], day: str) -> list[Dispa
                 "note": " / ".join(x for x in (r.note, r.check) if x),
                 "alert": r.alert or "",
                 "cancelled": r.status == CANCELLED,
+                "twin": r.mismatch,
             }
         )
 
