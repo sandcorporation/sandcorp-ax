@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date
+from urllib.parse import urlencode
 
 from django.db import transaction
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
@@ -29,7 +30,7 @@ def _day(raw: str | None) -> date:
     try:
         return date.fromisoformat(raw or "")
     except ValueError:
-        return timezone.localdate(now())
+        return dispatch.next_day(timezone.localdate(now()))
 
 
 @member_page("intake.paste")
@@ -53,11 +54,17 @@ def dispatch_board(request: HttpRequest, slug: str) -> HttpResponse:
                     return HttpResponseRedirect(to, status=303)
         except dispatch.NotARound:
             return HttpResponse(status=400)
+        except dispatch.NothingToLoad as empty:
+            dispatch.choose(day, choices, request.user)  # 고른 회차는 남긴다
+            back = reverse("orders:dispatch", kwargs={"slug": slug})
+            query = urlencode({"day": day.isoformat(), "empty": str(empty)})
+            return HttpResponseRedirect(f"{back}?{query}", status=303)
         back = reverse("orders:dispatch", kwargs={"slug": slug})
         return HttpResponseRedirect(f"{back}?day={day.isoformat()}", status=303)
     context = tab_context(request, None) | {
         "board": dispatch.board(day),
         "rounds": dispatch.ROUNDS,
+        "empty": request.GET.get("empty") if request.GET.get("empty") in dispatch.ROUNDS else "",
     }
     return render(request, "orders/dispatch.html", context)
 
