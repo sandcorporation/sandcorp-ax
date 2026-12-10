@@ -51,9 +51,9 @@ def can(request: HttpRequest, scope: str) -> bool:
     return isinstance(check(current_principal(request), scope), Allowed)
 
 
-def notify(request: HttpRequest, text: str, undo: str = "") -> None:
-    """다음 화면에 한 번 띄울 알림. `undo` 는 되살릴 건 id."""
-    request.session[NOTICE_KEY] = {"text": text, "undo": undo}
+def notify(request: HttpRequest, text: str, undo: str = "", focus: bool = False) -> None:
+    """다음 화면에 한 번 띄울 알림. `undo` 는 되살릴 건 id, `focus` 면 다음 화면이 초점을 옮긴다."""
+    request.session[NOTICE_KEY] = {"text": text, "undo": undo, "focus": focus}
 
 
 def helper_state() -> HelperState:

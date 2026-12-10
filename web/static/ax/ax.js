@@ -16,6 +16,9 @@ document.addEventListener("DOMContentLoaded", () => {
       live.textContent = live.dataset.say;
     });
   }
+  // 나누기·확인·버리기 뒤엔 다음 초안(없으면 목록)으로 초점을 옮긴다.
+  const next = document.querySelector("[data-focus]");
+  if (next) next.focus();
 });
 
 // 처리를 바꾸면 그 처리에만 쓰는 칸(data-kinds)을 바로 보이거나 숨긴다.

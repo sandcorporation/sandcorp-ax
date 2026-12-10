@@ -170,7 +170,7 @@ def inbox(request: HttpRequest, slug: str) -> HttpResponse:
         assert request.user.is_authenticated
         paste = services.receive_paste(form.cleaned_data["text"], request.user)
         ai.suggest(paste, current_principal(request))
-        shell.notify(request, f"{paste.messages.count()}건으로 나눴습니다.")
+        shell.notify(request, f"{paste.messages.count()}건으로 나눴습니다.", focus=True)
         return HttpResponseRedirect(request.path, status=303)
     return _page(request, form, status=400 if request.method == "POST" else 200)
 
@@ -231,7 +231,10 @@ def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
     done = DONE.get(action) or "확인했습니다."
     message.refresh_from_db(fields=["draft", "ai"])  # 확인한 거래처로 알린다
     shell.notify(
-        request, f"{label_of(message)} {done}", undo=message.pk if action == "skip" else ""
+        request,
+        f"{label_of(message)} {done}",
+        undo=message.pk if action == "skip" else "",
+        focus=not to_writes,
     )
     if action == "restore":
         return HttpResponseRedirect(f"{back}?m={message.pk}", status=303)

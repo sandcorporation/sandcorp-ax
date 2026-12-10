@@ -73,7 +73,7 @@ def test_keyboard_only_paste_and_confirm_at_390px(
     expect(page.locator("[aria-live=polite]")).to_have_text("2건으로 나눴습니다.")
 
     draft = page.get_by_role("form", name="초안")
-    expect(page.get_by_role("heading", level=2, name="1번선우길")).to_be_visible()
+    expect(page.get_by_role("heading", level=2, name="1번선우길")).to_be_focused()
     expect(page.get_by_role("figure", name="원문")).to_contain_text("상토 삼십포")
     expect(draft.get_by_role("combobox", name="거래처")).to_have_value("C007")
     expect(draft.get_by_role("combobox", name="품목")).to_have_value("M05")
@@ -107,6 +107,7 @@ def test_keyboard_only_hold_drop_restore(page: Page, live_server: LiveServer, st
     expect(page.get_by_role("heading", level=2, name="1번선우길")).to_be_visible()
     _press(page, draft.get_by_role("button", name="버리기"))
     expect(queue.get_by_role("link", name=re.compile("^1번 선우길"))).to_have_count(0)
+    expect(page.get_by_role("heading", level=2, name="2번반영순")).to_be_focused()
     expect(page.locator("[aria-live=polite]")).to_contain_text("버렸습니다.")
 
     _press(page, queue.get_by_text("버림 1"))
@@ -118,6 +119,11 @@ def test_keyboard_only_hold_drop_restore(page: Page, live_server: LiveServer, st
     page.keyboard.press("Enter")
     expect(page.get_by_role("heading", level=2, name="1번선우길")).to_be_visible()
     _no_side_scroll(page)
+
+    for name in ("1번선우길", "2번반영순"):  # 남은 초안이 없으면 목록에 초점
+        expect(page.get_by_role("heading", level=2, name=name)).to_be_visible()
+        _press(page, draft.get_by_role("button", name="버리기"))
+    expect(page.get_by_role("heading", level=2, name="확인할 주문이 없습니다")).to_be_focused()
 
 
 def test_keyboard_only_manual_excel_close(page: Page, live_server: LiveServer, staff: Seat) -> None:
