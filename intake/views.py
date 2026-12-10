@@ -350,7 +350,13 @@ def handoffs(request: HttpRequest, slug: str) -> HttpResponse:
         assert request.user.is_authenticated
         raw = request.POST.get("id", "")
         handoff = get_object_or_404(Handoff, pk=int(raw) if raw.isdigit() else 0)
-        services.mark_handoff_done(handoff.pk, request.user)
+        who = f"{handoff.to} {handoff.customer}".strip()
+        if request.POST.get("action") == "reopen":
+            services.reopen_handoff(handoff.pk)
+            shell.notify(request, f"{who} 처리함 표시를 되돌렸습니다.")
+        else:
+            services.mark_handoff_done(handoff.pk, request.user)
+            shell.notify(request, f"{who} 처리함으로 표시했습니다.", reopen=handoff.pk)
         return HttpResponseRedirect(request.path, status=303)
     shown = Handoff.objects.exclude(to="접수 확인").select_related(
         "message", "message__decided_by", "done_by"
