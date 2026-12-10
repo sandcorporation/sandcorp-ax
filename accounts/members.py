@@ -19,10 +19,8 @@ from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import current_tenant, with_tenant
 from sandcorp_kit.core.models import Membership, Tenant
 from sandcorp_kit.core.principal import Principal
-from sandcorp_kit.perm.check import require
-from sandcorp_kit.perm.conf import MEMBER_MANAGE
 from sandcorp_kit.perm.models import Role, RoleAssignment
-from sandcorp_kit.perm.roles import disable_membership, find_membership
+from sandcorp_kit.perm.roles import disable_membership, enable_membership
 
 from accounts import mailing
 from accounts.models import Invite, expiry_cutoff
@@ -200,22 +198,8 @@ def block(principal: Principal, membership_id: int) -> Membership:
 
 @transaction.atomic
 def restore(principal: Principal, membership_id: int) -> Membership:
-    """막힌 구성원을 되살린다.
-
-    키트에 `disable_membership` 짝이 없어 상태만 되돌린다(역할 배정은 막을 때 그대로 남는다).
-    """
-    require(principal, MEMBER_MANAGE)
-    membership = find_membership(membership_id)
-    if membership.status == Membership.Status.DISABLED:
-        membership.status = Membership.Status.ACTIVE
-        membership.save(update_fields=["status"])
-        record_change(
-            "perm.membership.enabled",
-            target_type="membership",
-            target_id=membership.pk,
-            changes={"status": [Membership.Status.DISABLED, Membership.Status.ACTIVE]},
-        )
-    return membership
+    """막힌 구성원을 되살린다 — 키트 `enable_membership`(막기와 같은 입구, 다른 테넌트는 404)."""
+    return enable_membership(principal, membership_id)
 
 
 def first_admin_invite(tenant: Tenant) -> Invite | None:
