@@ -268,7 +268,10 @@ def test_scenario_14_disconnect_turns_flows_off_and_routes_back(
         False, "forward", "ours", "", ""
     )  # fmt: skip
     body = admin.client.get(admin.url(PAGE)).content.decode()
-    assert f"연결을 끊었습니다: {HELP.mail}. 문의 응대 업무를 껐습니다." in body
+    assert (
+        f"연결을 끊었습니다: {HELP.mail}. 문의 응대 업무를 껐습니다. "
+        "받는 곳·보내는 곳을 전달 웹훅·우리 발송 주소로 되돌렸습니다." in body
+    )
     assert HELP.mail not in body.split("연결을 끊었습니다")[0]
 
     r = admin.client.post(admin.url(PAGE), {"action": "disconnect", "id": line(admin, CS.mail).pk})
@@ -277,6 +280,21 @@ def test_scenario_14_disconnect_turns_flows_off_and_routes_back(
     assert "연결된 메일 계정이 없습니다" in body
     r = admin.client.post(admin.url(PAGE), {"action": "reconnect", "id": help_id})
     assert r.status_code == 404  # 끊은 줄은 다시 연결하지 않는다 — 새로 연결
+
+
+@pytest.mark.parametrize(
+    ("done", "tail"),
+    [
+        (mailbox_page.Released([], False, False), ""),
+        (mailbox_page.Released(["문의 응대"], True, False),
+         " 문의 응대 업무를 껐습니다. 받는 곳을 전달 웹훅으로 되돌렸습니다."),
+        (mailbox_page.Released([], False, True), " 보내는 곳을 우리 발송 주소로 되돌렸습니다."),
+    ],
+)  # fmt: skip
+def test_disconnect_notice_says_which_routes_went_back(
+    done: mailbox_page.Released, tail: str
+) -> None:
+    assert done.say() == tail
 
 
 def test_scenario_15_leaver_keeps_connection_with_warning(

@@ -140,31 +140,51 @@ def _read(request: HttpRequest) -> HttpResponse:
     return _start(request, url)
 
 
-def release(connection_id: str) -> list[str]:
-    """끊은 연결을 쓰던 업무를 끄고, 허용되면 전달 주소·우리 발송으로 되돌린다. 끈 업무 이름."""
+@dataclass(frozen=True)
+class Released:
+    """끊은 연결을 놓은 결과 — 끈 업무 이름, 전달 웹훅·우리 발송으로 되돌린 받는 곳·보내는 곳."""
+
+    off: list[str]
+    inlet: bool
+    outlet: bool
+
+    def say(self) -> str:
+        """끊은 뒤 알림 꼬리 문구(앞에 공백). 아무것도 안 했으면 빈 문자열."""
+        parts = [f" {', '.join(self.off)} 업무를 껐습니다."] if self.off else []
+        if self.inlet and self.outlet:
+            parts.append(" 받는 곳·보내는 곳을 전달 웹훅·우리 발송 주소로 되돌렸습니다.")
+        elif self.inlet:
+            parts.append(" 받는 곳을 전달 웹훅으로 되돌렸습니다.")
+        elif self.outlet:
+            parts.append(" 보내는 곳을 우리 발송 주소로 되돌렸습니다.")
+        return "".join(parts)
+
+
+def release(connection_id: str) -> Released:
+    """끊은 연결을 쓰던 업무를 끄고, 허용되면 전달 주소·우리 발송으로 되돌린다."""
     defs = {d.key: d for d in FlowDef.objects.all()}
-    off = []
+    off: list[str] = []
+    inlet = outlet = False
     for s in FlowSettings.objects.filter(mailbox_id=connection_id):
         d = defs.get(s.flow)
         if s.mail_route == "mailbox" and d and "forward" in d.inlets:
-            s.mail_route = "forward"
+            s.mail_route, inlet = "forward", True
         if s.reply_route == "customer" and d and "ours" in d.outlets:
-            s.reply_route = "ours"
+            s.reply_route, outlet = "ours", True
         s.mailbox_id, s.mailbox_folder_id, s.mailbox_folder_name = "", "", ""
         if s.enabled:
             off.append(d.name if d else s.flow)
         s.enabled = False
         s.save()
-    return off
+    return Released(off, inlet, outlet)
 
 
 def _disconnect(request: HttpRequest) -> HttpResponse:
     c = _chosen(request)
     with transaction.atomic():
         mailbox_link.disconnect(request, c.id)
-        off = release(c.id)
-    tail = f" {', '.join(off)} 업무를 껐습니다." if off else ""
-    shell.notify(request, f"연결을 끊었습니다: {c.address}.{tail}", focus=True)
+        done = release(c.id)
+    shell.notify(request, f"연결을 끊었습니다: {c.address}.{done.say()}", focus=True)
     return HttpResponseRedirect(request.path, status=303)
 
 
