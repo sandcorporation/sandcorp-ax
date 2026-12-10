@@ -1,6 +1,7 @@
 """확인함 e2e: 키보드만으로 붙여넣기 → Enter 확인, 390px 가로 스크롤 없음, 낭독기 이름."""
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,7 @@ from pytest_django.live_server_helper import LiveServer
 from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat, seat
+from connector import snapshots
 from orders import reference
 
 pytestmark = [pytest.mark.e2e, pytest.mark.timeout(3, func_only=True)]
@@ -138,3 +140,38 @@ def test_keyboard_tabs_handoffs_and_prices_at_390px(
         expect(page.get_by_role("heading", level=1, name=name)).to_be_visible()
         expect(page.get_by_role("link", name=name)).to_have_attribute("aria-current", "page")
         _no_side_scroll(page)
+
+
+def test_keyboard_only_round_and_print_at_390px(
+    page: Page, live_server: LiveServer, staff: Seat
+) -> None:
+    row = {
+        "received_at": "2026-04-13",
+        "customer_code": "C001",
+        "customer_name": "박말순",
+        "code": "F04",
+        "qty": "4",
+        "unit": "포",
+        "delivery_date": "2026-04-15",
+        "seq": "오전",
+    }
+    with with_tenant(staff.tenant):
+        snapshots.receive("orders", "h", [{"row": 2, "id": "XL1", "values": row}])
+    page.context.add_cookies(
+        [{"name": "sessionid", "value": staff.client.cookies["sessionid"].value,
+          "url": live_server.url}]
+    )  # fmt: skip
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(staff.url("dispatch/?day=2026-04-15"))
+    expect(page.get_by_role("link", name="배차")).to_have_attribute("aria-current", "page")
+    pick = page.get_by_role("combobox", name=re.compile(r"^박말순 석회고토.* 회차$"))
+    expect(pick).to_have_value("오전")
+    _no_side_scroll(page)
+    pick.focus()
+    page.keyboard.press("ArrowDown")
+    expect(pick).to_have_value("오후")
+    page.get_by_role("button", name="오후 배차표 출력").focus()
+    page.keyboard.press("Enter")
+    expect(page.get_by_role("heading", level=1, name="4/15 오후 배차표")).to_be_visible()
+    expect(page.get_by_role("list", name="배차 주문")).to_contain_text("박말순")
+    _no_side_scroll(page)

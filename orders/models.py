@@ -114,6 +114,8 @@ class LedgerEntry(TenantScoped):
         EXCEL_MISMATCH = "excel_mismatch", "엑셀 불일치"
         EXCEL_RESENT = "excel_resent", "엑셀 다시 보냄"
         EXCEL_MANUAL = "excel_manual", "엑셀에 직접 넣음"
+        ROUND_SET = "round_set", "회차 정함"
+        DISPATCH_PRINTED = "dispatch_printed", "배차표 출력"
 
     at = models.DateTimeField(default=now)
     action = models.CharField(max_length=32, choices=Action.choices)
@@ -134,6 +136,44 @@ class LedgerEntry(TenantScoped):
 
     def __str__(self) -> str:
         return f"{self.at:%Y-%m-%d %H:%M} {self.action}"
+
+
+class DispatchMark(TenantScoped):
+    """배차 표시: 줄 id(엑셀 원장 id 또는 확인 주문 id)별 고른 회차와 마지막 출력 시각."""
+
+    class Round(models.TextChoices):
+        AM = "오전", "오전"
+        PM = "오후", "오후"
+
+    line_id = models.CharField(max_length=64)
+    round = models.CharField(max_length=4, choices=Round.choices, blank=True)
+    printed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [  # noqa: RUF012 — Django Meta
+            models.UniqueConstraint(fields=["tenant", "line_id"], name="orders_dispatch_mark_line")
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.line_id} {self.round}"
+
+
+class Printout(TenantScoped):
+    """배차표 한 번 출력: 배송일·회차별, 그때 실린 줄을 그대로 남긴다."""
+
+    day = models.DateField()
+    round = models.CharField(max_length=4, choices=DispatchMark.Round.choices)
+    at = models.DateTimeField(default=now)
+    by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
+    rows = models.JSONField(default=list)
+
+    class Meta:
+        ordering = ("-at", "-id")
+
+    def __str__(self) -> str:
+        return f"{self.day} {self.round} {self.at:%H:%M}"
 
 
 class UnitMemory(TenantScoped):

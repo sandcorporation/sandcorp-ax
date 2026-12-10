@@ -1,0 +1,120 @@
+"""배차표: 회차별 출력, 미기록 확인 주문 표시, 출력 시각 원장, 출력 뒤 변경 표시와 다시 출력."""
+
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from sandcorp_kit.core.clock import FixedClock, use_clock
+from sandcorp_kit.core.context import with_tenant
+
+from accounts.testing import Seat, assert_closed, assert_isolated
+from connector import snapshots
+from orders import dispatch, parser, reference
+from orders.models import LedgerEntry, Message, OrderLine, Printout
+
+DATA = Path(__file__).parent / "data" / "reference.json"
+T0 = datetime(2026, 4, 14, 0, 0, tzinfo=UTC)
+DAY = "--------------- 2026년 4월 14일 화요일 ---------------\n"
+SHIP = "2026-04-15"
+SHEET_ROW = {
+    "received_at": "2026-04-13",
+    "customer_code": "C001",
+    "customer_name": "박말순",
+    "code": "F04",
+    "qty": "4",
+    "unit": "포",
+    "delivery_date": SHIP,
+    "seq": "오전",
+    "driver": "기사 갑",
+}
+
+
+def _say(seat: Seat, line: str, at: timedelta) -> Message:
+    """붙여넣고 그대로 확인(배송일은 SHIP)."""
+    with use_clock(FixedClock(T0 + at)):
+        assert seat.client.post(seat.url(), {"text": DAY + line}).status_code == 303
+    with with_tenant(seat.tenant):
+        m = Message.objects.filter(state="pending").get()
+    d = m.draft
+    form = {
+        "kind": d["kind"],
+        "customer": d["customer"]["code"] or "",
+        "lines": str(len(d["lines"])),
+        "delivery_date": SHIP,
+        "note": d["note"],
+        "link": d["selected_links"],
+    }
+    for i, x in enumerate(d["lines"]):
+        form |= {f"code-{i}": x["code"] or "", f"qty-{i}": str(x["qty"]), f"unit-{i}": x["unit"]}
+    with use_clock(FixedClock(T0 + at + timedelta(seconds=10))):
+        assert seat.client.post(seat.url(f"m/{m.id}/"), form).status_code == 303
+    return m
+
+
+def _board(seat: Seat) -> str:
+    return seat.client.get(seat.url(f"dispatch/?day={SHIP}")).content.decode()
+
+
+def _post(seat: Seat, at: timedelta, **form: str) -> str:
+    with use_clock(FixedClock(T0 + at)):
+        r = seat.client.post(seat.url("dispatch/"), {"day": SHIP, **form})
+    assert r.status_code == 303, r.status_code
+    return str(r["Location"])
+
+
+def test_round_sheets_print_and_reprint(two_tenants: tuple[Seat, Seat]) -> None:
+    a, b = two_tenants
+    with with_tenant(a.tenant):
+        reference.replace(json.loads(DATA.read_text()))
+    with with_tenant(a.tenant), use_clock(FixedClock(T0)):
+        snapshots.receive("orders", "h", [{"row": 2, "id": "XL1", "values": SHEET_ROW}])
+    _say(a, "[선우길] [오전 5:50] 상토 삼십포", timedelta())
+    with with_tenant(a.tenant):
+        unwritten = OrderLine.objects.get().id
+
+    board = _board(a)
+    assert 'aria-label="오전 주문"' in board and "박말순" in board  # 엑셀 회차 칸
+    assert "회차 미정 · 1건" in board and "엑셀 미기록" in board
+
+    sheet_url = _post(
+        a, timedelta(hours=1), **{f"round-{unwritten}": "오후", "action": "print:오전"}
+    )
+    page = a.client.get(sheet_url).content.decode()
+    assert "4/15 오전 배차표" in page and "박말순" in page and "선우길" not in page
+    assert "이전 출력" not in page
+    with with_tenant(a.tenant):
+        printed = LedgerEntry.objects.get(action=LedgerEntry.Action.DISPATCH_PRINTED)
+        assert printed.at == T0 + timedelta(hours=1)  # 출력 시각이 원장에
+        assert printed.data["lines"] == ["XL1"]
+        assert LedgerEntry.objects.get(action="round_set").data["rounds"] == {unwritten: "오후"}
+    assert "오후 · 1건" in _board(a)
+
+    _say(a, "[박말순] [오전 9:00] 석회고토 세포로 바꿔줘요", timedelta(hours=2))
+    assert "출력 뒤 변경" in _board(a)
+
+    again = _post(a, timedelta(hours=3), action="print:오전")
+    page = a.client.get(again).content.decode()
+    assert "이전 출력 <time" in page and "4/14 10:00" in page  # 앞선 출력 시각(서울)은 위에
+    assert page.index("이전 출력") < page.index("<h1>")
+    assert "출력 뒤 변경" not in _board(a)  # 다시 출력하면 표시를 지운다
+
+    with with_tenant(a.tenant):
+        pk = Printout.objects.first().pk  # type: ignore[union-attr]
+    assert_isolated(b, [f"dispatch/?day={SHIP}"], ["박말순", "선우길"])
+    assert_closed(b, a, ["dispatch/", f"dispatch/{pk}/"])
+    assert b.client.get(b.url(f"dispatch/{pk}/")).status_code == 404
+    with with_tenant(b.tenant):
+        assert not Printout.objects.exists()
+
+
+def test_round_of_prefers_pick_over_sheet_column() -> None:
+    row = parser.Row(id="X", received_at="2026-04-13", seq="오전")
+    assert dispatch.round_of(row, {}) == "오전"
+    assert dispatch.round_of(row, {"X": "오후"}) == "오후"
+    assert dispatch.round_of(parser.Row(id="Y", received_at="2026-04-13", seq="3"), {}) == ""
+
+
+def test_bad_round_is_rejected(two_tenants: tuple[Seat, Seat]) -> None:
+    a, _ = two_tenants
+    r = a.client.post(a.url("dispatch/"), {"day": SHIP, "action": "print:저녁"})
+    assert r.status_code == 400

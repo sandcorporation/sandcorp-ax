@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import date
 
 from django import forms
 from django.db import transaction
@@ -15,13 +16,15 @@ from django.http import (
 )
 from django.shortcuts import get_object_or_404, render
 from django.urls import reverse
+from django.utils import timezone
+from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import current_tenant
 from sandcorp_kit.perm.check import Allowed, check, current_principal
 
 from accounts.access import member_api, member_page
 from connector import snapshots, writes
-from orders import ai, parser, reference, services
-from orders.models import FlowSettings, Handoff, Message, Paste
+from orders import ai, dispatch, parser, reference, services
+from orders.models import FlowSettings, Handoff, Message, Paste, Printout
 
 
 class PasteForm(forms.Form):
@@ -92,6 +95,7 @@ def _md(ymd: str) -> str:
 
 def _groups(ref: parser.Reference, failed: Card | None = None) -> list[Group]:
     rows = services.ledger_rows()
+    picks = dispatch.picks()
     groups: dict[str, Group] = {}
     for message in Message.objects.filter(state__in=Message.OPEN).select_related("paste"):
         if failed and failed.message.pk == message.pk:
@@ -102,7 +106,11 @@ def _groups(ref: parser.Reference, failed: Card | None = None) -> list[Group]:
         if card.draft.kind == "inquiry":
             by_id = {r.id: r for r in rows}
             card.answers = [
-                Answer(link.summary, _md(by_id[link.id].delivery_date), by_id[link.id].seq or "—")
+                Answer(
+                    link.summary,
+                    _md(by_id[link.id].delivery_date),
+                    dispatch.round_of(by_id[link.id], picks) or "—",
+                )
                 for link in card.draft.links
                 if link.id in by_id
             ]
@@ -213,6 +221,50 @@ def prices(request: HttpRequest, slug: str) -> HttpResponse:
     rows = [r for r in services.ledger_rows() if parser.needs_price(r)]
     items = [(parser.row_summary(ref, r), parser.row_origin(r)) for r in rows]
     return render(request, "orders/prices.html", _tab_context(request, items))
+
+
+def _day(raw: str | None) -> date:
+    try:
+        return date.fromisoformat(raw or "")
+    except ValueError:
+        return timezone.localdate(now())
+
+
+@member_page("orders.paste")
+def dispatch_board(request: HttpRequest, slug: str) -> HttpResponse:
+    source = request.POST if request.method == "POST" else request.GET
+    day = _day(source.get("day"))
+    if request.method == "POST":
+        assert request.user.is_authenticated
+        choices = {
+            key.removeprefix("round-"): str(value)
+            for key, value in request.POST.items()
+            if key.startswith("round-")
+        }
+        action = request.POST.get("action", "")
+        try:
+            with transaction.atomic():
+                dispatch.choose(day, choices, request.user)
+                if action.startswith("print:"):
+                    p = dispatch.print_round(day, action.removeprefix("print:"), request.user)
+                    to = reverse("orders:printout", kwargs={"slug": slug, "printout_id": p.pk})
+                    return HttpResponseRedirect(to, status=303)
+        except dispatch.NotARound:
+            return HttpResponse(status=400)
+        back = reverse("orders:dispatch", kwargs={"slug": slug})
+        return HttpResponseRedirect(f"{back}?day={day.isoformat()}", status=303)
+    context = _tab_context(request, None) | {
+        "board": dispatch.board(day),
+        "rounds": dispatch.ROUNDS,
+    }
+    return render(request, "orders/dispatch.html", context)
+
+
+@member_page("orders.paste")
+def printout(request: HttpRequest, slug: str, printout_id: int) -> HttpResponse:
+    p = get_object_or_404(Printout, pk=printout_id)
+    context = _tab_context(request, p.rows) | {"printout": p, "earlier": dispatch.earlier(p)}
+    return render(request, "orders/printout.html", context)
 
 
 @member_api("orders.read")

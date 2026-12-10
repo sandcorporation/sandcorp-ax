@@ -17,7 +17,7 @@ from sandcorp_kit.core.ids import new_ulid
 from connector import snapshots
 from connector.models import Sheet
 from orders import parser, reference
-from orders.models import Handoff, LedgerEntry, Message, OrderLine, Paste, UnitMemory
+from orders.models import DispatchMark, Handoff, LedgerEntry, Message, OrderLine, Paste, UnitMemory
 
 
 def _who(user: AbstractBaseUser) -> str:
@@ -83,16 +83,32 @@ def _sheet_row(key: str, v: dict[str, Any]) -> parser.Row | None:
         return None
 
 
-def ledger_rows() -> list[parser.Row]:
-    """해석기 장부: 엑셀 주문장부 사본(id 가 있는 줄) + 아직 사본에 없는 확인 주문 줄."""
+def ledger() -> tuple[list[parser.Row], set[str]]:
+    """해석기 장부와 엑셀 사본에서 온 줄 id.
+
+    장부 = 엑셀 주문장부 사본(id 가 있는 줄) + 아직 사본에 없는 확인 주문 줄. 출력 여부와
+    「출력 뒤 변경」 표시는 엑셀이 아니라 여기서 남긴 값(배차 표시·확인 주문 줄)을 겹친다.
+    """
     rows: dict[str, parser.Row] = {}
     for key, values in snapshots.rows(Sheet.ORDERS):
         row = _sheet_row(key, values)
         if row is not None:
             rows.setdefault(key, row)
-    for line in OrderLine.objects.exclude(pk__in=list(rows)):
-        rows[line.id] = _line_row(line)
-    return list(rows.values())
+    sheet = set(rows)
+    for line in OrderLine.objects.all():
+        if line.id in rows:
+            rows[line.id].printed = line.printed
+            rows[line.id].alert = line.alert
+        else:
+            rows[line.id] = _line_row(line)
+    printed = DispatchMark.objects.filter(line_id__in=list(rows), printed_at__isnull=False)
+    for line_id in printed.values_list("line_id", flat=True):
+        rows[line_id].printed = True
+    return list(rows.values()), sheet
+
+
+def ledger_rows() -> list[parser.Row]:
+    return ledger()[0]
 
 
 def unit_memory() -> dict[str, parser.UnitMemo]:

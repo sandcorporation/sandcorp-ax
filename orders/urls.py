@@ -8,6 +8,8 @@ urlpatterns: list[URLPattern] = [
     path("m/<str:message_id>/", views.decide, name="decide"),
     path("handoffs/", views.handoffs, name="handoffs"),
     path("prices/", views.prices, name="prices"),
+    path("dispatch/", views.dispatch_board, name="dispatch"),
+    path("dispatch/<int:printout_id>/", views.printout, name="printout"),
     path("api/pastes", views.api_pastes, name="api_pastes"),
     path("api/messages", views.api_messages, name="api_messages"),
 ]
