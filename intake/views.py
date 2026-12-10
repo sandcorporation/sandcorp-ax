@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import timedelta
 
@@ -86,6 +87,14 @@ def _ai_flags(status: ai.Status | None) -> list[flows.Flag]:
     return [flows.Flag("AI 후보 없음", "warning")] if status.reason else []
 
 
+def _summary(flow: flows.Flow, card: flows.Card) -> str:
+    """확인할 건 줄의 요약 — 메일로 받은 건은 메일 제목(보낸 이는 줄 제목에 있다)."""
+    draft = card.message.draft if isinstance(card.message.draft, Mapping) else {}
+    if card.message.paste.source == Paste.Source.MAIL and draft.get("subject"):
+        return str(draft["subject"])
+    return flow.summary(card)
+
+
 DROPPED_DAYS = 7
 """모든 건을 버린 묶음도 이 날수 동안 확인함 「버림」에 남는다(그 뒤엔 주소로 가리킬 때만)."""
 
@@ -111,7 +120,7 @@ def _groups(
                 card,
                 message.position + 1,
                 flow.title(card),
-                flow.summary(card),
+                _summary(flow, card),
                 [*flow.flags(card), *_ai_flags(ai_status.get(message.pk))],
             )
         )
@@ -127,7 +136,7 @@ def _groups(
         card = flows.Card(message, message.draft)
         group = groups[message.paste_id]
         group.dropped.append(
-            Dropped(message, message.position + 1, flow.title(card), flow.summary(card))
+            Dropped(message, message.position + 1, flow.title(card), _summary(flow, card))
         )
         if message.pk == wanted:
             group.opened = message.pk
@@ -159,7 +168,9 @@ def _page(
     rows = [r for g in groups for r in g.rows]
     current = _selected(groups, wanted)
     today = timezone.localdate(now())
-    last = Paste.objects.filter(flow=flow.key).first()
+    pasted = Paste.objects.filter(flow=flow.key, source=Paste.Source.PASTE)
+    mailed = Paste.objects.filter(flow=flow.key, source=Paste.Source.MAIL, pasted_at__date=today)
+    last = pasted.first()
     context = shell.context(request, "inbox") | {
         "flow": FlowSettings.current(flow.key),
         "form": form,
@@ -171,7 +182,8 @@ def _page(
         "failed": failed,
         "kinds": flow.kinds,
         "last_paste": last,
-        "today_pastes": Paste.objects.filter(flow=flow.key, pasted_at__date=today).count(),
+        "today_pastes": pasted.filter(pasted_at__date=today).count(),
+        "today_mails": mailed.count(),
         "today_confirmed": Message.objects.filter(
             paste__flow=flow.key, state=Message.State.CONFIRMED, decided_at__date=today
         ).count(),
@@ -271,8 +283,9 @@ DONE = {
 
 ADMIN_SCOPE = "flow.manage"
 """알 수 없는 답장을 24시간 뒤 처리하는 관리자(소유자·관리자 역할)."""
+REPLY_QUEUED = "확인해 답장을 보낼 차례에 넣었습니다."
 REPLY_DONE = {
-    "reply_resend": "답장을 다시 보냈습니다.",
+    "reply_resend": "답장을 보낼 차례에 다시 넣었습니다.",
     "reply_mark": "직접 보냄으로 표시했습니다.",
 }
 
@@ -337,7 +350,8 @@ def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
         return _page(request, PasteForm(), failed=card, status=400)
     if action and action not in STEPS and action != "confirm":  # 초안만 고쳤다 — 그 건에 머문다
         return HttpResponseRedirect(f"{back}?m={message.pk}", status=303)
-    done = DONE.get(action) or "확인했습니다."
+    replying = isinstance(request.ax_flow, ConfigFlow) and request.ax_flow.replies  # type: ignore[attr-defined]
+    done = DONE.get(action) or (REPLY_QUEUED if replying else "확인했습니다.")
     message.refresh_from_db(fields=["draft", "ai"])  # 확인한 거래처로 알린다
     shell.notify(
         request,

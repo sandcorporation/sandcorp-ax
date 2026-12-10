@@ -128,7 +128,7 @@ def _nav(request: HttpRequest, flow: flows.Flow) -> list[NavGroup]:
                     ),
                     NavItem(
                         "writes",
-                        "쓰기 상태",
+                        flow.writes_label,
                         flow_url("writes", flow),
                         Write.objects.filter(
                             status__in=writes.OPEN, message__paste__flow=flow.key

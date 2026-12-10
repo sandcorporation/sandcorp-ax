@@ -71,6 +71,8 @@ class ConfigFlow(flows.Flow):
         self.source_label = "받은 메일" if source == FlowDef.Source.MAIL else "받은 글"
         self.pipe = f"{source.label} → {target.label}"
         self.target = target
+        if target == FlowDef.Target.MAIL_REPLY:
+            self.writes_label = "답장 상태"
         if target == FlowDef.Target.EXCEL:
             self.sheets = {self.key: self.label}
             self.write_sheet = self.key
