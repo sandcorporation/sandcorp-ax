@@ -169,6 +169,19 @@ def test_confirm_button_confirms_like_web(a: Seat) -> None:
     assert _said() == []
 
 
+def test_not_an_order_confirm_card_says_what_it_closed_as(a: Seat) -> None:
+    first = _paste(a, BATCH)[0]
+    with with_tenant(a.tenant):
+        Message.objects.filter(pk=first.pk).update(draft={**first.draft, "kind": "other"})
+    _work()
+    assert _buttons(_card(a, first))[0] == "주문 아님"
+    assert _press(a, first, "confirm") == 200
+    assert _state(a, first) == Message.State.CONFIRMED
+    lines = _lines(_card(a, first))
+    assert lines[1] == "주문 아님"
+    assert lines[-2] == "확인됨(주문 아님) · 김직원 · 04-14 09:03"
+
+
 def test_confirm_button_works_hours_after_posting(a: Seat) -> None:
     first, _ = _cards_up(a)
     assert _press(a, first, "confirm", at=180) == 200  # 게시 3시간 뒤
