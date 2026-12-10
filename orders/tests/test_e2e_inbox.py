@@ -125,6 +125,13 @@ def test_keyboard_only_hold_drop_restore(page: Page, live_server: LiveServer, st
         _press(page, draft.get_by_role("button", name="버리기"))
     expect(page.get_by_role("heading", level=2, name="확인할 주문이 없습니다")).to_be_focused()
 
+    _press(page, queue.get_by_text("버림 2"))  # 모두 버린 묶음도 되살린다(#125)
+    page.keyboard.press("Tab")
+    expect(queue.get_by_role("button", name="1번 선우길 되살리기")).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(page.get_by_role("heading", level=2, name="1번선우길")).to_be_visible()
+    _no_side_scroll(page)
+
 
 def test_keyboard_only_manual_excel_close(page: Page, live_server: LiveServer, staff: Seat) -> None:
     assert staff.client.post(staff.url(), {"text": BATCH}).status_code == 303
