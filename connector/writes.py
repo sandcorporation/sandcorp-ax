@@ -120,5 +120,13 @@ def manual(message_id: str, by: AbstractBaseUser) -> Write:
     return write
 
 
+def manual_lines() -> set[str]:
+    """「직접 넣음」으로 닫힌 쓰기의 줄 id — 사람이 엑셀에 손으로 넣었으니 미기록 줄이 아니다."""
+    out: set[str] = set()
+    for lines in Write.objects.filter(status=W.MANUAL).values_list("lines", flat=True):
+        out.update(str(x) for x in lines)
+    return out
+
+
 def status_of(message: Message) -> Write | None:
     return Write.objects.filter(message=message).first()
