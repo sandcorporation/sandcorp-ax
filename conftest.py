@@ -11,10 +11,18 @@ import os
 import resource
 import time
 from collections.abc import Generator
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
+from django.db import connections
 from django.test import TransactionTestCase
+from playwright.sync_api import Browser, Page, sync_playwright
 from pytest_django import DjangoDbBlocker
+from pytest_django.live_server_helper import LiveServer
+
+if TYPE_CHECKING:
+    from accounts.testing import Seat
 
 _CPU_LIMIT_SECONDS = float(os.environ.get("TEST_CPU_LIMIT", "1.0"))
 _DEADLINE = float(os.environ.get("TEST_DEADLINE", "0"))
@@ -180,3 +188,51 @@ def _remember_migrated_tables(request: pytest.FixtureRequest) -> None:
             _baseline.update(
                 _fingerprints(connection.introspection.django_table_names(only_existing=True))
             )
+
+
+# ── 테넌트 둘(격리 시험의 틀) ────────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def two_tenants(db: None) -> tuple[Seat, Seat]:
+    from accounts.testing import seat
+
+    return seat("alpha"), seat("bravo")
+
+
+# ── e2e: 설치된 Chrome 과 띄운 서버 ──────────────────────────────────────────────────────
+
+
+@pytest.fixture(scope="module")
+def browser(django_db_setup: None, django_db_blocker: DjangoDbBlocker) -> Generator[Browser]:
+    # Playwright 동기 API 는 이 스레드에 이벤트 루프를 둔다. 시험 DB 는 루프 전에 만들고
+    # 루프 안의 연결은 여기서 닫는다.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("DJANGO_ALLOW_ASYNC_UNSAFE", "1")
+        with sync_playwright() as playwright:
+            chrome = playwright.chromium.launch(
+                channel="chrome",
+                # 시험은 바깥에 나가지 않는다 — 브라우저 스스로의 요청도 이름을 못 푼다.
+                args=["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost"],
+            )
+            yield chrome
+            chrome.close()
+            with django_db_blocker.unblock():
+                connections.close_all()
+
+
+@pytest.fixture
+def page(
+    browser: Browser, live_server: LiveServer, request: pytest.FixtureRequest
+) -> Generator[Page]:
+    context = browser.new_context(base_url=live_server.url)
+    context.route(lambda url: not url.startswith(live_server.url), lambda route: route.abort())
+    context.tracing.start(screenshots=True, snapshots=True)
+    opened = context.new_page()
+    opened.set_default_timeout(2_500)
+    yield opened
+    # 추적 파일은 실패한 시험만 남긴다.
+    failed = request.node.stash.get(call_failed_key, False)
+    trace = Path("test-results") / f"{request.node.name}.zip" if failed else None
+    context.tracing.stop(path=trace)
+    context.close()

@@ -1,0 +1,124 @@
+"""확인한 건을 엑셀에 쓰기: 일감 만들기, 결과 따라가기, 다시 보내기, 「엑셀에 직접 넣음」.
+
+쓸 줄(id·칸)과 시트는 건의 흐름이 정한다(`Flow.write_rows`). 일감 하나가 건 하나의 줄들을 함께
+쓴다. 「직접 넣음」은 직원 누구나 할 수 있고 원장에 남으며 되돌릴 수 없다.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from django.contrib.auth.base_user import AbstractBaseUser
+from django.db import transaction
+from sandcorp_kit.core.clock import now
+from sandcorp_kit.core.errors import Conflict
+
+from connector import jobs
+from connector.models import Job, Write
+from intake import flows
+from intake.models import LedgerEntry, Message
+
+W = Write.Status
+
+
+class StillWriting(Conflict):
+    """도우미가 쓰기 직전 확인을 지나 쓰는 중이다 — 결과를 기다린다."""
+
+    code = "still_writing"
+
+
+class NotOpen(Conflict):
+    """이미 완료됐거나 직접 넣음으로 닫힌 건."""
+
+    code = "write_not_open"
+
+
+def _job(flow: flows.Flow, ids: list[str]) -> Job:
+    payload = {"sheet": flow.write_sheet, "lines": flow.write_rows(ids)}
+    return jobs.create(Job.Kind.WRITE, payload)
+
+
+def enqueue(message_id: str) -> Write | None:
+    """확인 직후: 그 확인이 쓰라고 한 줄들(원장 확인 줄의 `writes`)을 쓰는 일감 하나."""
+    entry = (
+        LedgerEntry.objects.filter(message_id=message_id, action=LedgerEntry.Action.CONFIRMED)
+        .select_related("message__paste")
+        .order_by("-at")
+        .first()
+    )
+    ids = list(entry.data.get("writes", [])) if entry else []
+    if entry is None or entry.message is None or not ids:
+        return None
+    flow = flows.of(entry.message)
+    if not flow.write_sheet:
+        return None
+    return Write.objects.create(message_id=message_id, job=_job(flow, ids), lines=ids)
+
+
+def _ledger(write: Write, action: str, by: AbstractBaseUser | None, **data: Any) -> None:
+    message = write.message
+    LedgerEntry.objects.create(
+        action=action,
+        actor_id=by.pk if by else None,
+        paste_id=message.paste_id,
+        message=message,
+        data={"lines": write.lines, "job": write.job_id, **data},
+    )
+
+
+ON_JOB = {
+    Job.Status.DONE: (W.DONE, LedgerEntry.Action.WRITE_DONE),
+    Job.Status.FAILED: (W.FAILED, LedgerEntry.Action.WRITE_FAILED),
+    Job.Status.MISMATCH: (W.MISMATCH, LedgerEntry.Action.WRITE_MISMATCH),
+}
+
+
+def follow(job: Job) -> None:
+    """쓰기 일감이 끝났을 때 건의 쓰기 상태를 따라 바꾸고 원장에 남긴다."""
+    if job.status not in ON_JOB:
+        return
+    status, action = ON_JOB[Job.Status(job.status)]
+    write = Write.objects.select_for_update().filter(job=job, status=W.WAITING).first()
+    if write is None:
+        return  # 이미 따라갔거나 직접 넣음으로 닫혔다
+    write.status, write.updated_at = status, now()
+    write.save(update_fields=["status", "updated_at"])
+    _ledger(write, action, None, result=job.result)
+
+
+def _open_write(message_id: str, allowed: tuple[str, ...]) -> Write:
+    write = (
+        Write.objects.select_for_update()
+        .select_related("message__paste")
+        .filter(message_id=message_id)
+        .first()
+    )
+    if write is None or write.status not in allowed:
+        raise NotOpen("다시 보내거나 닫을 수 있는 쓰기가 아니다")
+    return write
+
+
+@transaction.atomic
+def resend(message_id: str, by: AbstractBaseUser) -> Write:
+    write = _open_write(message_id, (W.FAILED, W.MISMATCH))
+    flow = flows.of(write.message)
+    write.job, write.status, write.updated_at = _job(flow, write.lines), W.WAITING, now()
+    write.save(update_fields=["job", "status", "updated_at"])
+    _ledger(write, LedgerEntry.Action.WRITE_RESENT, by)
+    return write
+
+
+@transaction.atomic
+def manual(message_id: str, by: AbstractBaseUser) -> Write:
+    """「엑셀에 직접 넣음」. 도우미가 쓰기 직전 확인 전이면 일감을 닫고, 쓰는 중이면 기다린다."""
+    write = _open_write(message_id, (W.WAITING, W.FAILED, W.MISMATCH))
+    if write.status == W.WAITING and not jobs.close(write.job_id):
+        raise StillWriting("도우미가 쓰는 중입니다. 결과를 기다립니다.")
+    write.status, write.updated_at = W.MANUAL, now()
+    write.save(update_fields=["status", "updated_at"])
+    _ledger(write, LedgerEntry.Action.WRITE_MANUAL, by)
+    return write
+
+
+def status_of(message: Message) -> Write | None:
+    return Write.objects.filter(message=message).first()

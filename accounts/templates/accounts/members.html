@@ -1,0 +1,20 @@
+{% extends "web/base.html" %}
+{% block title %}직원 · {{ tenant.name }}{% endblock %}
+{% block nav %}<span>{{ tenant.name }}</span> <a href="{% url 'intake:inbox' slug=tenant.slug %}">확인함</a>{% endblock %}
+{% block main %}
+<h1>직원</h1>
+<form method="post" class="stack" aria-label="초대">
+{% csrf_token %}
+{{ form.as_div }}
+<button type="submit">초대 메일 보내기</button>
+</form>
+<h2>사람</h2>
+{% if rows %}
+<table>
+<thead><tr><th scope="col">메일</th><th scope="col">역할</th><th scope="col">상태</th></tr></thead>
+<tbody>{% for email, role, state in rows %}<tr><td>{{ email }}</td><td>{{ role }}</td><td>{{ state }}</td></tr>{% endfor %}</tbody>
+</table>
+{% else %}<p>사람이 없습니다.</p>{% endif %}
+<h2>흐름</h2>
+<dl aria-label="흐름">{% for label, value in flow %}<dt>{{ label }}</dt><dd>{{ value }}</dd>{% endfor %}</dl>
+{% endblock %}

@@ -1,0 +1,13 @@
+{% extends "web/base.html" %}
+{% block title %}넘길 일 · {{ tenant.name }} · AX{% endblock %}
+{% block nav %}{% include "intake/_tabs.html" with tab="handoffs" %}{% endblock %}
+{% block main %}
+<h1>넘길 일</h1>
+{% if items %}
+<ul class="stack" aria-label="넘길 일">{% for h in items %}
+<li><strong>{{ h.to }}</strong> · <time datetime="{{ h.at|date:'c' }}">{{ h.at|date:'n/j H:i' }}</time> · {{ h.customer|default:"—" }}
+<div>{{ h.reason }}</div>
+<blockquote class="paste-text">{{ h.text }}</blockquote></li>
+{% endfor %}</ul>
+{% else %}<p>넘길 일이 없습니다.</p>{% endif %}
+{% endblock %}

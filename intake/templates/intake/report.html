@@ -1,0 +1,22 @@
+{% extends "web/base.html" %}
+{% block title %}보고서 · {{ tenant.name }} · AX{% endblock %}
+{% block nav %}{% include "intake/_tabs.html" with tab="report" %}{% endblock %}
+{% block head %}
+<style>
+.month { display:flex; flex-wrap:wrap; gap:.5rem; align-items:flex-end; margin:0 0 1rem; }
+.month label { margin:0; }
+.month input { width:auto; }
+dl { display:grid; grid-template-columns:auto 1fr; gap:.5rem 1rem; margin:0 0 1rem; }
+dd { margin:0; font-weight:600; font-variant-numeric:tabular-nums; }
+dd small { font-weight:400; color:var(--muted); }
+</style>
+{% endblock %}
+{% block main %}
+<h1>보고서</h1>
+<form method="get" class="month" aria-label="달">
+<div><label for="month">달</label><input type="month" id="month" name="month" value="{{ r.month|date:'Y-m' }}"></div>
+<button type="submit" class="plain">보기</button>
+</form>
+{% include "intake/_report_numbers.html" %}
+<p><a href="{% url 'intake:report_pdf' slug=tenant.slug %}?month={{ r.month|date:'Y-m' }}">PDF 받기</a></p>
+{% endblock %}

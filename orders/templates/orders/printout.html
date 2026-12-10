@@ -1,0 +1,26 @@
+{% extends "web/base.html" %}
+{% block title %}{{ printout.day|date:'n/j' }} {{ printout.group }} 배차표 · {{ tenant.name }} · AX{% endblock %}
+{% block nav %}{% include "intake/_tabs.html" with tab="dispatch" %}{% endblock %}
+{% block head %}
+<style>
+.sheet { list-style:none; padding:0; margin:0; }
+.sheet li { border-bottom:1px solid var(--line); padding:.4rem 0; overflow-wrap:anywhere; }
+.cancelled .what { text-decoration:line-through; }
+.chip { display:inline-block; padding:0 .5rem; border:1px solid currentColor; border-radius:999px; font-size:.85rem; }
+@media print { header.top { display:none; } main { padding:0; } }
+</style>
+{% endblock %}
+{% block main %}
+{% if earlier %}<p class="muted">이전 출력 {% for p in earlier %}<time datetime="{{ p.at|date:'c' }}">{{ p.at|date:'n/j H:i' }}</time>{% if not forloop.last %} · {% endif %}{% endfor %}</p>{% endif %}
+<h1>{{ printout.day|date:'n/j' }} {{ printout.group }} 배차표</h1>
+<p>출력 <time datetime="{{ printout.at|date:'c' }}">{{ printout.at|date:'n/j H:i' }}</time> · {{ items|length }}건</p>
+{% if items %}<ol class="sheet" aria-label="배차 주문">{% for r in items %}
+<li{% if r.cancelled %} class="cancelled"{% endif %}>
+<div class="what">{% if r.driver %}{{ r.driver }} · {% endif %}<strong>{{ r.customer }}</strong>{% if r.village %} · {{ r.village }}{% endif %}{% if r.phone %} · {{ r.phone }}{% endif %}</div>
+<div class="what">{{ r.item }} {{ r.qty }}</div>
+{% if r.note %}<div class="muted">{{ r.note }}</div>{% endif %}
+{% if r.cancelled %}<span class="chip">취소</span>{% endif %}
+{% if r.unwritten %}<span class="chip">엑셀 미기록</span>{% endif %}
+</li>
+{% endfor %}</ol>{% else %}<p>실린 주문이 없습니다.</p>{% endif %}
+{% endblock %}

@@ -13,6 +13,9 @@ CSRF_COOKIE_SECURE = False
 PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
 
 TEST_ISSUER = "https://idp.example.test"
+AX_HELPER_ISSUER = "https://machines.example.test"
+AX_FAKE_HELPER = True
+HELPER_AUDIENCE = "https://ax.example.test/helper/"
 
 SANDCORP_KIT = {
     **SANDCORP_KIT,
@@ -20,13 +23,21 @@ SANDCORP_KIT = {
     "AUTH": {
         **SANDCORP_KIT["AUTH"],
         "KEY_ENCRYPTION_KEY": "test-only-key-encryption-key",
+        "MODES": ["session", "resource_server"],
+        "TRUSTED_ISSUERS": [
+            {
+                "iss": AX_HELPER_ISSUER,
+                "jwks_uri": f"{AX_HELPER_ISSUER}/jwks",
+                "audience": HELPER_AUDIENCE,
+            }
+        ],
         "PROVIDERS": {
             "sandcorp": {
                 "type": "oidc",
                 "issuer": TEST_ISSUER,
                 "client_id": "test-client",
                 "client_secret": "test-only-client-secret",
-                "scope": "openid",
+                "scope": "openid email",
                 "id_token_alg": "EdDSA",
             }
         },
@@ -35,6 +46,8 @@ SANDCORP_KIT = {
     # 저장소 바인딩 없음 → 시험에서는 메모리 fake.
     "SLOTS": {},
     "ADAPTERS": {},
+    "AI": {**SANDCORP_KIT["AI"], "ROUTES": {"orders.fill": ["fake:test-model"]}},
+    "USAGE": {"PRICES": {"fake:test-model": {"input": "1", "output": "1", "cached": "1"}}},
 }
 
 # 시험의 live_server 가 문자열 값을 요구한다.
@@ -43,3 +56,4 @@ STATIC_URL = "/static/"
 # CI 가 마이그레이션 적용본을 되살려 둔 템플릿 DB 이름. 있으면 시험 DB 를 그것에서 복제한다.
 if template := os.environ.get("TEST_DB_TEMPLATE"):
     globals()["DATABASES"]["default"]["TEST"] = {"TEMPLATE": template}
+AX_OPERATOR_EMAILS = ["ops@example.test"]  # 시험 운영자

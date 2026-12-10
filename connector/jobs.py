@@ -1,0 +1,136 @@
+"""일감 끌어오기·집기·결과 보고(kit 전이표 + 임대).
+
+집기는 조건부 UPDATE 라 두 도우미가 같은 일감을 함께 집지 못한다. 집은 기한(2분)이 지난 일감은
+다시 집힐 수 있고, 그때 `attempts` 가 올라 옛 주인의 결과 보고는 거절된다. 결과 보고는 멱등이다
+— 같은 주인이 같은 결과를 두 번 보내도 한 번 끝난 것으로 본다.
+"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Any
+
+from django.db.models import F, Q
+from sandcorp_kit.core.clock import now
+from sandcorp_kit.core.errors import Conflict, InvalidArgs, NotFound
+from sandcorp_kit.core.lease import held
+from sandcorp_kit.core.transitions import (
+    DONE,
+    FAILED,
+    LEASED,
+    NEEDS_HUMAN,
+    NOW,
+    OPEN,
+    Edge,
+    StateMachine,
+)
+
+from connector.models import Job
+
+LEASE = timedelta(minutes=2)
+BATCH = 20
+S = Job.Status
+
+MACHINE = StateMachine(
+    Job,
+    kinds={
+        S.OPEN: OPEN,
+        S.LEASED: LEASED,
+        S.WRITING: LEASED,
+        S.DONE: DONE,
+        S.FAILED: FAILED,
+        S.MISMATCH: NEEDS_HUMAN,
+        S.CLOSED: DONE,
+    },
+    initial=[S.OPEN],
+    edges={
+        "claim": Edge([S.OPEN], S.LEASED),
+        "retake": Edge([S.LEASED, S.WRITING], S.LEASED, where=Q(locked_until__lt=NOW)),
+        # 쓰기 직전 확인: 아직 기한 안이고 닫히지 않았을 때만 쓴다
+        "begin": Edge([S.LEASED], S.WRITING, where=Q(locked_until__gte=NOW)),
+        "release": Edge([S.LEASED, S.WRITING], S.OPEN),  # 엑셀 사용 중·읽기 전용 — 다시 대기
+        "finish": Edge([S.LEASED, S.WRITING], S.DONE),
+        "fail": Edge([S.LEASED, S.WRITING], S.FAILED),
+        "mismatch": Edge([S.WRITING], S.MISMATCH),
+        "close": Edge([S.OPEN, S.LEASED], S.CLOSED),  # 「엑셀에 직접 넣음」— 쓰기 직전 확인 전만
+    },
+)
+OUTCOMES = {
+    "done": ("finish", S.DONE),
+    "failed": ("fail", S.FAILED),
+    "mismatch": ("mismatch", S.MISMATCH),
+    "wait": ("release", S.OPEN),
+}
+
+
+class NotOwner(Conflict):
+    """집은 기한이 지났거나 다른 도우미가 다시 집은 일감."""
+
+    code = "not_owner"
+
+
+def create(kind: str, payload: dict[str, Any] | None = None) -> Job:
+    job = Job(kind=kind, payload=payload or {})
+    MACHINE.check_initial(Job.Status.OPEN, job)
+    job.save(force_insert=True)
+    return job
+
+
+def claim() -> list[Job]:
+    """문맥 테넌트의 대기 일감(과 기한 지난 집힌 일감)을 집는다."""
+    until = now() + LEASE
+    taken: list[str] = []
+    candidates = Job.objects.filter(
+        Q(status=S.OPEN) | Q(status__in=(S.LEASED, S.WRITING), locked_until__lt=now())
+    ).values_list("pk", "status")[:BATCH]
+    for pk, status in candidates:
+        edge = "claim" if status == S.OPEN else "retake"
+        if MACHINE.transition(
+            Job.objects, pk, edge, locked_until=until, attempts=F("attempts") + 1
+        ):
+            taken.append(pk)
+            if status == S.WRITING:  # 쓰는 중 기한이 지났다 — 결과 모름, 다음은 id 로 대조부터
+                job = Job.objects.get(pk=pk)
+                job.payload = {**job.payload, "resume": True}
+                job.save(update_fields=["payload"])
+    return list(Job.objects.filter(pk__in=taken))
+
+
+def _get(job_id: str) -> Job:
+    job = Job.objects.filter(pk=job_id).first()
+    if job is None:
+        raise NotFound("일감이 없다")
+    return job
+
+
+def begin(job_id: str, attempt: int) -> Job:
+    """쓰기 직전 확인. 닫혔거나 기한이 지난 일감이면 `NotOwner` — 도우미는 쓰지 않는다."""
+    job = _get(job_id)
+    if job.status == S.WRITING and job.attempts == attempt:
+        return job
+    if not MACHINE.transition(Job.objects, job_id, "begin", guard=held(Q(attempts=attempt))):
+        raise NotOwner("닫혔거나 집은 기한이 지난 일감이다")
+    job.refresh_from_db()
+    return job
+
+
+def report(job_id: str, attempt: int, outcome: str, result: dict[str, Any]) -> Job:
+    """결과 보고. `attempt` 는 집을 때 받은 표지 — 기한이 지나 남이 다시 집었으면 거절."""
+    if outcome not in OUTCOMES:
+        raise InvalidArgs(f"결과는 {', '.join(OUTCOMES)} 중 하나다")
+    job = _get(job_id)
+    edge, target = OUTCOMES[outcome]
+    if job.status == target and job.attempts == attempt and job.result == result:
+        return job  # 같은 보고를 다시 보냈다
+    fields: dict[str, Any] = {"result": result}
+    if target != S.OPEN:
+        fields["done_at"] = now()
+    if not MACHINE.transition(Job.objects, job_id, edge, guard=held(Q(attempts=attempt)), **fields):
+        raise NotOwner("집은 기한이 지났거나 이미 끝난 일감이다")
+    job.refresh_from_db()
+    return job
+
+
+def close(job_id: str) -> bool:
+    """아직 쓰기 직전 확인 전인 일감을 닫는다. 쓰는 중이거나 이미 끝났으면 False."""
+    return bool(MACHINE.transition(Job.objects, job_id, "close", done_at=now()))

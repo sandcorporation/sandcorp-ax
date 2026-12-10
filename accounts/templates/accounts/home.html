@@ -1,0 +1,18 @@
+{% extends "web/base.html" %}
+{% block main %}
+<h1>AX</h1>
+{% if not request.user.is_authenticated %}
+<p><a href="{{ login_url|default:'/kit/auth/social/sandcorp/start/' }}">로그인</a></p>
+{% else %}
+{% if invites %}<h2>받은 초대</h2>
+<ul aria-label="받은 초대">{% for i in invites %}<li>{{ i.tenant.name }} · {{ i.get_role_display }}
+<form method="post" action="{% url 'accounts:accept_invite' invite_id=i.pk %}" class="inline">{% csrf_token %}<button type="submit" aria-label="{{ i.tenant.name }} 초대 받아들이기">받아들이기</button></form></li>{% endfor %}</ul>
+{% endif %}
+{% if tenants %}
+<ul>{% for t in tenants %}<li><a href="{% url 'intake:inbox' slug=t.slug %}">{{ t.name }}</a></li>{% endfor %}</ul>
+{% elif not invites %}
+<p>들어갈 수 있는 고객사가 없습니다.</p>
+{% endif %}
+{% if operator %}<p><a href="{% url 'accounts:ops_tenants' %}">테넌트 관리</a></p>{% endif %}
+{% endif %}
+{% endblock %}

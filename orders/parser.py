@@ -1,0 +1,1323 @@
+"""카톡 주문 글 → 초안: 규칙 기반 해석기(AI 호출 없음, 결정적).
+
+시제품(parser.js)을 그대로 옮겼다. 원칙: 하나로 안 정해지면 추측하지 않고 비운 뒤 까닭을 남긴다.
+단가는 참고만 한다. 거래처·품목·별칭·환산·애매한 말은 코드가 아니라 테넌트 기준 자료
+(`Reference`)로 받는다.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import asdict, dataclass, field, replace
+from datetime import date, timedelta
+from typing import Any, Literal, TypedDict
+
+Kind = Literal["order", "change", "cancel", "inquiry", "other"]
+KIND_LABEL: dict[str, str] = {
+    "order": "새 주문",
+    "change": "기존 주문 변경",
+    "cancel": "기존 주문 취소",
+    "inquiry": "기존 주문 확인 요청",
+    "other": "주문 아님",
+}
+SOURCES = ("카톡", "전화", "영업")
+CANCELLED = "취소"
+
+type Number = int | float
+
+
+def _n(value: Number) -> Number:
+    """정수로 떨어지는 값은 int 로(시제품의 JS 수와 같은 글자로 보이게)."""
+    return int(value) if float(value).is_integer() else value
+
+
+def number(value: object) -> Number:
+    """Decimal·문자열 수 → 해석기 수(정수면 int)."""
+    return _n(_num(value))
+
+
+def _num(value: object) -> float:
+    if isinstance(value, bool) or value is None or value == "":
+        return 0.0
+    try:
+        return float(str(value))
+    except ValueError:
+        return float("nan")
+
+
+# ── 기준 자료 ────────────────────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Customer:
+    code: str
+    name: str
+    kind: str
+    village: str
+    contact: str
+    phone: str
+    sales: str
+
+    @property
+    def base(self) -> str:
+        return re.sub(r"\(.*?\)", "", self.name).strip()
+
+
+@dataclass(frozen=True)
+class Pack:
+    per: int
+    piece: str
+
+
+@dataclass(frozen=True)
+class Product:
+    code: str
+    name: str
+    spec: str
+    unit: str
+    price: int | None = None
+    aliases: tuple[str, ...] = ()
+    pack: Pack | None = None
+
+
+@dataclass(frozen=True)
+class Vague:
+    pattern: str
+    candidates: tuple[str, ...]
+    why: str
+
+    @property
+    def regex(self) -> re.Pattern[str]:
+        return re.compile(self.pattern)
+
+
+@dataclass(frozen=True)
+class Alias:
+    word: str
+    code: str
+
+
+@dataclass(frozen=True)
+class Reference:
+    """테넌트 하나의 기준 자료."""
+
+    customers: tuple[Customer, ...] = ()
+    products: tuple[Product, ...] = ()
+    vague: tuple[Vague, ...] = ()
+
+    def customer(self, code: str | None) -> Customer | None:
+        return next((c for c in self.customers if c.code == code), None)
+
+    def product(self, code: str | None) -> Product | None:
+        return next((p for p in self.products if p.code == code), None)
+
+    def pack(self, code: str | None) -> Pack | None:
+        found = self.product(code)
+        return found.pack if found else None
+
+    @property
+    def aliases(self) -> list[Alias]:
+        found = [Alias(word, p.code) for p in self.products for word in p.aliases]
+        return sorted(found, key=lambda a: -len(a.word))
+
+
+# ── 초안·장부 자료 ────────────────────────────────────────────────────────────────────────
+
+
+@dataclass
+class CustomerPick:
+    code: str | None
+    candidates: list[str] = field(default_factory=list)
+    reason: str = ""
+    warn: str = ""
+
+
+@dataclass
+class Line:
+    raw: str = ""
+    code: str | None = None
+    item_cands: list[str] = field(default_factory=list)
+    item_reason: str = ""
+    qty_raw: Number | None = None
+    unit_raw: str | None = None
+    qty: Number | None = None
+    unit: str | None = None
+    unit_flag: str = ""
+    conversion: str = ""
+    price: Number | None = None
+    qty_reason: str = ""
+    from_qty: str = ""
+    dup_ok: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Row:
+    """장부(주문운영 쪽 엑셀 + 아직 안 쓰인 확인 주문) 한 줄."""
+
+    id: str
+    received_at: str
+    by: str = ""
+    source: str = ""
+    customer_name: str = ""
+    customer_code: str | None = None
+    customer_cands: list[str] = field(default_factory=list)
+    item_raw: str = ""
+    code: str | None = None
+    qty: Number = 0
+    unit: str = ""
+    price: Number | None = None
+    delivery_date: str = ""
+    shipped: bool = False
+    status: str = "정상"
+    check: str = ""
+    note: str = ""
+    original: str = ""
+    driver: str = ""
+    seq: str = ""
+    at: str = ""
+    printed: bool = False
+    alert: str = ""
+
+
+@dataclass
+class Link:
+    id: str
+    summary: str
+    code: str | None
+    by: str
+
+
+@dataclass
+class PastOrder:
+    id: str
+    code: str
+    qty: Number
+    unit: str
+    date: str
+    summary: str
+
+
+@dataclass
+class Handoff:
+    to: str
+    reason: str
+
+
+@dataclass
+class HandoffRecord:
+    at: str
+    to: str
+    customer: str
+    text: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class UnitMemo:
+    unit: str
+    ratio: Number
+
+
+@dataclass
+class Consult:
+    needed: bool = False
+    reason: str = ""
+
+
+@dataclass
+class Draft:
+    original: str
+    text: str
+    sender: str
+    at: str
+    date: str
+    kind: Kind
+    kind_reason: str
+    customer: CustomerPick
+    lines: list[Line] = field(default_factory=list)
+    delivery_date: str = ""
+    date_flag: str = ""
+    note: str = ""
+    ref_past: bool = False
+    past_orders: list[PastOrder] = field(default_factory=list)
+    mentioned_codes: list[str] = field(default_factory=list)
+    mentioned_qtys: list[str] = field(default_factory=list)
+    links: list[Link] = field(default_factory=list)
+    selected_links: list[str] = field(default_factory=list)
+    link_note: str = ""
+    dup_warn: list[str] = field(default_factory=list)
+    consult: Consult = field(default_factory=Consult)
+    photo: bool = False
+    handoffs: list[Handoff] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    source: str = "카톡"
+    more: bool = False
+    unit_memory: dict[str, UnitMemo] = field(default_factory=dict)
+
+
+@dataclass
+class State:
+    ledger: list[Row] = field(default_factory=list)
+    handoffs: list[HandoffRecord] = field(default_factory=list)
+    seq: int = 0
+    unit_memory: dict[str, UnitMemo] = field(default_factory=dict)
+
+
+class Missing(TypedDict):
+    field: str
+    msg: str
+
+
+class MissingFields(ValueError):
+    def __init__(self, missing: Sequence[Missing]) -> None:
+        self.missing = list(missing)
+        super().__init__("빈 칸: " + ", ".join(m["msg"] for m in missing))
+
+
+# ── 도움 함수 ────────────────────────────────────────────────────────────────────────────
+
+
+def norm(value: str | None) -> str:
+    return re.sub(r"\s+", "", value or "").lower()
+
+
+def customer_label(c: Customer | None) -> str:
+    return f"{c.name} · {c.village} · {c.phone}" if c else ""
+
+
+def product_label(p: Product | None) -> str:
+    return f"{p.code} {p.name} {p.spec}/{p.unit}" if p else ""
+
+
+def add_days(ymd: str, n: int) -> str:
+    return (date.fromisoformat(ymd) + timedelta(days=n)).isoformat()
+
+
+def _weekday(ymd: str) -> int:
+    """일요일 0 … 토요일 6(JS getUTCDay)."""
+    return (date.fromisoformat(ymd).weekday() + 1) % 7
+
+
+def md(ymd: str) -> str:
+    return f"{int(ymd[5:7])}/{int(ymd[8:10])}" if ymd else ""
+
+
+def match_customers(ref: Reference, name: str) -> list[Customer]:
+    n = re.sub(r"(씨|님|사장님|사장)$", "", norm(name))
+    if not n:
+        return []
+    hits = [c for c in ref.customers if n in (norm(c.name), norm(c.base), norm(c.contact))]
+    if not hits:
+        hits = [c for c in ref.customers if norm(c.name).startswith(n) and len(n) >= 2]
+    return hits
+
+
+def resolve_customer(ref: Reference, name: str) -> CustomerPick:
+    hits = match_customers(ref, name)
+    if len(hits) == 1:
+        return CustomerPick(hits[0].code)
+    if not hits:
+        reason = f"「{name}」은 거래처 목록에 없음" if name else "보낸 사람이 없음"
+        return CustomerPick(None, [], reason)
+    warn = ""
+    if len({h.phone for h in hits}) < len(hits):
+        warn = "후보끼리 전화번호가 같음 — 거래처 중복 등록 의심"
+    elif len({h.village for h in hits}) < len(hits):
+        warn = "후보끼리 마을이 같음 — 전화번호로 구분"
+    return CustomerPick(
+        None, [h.code for h in hits], f"「{name}」 동명 {len(hits)}곳 — 마을·전화로 고르세요", warn
+    )
+
+
+# ── 수량 ─────────────────────────────────────────────────────────────────────────────────
+
+_NATIVE_TENS = {
+    "열": 10, "스물": 20, "스무": 20, "서른": 30, "마흔": 40,
+    "쉰": 50, "예순": 60, "일흔": 70, "여든": 80, "아흔": 90,
+}  # fmt: skip
+_NATIVE_ONES = {
+    "한": 1, "하나": 1, "두": 2, "둘": 2, "세": 3, "셋": 3, "석": 3, "네": 4, "넷": 4, "넉": 4,
+    "다섯": 5, "여섯": 6, "일곱": 7, "여덟": 8, "아홉": 9,
+}  # fmt: skip
+_SINO = {"일": 1, "이": 2, "삼": 3, "사": 4, "오": 5, "육": 6, "칠": 7, "팔": 8, "구": 9}
+_SINO_UNIT = {"십": 10, "백": 100, "천": 1000}
+UNIT_ALIAS = {
+    "포": "포", "포대": "포", "개": "개", "묶음": "묶음", "단": "묶음", "롤": "롤", "병": "병",
+    "봉": "봉", "봉지": "봉", "박스": "박스", "상자": "박스", "통": "통",
+}  # fmt: skip
+_TENS = "열|스물|스무|서른|마흔|쉰|예순|일흔|여든|아흔"
+_ONES = "다섯|여섯|일곱|여덟|아홉|하나|한|두|둘|세|셋|석|네|넷|넉"
+_UNITS = "포대|포|묶음|개|단|롤|병|봉지|봉|박스|상자|통"
+_QTY = re.compile(
+    rf"(\d[\d,]*)\s?({_UNITS})?(?![\d])"
+    rf"|(?<![가-힣])((?:{_TENS})(?:{_ONES})?|(?:{_ONES}))\s?({_UNITS})"
+    rf"|(?<![가-힣])([일이삼사오육칠팔구십백천]+)\s?({_UNITS})"
+)
+
+
+@dataclass(frozen=True)
+class Qty:
+    value: int
+    unit: str | None
+    raw: str
+    index: int
+    end: int
+
+
+def _sino(s: str) -> int:
+    total = cur = 0
+    for ch in s:
+        if ch in _SINO:
+            cur = _SINO[ch]
+        elif ch in _SINO_UNIT:
+            total += (cur or 1) * _SINO_UNIT[ch]
+            cur = 0
+    return total + cur
+
+
+def _native(s: str) -> int:
+    value = 0
+    for tens, n in _NATIVE_TENS.items():
+        if s.startswith(tens):
+            value = n
+            s = s[len(tens) :]
+            break
+    if s:
+        value += _NATIVE_ONES.get(s, 0)
+    return value
+
+
+def find_qtys(text: str) -> list[Qty]:
+    out = []
+    for m in _QTY.finditer(text):
+        if m[1] is not None:
+            value, unit_raw = int(m[1].replace(",", "")), m[2]
+        elif m[3] is not None:
+            value, unit_raw = _native(m[3]), m[4]
+        else:
+            value, unit_raw = _sino(m[5]), m[6]
+        if not value:
+            continue
+        unit = UNIT_ALIAS[unit_raw] if unit_raw else None
+        out.append(Qty(value, unit, m[0].strip(), m.start(), m.end()))
+    return out
+
+
+# ── 품목 ─────────────────────────────────────────────────────────────────────────────────
+
+
+def find_aliases(ref: Reference, text: str) -> list[str]:
+    rest = norm(text)
+    codes: list[str] = []
+    for alias in ref.aliases:
+        if alias.word in rest:
+            if alias.code not in codes:
+                codes.append(alias.code)
+            rest = "§".join(rest.split(alias.word))
+    return codes
+
+
+@dataclass(frozen=True)
+class ItemPick:
+    code: str | None
+    cands: list[str]
+    reason: str
+
+
+def resolve_item(ref: Reference, text: str) -> ItemPick:
+    codes = find_aliases(ref, text)
+    if len(codes) == 1:
+        return ItemPick(codes[0], [], "")
+    if len(codes) > 1:
+        return ItemPick(None, codes, f"품목이 여러 개 걸림({'·'.join(codes)})")
+    t = str(text).strip()
+    for v in ref.vague:
+        found = v.regex.search(t)
+        if found:
+            word = found[0]
+            phrase_match = re.search(rf"[가-힣]*\s?{re.escape(word)}[가-힣]*", t)
+            phrase = (phrase_match[0] if phrase_match else word).strip()
+            return ItemPick(None, list(v.candidates), f"「{phrase}」 — {v.why}")
+    return ItemPick(None, [], f"「{t}」 — 단가표에서 찾지 못함" if t else "품목 이름이 없음")
+
+
+# ── 시간·내릴 곳 ──────────────────────────────────────────────────────────────────────────
+
+_NOTES = [
+    re.compile(
+        r"(오늘|내일|모레|글피|이번 ?주|다음 ?주|[월화수목금토일]요일|[월화수목금토일]욜)\s*"
+        r"(오전|오후|아침|저녁|점심)?\s*(중|까지|전에|안에|에)?\s*(꼭)?"
+    ),
+    re.compile(r"(오전|오후|아침|저녁|점심)\s*(\d{1,2}시)?\s*(중|까지|전에|쯤)?"),
+    re.compile(r"\d{1,2}시\s*(까지|전에|쯤|이전|이후)?"),
+    re.compile(r"급하진 ?않(음|아|아요)?|급해(요)?|급함|급히"),
+    re.compile(r"[가-힣]+\s*(앞|옆|뒤)에"),
+    re.compile(r"(밭|하우스|창고|논|마을회관|회관|집)(으로|앞으로)"),
+]
+_DAY = {"일": 0, "월": 1, "화": 2, "수": 3, "목": 4, "금": 5, "토": 6}
+
+
+def extract_note(text: str) -> str:
+    hits: list[tuple[str, int, int]] = []
+    for regex in _NOTES:
+        for m in regex.finditer(text):
+            s = m[0].strip()
+            if s and not any(start <= m.start() < end for _, start, end in hits):
+                hits.append((s, m.start(), m.end()))
+    hits.sort(key=lambda h: h[1])
+    return ", ".join(h[0] for h in hits)
+
+
+def delivery_from(text: str, base: str) -> tuple[str, str]:
+    m = re.search(r"(오늘|내일|모레|글피)|([월화수목금토일])(요일|욜)", text)
+    if not m:
+        return add_days(base, 1), "날짜 말이 없어 다음날로 채움"
+    if m[1]:
+        return add_days(base, {"오늘": 0, "내일": 1, "모레": 2, "글피": 3}[m[1]]), ""
+    return add_days(base, (_DAY[m[2]] - _weekday(base) + 7) % 7), ""
+
+
+# ── 카톡 붙여넣기 정리(PC 카톡 복사 형식) ─────────────────────────────────────────────────
+
+_DATE_LINE = re.compile(r"^-+\s*(\d{4})년 (\d{1,2})월 (\d{1,2})일.*-+\s*$")
+_HEAD = re.compile(r"^\[([^\]]+)\]\s*\[(오전|오후)\s*(\d{1,2}):(\d{2})\]\s?")
+_HEAD_MOBILE = re.compile(
+    r"^(\d{4})\.\s?(\d{1,2})\.\s?(\d{1,2})\.?\s(오전|오후)\s(\d{1,2}):(\d{2}),\s*([^:]+?)\s:\s?"
+)
+
+
+def _to24(ap: str, h: str, mi: str) -> str:
+    hh = int(h) % 12 + (12 if ap == "오후" else 0)
+    return f"{hh:02d}:{mi}"
+
+
+@dataclass(frozen=True)
+class Pasted:
+    text: str
+    sender: str | None
+    senders: list[str]
+    date: str | None
+    time: str | None
+
+
+def clean_paste(raw: str) -> Pasted:
+    senders: list[str] = []
+    day = time = None
+    body: list[str] = []
+    for line in (raw or "").replace("\r", "").split("\n"):
+        if m := _DATE_LINE.match(line):
+            day = f"{m[1]}-{int(m[2]):02d}-{int(m[3]):02d}"
+            continue
+        if m := _HEAD.match(line):
+            senders.append(m[1].strip())
+            time = _to24(m[2], m[3], m[4])
+            line = line[len(m[0]) :]
+        elif m := _HEAD_MOBILE.match(line):
+            day = f"{m[1]}-{int(m[2]):02d}-{int(m[3]):02d}"
+            time = _to24(m[4], m[5], m[6])
+            senders.append(m[7].strip())
+            line = line[len(m[0]) :]
+        line = re.sub(r"^>\s?", "", line)
+        if line.strip():
+            body.append(line.strip())
+    uniq = list(dict.fromkeys(senders))
+    return Pasted("\n".join(body), uniq[0] if uniq else None, uniq, day, time)
+
+
+def split_paste(raw: str) -> list[str]:
+    """여러 메시지를 보낸 사람·시각으로 나눈다. 같은 사람이 10분 안에 이어 보낸 것은 하나."""
+
+    @dataclass
+    class Chunk:
+        who: str
+        minute: int
+        header: str
+        lines: list[str]
+
+    chunks: list[Chunk] = []
+    header = ""
+    cur: Chunk | None = None
+    for line in (raw or "").replace("\r", "").split("\n"):
+        if _DATE_LINE.match(line):
+            header, cur = line, None
+            continue
+        if m := _HEAD.match(line):
+            minute = int(_to24(m[2], m[3], m[4])[:2]) * 60 + int(m[4])
+            who = m[1].strip()
+            if cur is None or cur.who != who or minute - cur.minute > 10:
+                cur = Chunk(who, minute, header, [])
+                chunks.append(cur)
+            cur.minute = minute
+            cur.lines.append(line)
+        elif cur is not None:
+            cur.lines.append(line)
+        elif line.strip():
+            return [raw]
+    if len(chunks) < 2:
+        return [raw]
+    return [(c.header + "\n" if c.header else "") + "\n".join(c.lines).strip() for c in chunks]
+
+
+# ── 처리 종류 ────────────────────────────────────────────────────────────────────────────
+
+RE_CANCEL = re.compile(r"취소|안 ?가져와도|안 ?보내도|필요 ?없|빼 ?(줘|주세요|주셔)")
+RE_CHANGE = re.compile(r"말고|바꿔|변경|(으로|로) ?(해|바꿔) ?(줘|주세요|주셔)")
+RE_INQUIRY = re.compile(
+    r"안 ?왔|아직|왔네|만 ?왔|했잖|오는 ?거|라던데|덜 ?왔|모자라|빠졌|맞지\?|맞아\?"
+)
+RE_OTHER = re.compile(r"계산서|잔액|외상|입금|결제|단가|명세서")
+RE_CONSULT = re.compile(
+    r"쳐도 ?되|뿌려도|줘도 ?되|섞어도|희석|몇 ?배|약 ?있어|무슨 ?약|어떤 ?약|효과 ?있|병 ?걸|증상"
+    r"|노래|반점|시들|말라"
+)
+RE_PHOTO = re.compile(r"\((사진|이미지)[^)]*\)|\[(사진|이미지)[^\]]*\]|^사진$", re.MULTILINE)
+RE_PAST = re.compile(r"저번|지난번|전에 ?(거|꺼|것)|같은 ?(거|걸|것)|그 ?약|그거|늘 ?하던|하던 ?거")
+RE_MORE = re.compile(
+    r"하나 ?더|더 ?(갖다|가져|보내|줘|주세요|주셔)|추가 ?(로|주문|해)|또 ?(갖다|가져|보내|줘)"
+)
+
+
+def _no_photo(text: str) -> str:
+    return RE_PHOTO.sub("", text, count=1)
+
+
+def decide_kind(text: str, qtys: list[Qty], items: list[str]) -> tuple[Kind, str]:
+    if RE_CANCEL.search(text):
+        return "cancel", "「취소」 등 취소 말"
+    if RE_CHANGE.search(text):
+        return "change", "「말고」「바꿔」 등 변경 말"
+    if RE_INQUIRY.search(text):
+        return "inquiry", "이미 받은·보낸 주문을 묻는 말"
+    body = _no_photo(text)
+    if any(q.unit for q in qtys) or (qtys and items):
+        return "order", "품목·수량"
+    if RE_OTHER.search(body):
+        return "other", "계산서·단가 등 주문 밖 내용"
+    if RE_CONSULT.search(body) or RE_PHOTO.search(text):
+        return "other", "문의만 있음"
+    if items:
+        return "order", "품목"
+    return "other", "주문 내용을 찾지 못함"
+
+
+# ── 장부 ─────────────────────────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class SheetLine:
+    """주문운영 쪽 엑셀 한 줄(원문 그대로, 단위 칸 없음)."""
+
+    id: str
+    date: str
+    by: str
+    customer: str
+    item: str
+    qty: Number
+    price: Number | None
+    shipped: bool
+    note: str
+    source: str = "장부"
+
+
+def sheet_rows(ref: Reference, lines: Iterable[SheetLine]) -> list[Row]:
+    rows = []
+    for line in lines:
+        cust = resolve_customer(ref, line.customer)
+        rows.append(
+            Row(
+                id=line.id,
+                received_at=line.date,
+                by=line.by,
+                source=line.source,
+                customer_name=line.customer,
+                customer_code=cust.code,
+                customer_cands=list(cust.candidates),
+                item_raw=line.item,
+                code=resolve_item(ref, line.item).code,
+                qty=line.qty,
+                price=line.price,
+                shipped=line.shipped,
+                note=line.note,
+            )
+        )
+    return rows
+
+
+def row_customer_label(ref: Reference, row: Row) -> str:
+    c = ref.customer(row.customer_code)
+    if c:
+        return c.name
+    return f"{row.customer_name} (거래처 미확정)" if row.customer_cands else row.customer_name
+
+
+def row_item_label(ref: Reference, row: Row) -> str:
+    p = ref.product(row.code)
+    return f"{p.name} {p.spec}" if p else row.item_raw
+
+
+def row_summary(ref: Reference, row: Row) -> str:
+    qty = f"{_n(row.qty)}{row.unit or ''}"
+    st = " [취소]" if row.status == CANCELLED else " [출고]" if row.shipped else " [미출고]"
+    who, what = row_customer_label(ref, row), row_item_label(ref, row)
+    return f"{md(row.received_at)} {who} · {what} {qty}{st}"
+
+
+def row_origin(row: Row) -> str:
+    when = f"{md(row.at[:10])} {row.at[11:16]}".strip() if row.at else md(row.received_at)
+    return f"{when} · {row.source or ''} · 입력 {row.by or '?'}"
+
+
+def _strip_honorific(s: str) -> str:
+    return re.sub(r"(씨|님)$", "", s)
+
+
+def customer_rows(draft: Draft, ledger: Sequence[Row]) -> list[Row]:
+    code = draft.customer.code
+    pool = [code] if code else draft.customer.candidates
+    name_key = _strip_honorific(norm(draft.sender))
+
+    def hit(r: Row) -> bool:
+        if r.customer_code and r.customer_code in pool:
+            return True
+        if not r.customer_code and any(c in pool for c in r.customer_cands):
+            return True
+        return bool(
+            not code
+            and not pool
+            and name_key
+            and _strip_honorific(norm(r.customer_name)) == name_key
+        )
+
+    return [r for r in ledger if hit(r)]
+
+
+def _newest_first(rows: Iterable[Row]) -> list[Row]:
+    return sorted(rows, key=lambda r: r.received_at, reverse=True)
+
+
+def refresh_links(ref: Reference, draft: Draft, ledger: Sequence[Row]) -> Draft:
+    """변경·취소·확인 요청에 이을 기존 주문."""
+    draft.links = []
+    draft.link_note = ""
+    if draft.kind not in ("change", "cancel", "inquiry"):
+        draft.selected_links = []
+        return draft
+    rows = [r for r in customer_rows(draft, ledger) if r.status != CANCELLED]
+    if draft.kind != "inquiry":
+        rows = [r for r in rows if not r.shipped]
+    picked = rows
+    if draft.mentioned_codes:
+        mentioned = [r for r in rows if r.code in draft.mentioned_codes]
+        if mentioned:
+            picked = mentioned
+        elif rows:
+            draft.link_note = "말한 품목과 맞는 주문이 없어 이 거래처 주문을 모두 보임"
+    picked = _newest_first(picked)
+    draft.links = [Link(r.id, row_summary(ref, r), r.code, r.by) for r in picked]
+    if not draft.links:
+        draft.link_note = (
+            "이 거래처의 장부 주문이 없음"
+            if draft.kind == "inquiry"
+            else "연결할 미출고 주문이 없음"
+        )
+    groups: dict[str, list[Row]] = {}
+    for r in picked:
+        if r.code:
+            groups.setdefault(r.code, []).append(r)
+    draft.dup_warn = [
+        f"{row_item_label(ref, g[0])} {len(g)}줄(입력: {'·'.join(r.by for r in g)}, "
+        f"합계 {_n(sum(_num(r.qty) for r in g))}) — 중복 등록 의심"
+        for g in groups.values()
+        if len(g) > 1
+    ]
+    keep = [i for i in draft.selected_links if any(link.id == i for link in draft.links)]
+    if keep:
+        draft.selected_links = keep
+    else:
+        draft.selected_links = [draft.links[0].id] if len(draft.links) == 1 else []
+    return draft
+
+
+def past_orders(ref: Reference, draft: Draft, ledger: Sequence[Row]) -> list[PastOrder]:
+    seen: set[str] = set()
+    out = []
+    for r in _newest_first(
+        x for x in customer_rows(draft, ledger) if x.status != CANCELLED and x.code
+    ):
+        if r.code is None or r.code in seen:
+            continue
+        seen.add(r.code)
+        out.append(PastOrder(r.id, r.code, r.qty, r.unit, r.received_at, row_summary(ref, r)))
+        if len(out) == 3:
+            break
+    return out
+
+
+# ── 같은 주문이 장부에 이미 있나 ──────────────────────────────────────────────────────────
+
+
+def _day_diff(a: str, b: str) -> int:
+    return abs((date.fromisoformat(a) - date.fromisoformat(b)).days)
+
+
+def qty_keys(ref: Reference, qty: object, unit: str | None, code: str | None) -> list[str]:
+    """비교용 수량 열쇠: 단가표 단위 수량은 숫자만, 묶음 품목은 낱개로 적힌 것도 묶음으로."""
+    p, pk, n = ref.product(code), ref.pack(code), _num(qty)
+    if not p or not n > 0:
+        return []
+    out = []
+    if not unit or unit == p.unit:
+        out.append(str(_n(n)))
+    if pk and (not unit or unit == pk.piece) and n % pk.per == 0:
+        out.append(str(_n(n / pk.per)))
+    if unit and unit != p.unit and not (pk and unit == pk.piece):
+        out.append(f"{_n(n)}{unit}")
+    return out
+
+
+@dataclass(frozen=True)
+class DupRow:
+    id: str
+    summary: str
+    origin: str
+
+
+@dataclass(frozen=True)
+class Duplicate:
+    line: int
+    rows: list[DupRow]
+
+
+def find_duplicates(ref: Reference, draft: Draft, ledger: Sequence[Row] | None) -> list[Duplicate]:
+    code = draft.customer.code
+    if draft.kind != "order" or not code or not ledger or draft.more:
+        return []
+    out = []
+    for i, line in enumerate(draft.lines):
+        keys = qty_keys(ref, line.qty, line.unit, line.code)
+        if not line.code or not keys:
+            continue
+        rows = [
+            r
+            for r in ledger
+            if r.status != CANCELLED
+            and r.code == line.code
+            and (r.customer_code == code or (not r.customer_code and code in r.customer_cands))
+            and r.received_at
+            and _day_diff(r.received_at, draft.date) <= 1
+            and any(k in keys for k in qty_keys(ref, r.qty, r.unit, r.code))
+        ]
+        if rows:
+            out.append(
+                Duplicate(i, [DupRow(r.id, row_summary(ref, r), row_origin(r)) for r in rows])
+            )
+    return out
+
+
+# ── 단위 ─────────────────────────────────────────────────────────────────────────────────
+
+
+def unit_key(customer: str, code: str | None, unit_raw: str | None) -> str:
+    return f"{customer}|{code}|{unit_raw}"
+
+
+def _remembered(line: Line, draft: Draft | None) -> UnitMemo | None:
+    if draft is None or not draft.unit_memory or not draft.customer.code:
+        return None
+    return draft.unit_memory.get(unit_key(draft.customer.code, line.code, line.unit_raw))
+
+
+def unit_issue(ref: Reference, line: Line, code: str | None) -> str:
+    p = ref.product(code)
+    if not p or not line.unit or line.unit == p.unit:
+        return ""
+    return f"단가표 {p.unit}"
+
+
+def apply_unit(ref: Reference, line: Line, draft: Draft | None = None) -> Line:
+    p = ref.product(line.code)
+    line.conversion = ""
+    line.unit_flag = ""
+    if not p or line.qty_raw is None:
+        return line
+    q, u = line.qty_raw, line.unit_raw
+    memo = _remembered(line, draft) if u and u != p.unit else None
+    if memo:
+        line.qty, line.unit = _n(q * memo.ratio), memo.unit
+        line.conversion = f"{_n(q)}{u} → {line.qty}{memo.unit} (이전에 정함)"
+        return line
+    if not u:
+        line.qty, line.unit = q, p.unit
+        line.unit_flag = f"단위 없음 — 단가표 단위({p.unit})로 채움"
+    elif u == p.unit:
+        line.qty, line.unit = q, u
+    elif p.pack and u == p.pack.piece:
+        per = p.pack.per
+        if q % per == 0:
+            line.qty, line.unit = _n(q / per), p.unit
+            line.conversion = f"{_n(q)}{u} → {line.qty}{p.unit} ({per}{u} 단위)"
+        else:
+            line.qty, line.unit = None, p.unit
+            line.conversion = f"{_n(q)}{u}는 {per}{u} 단위로 나눠지지 않음"
+    else:
+        line.qty, line.unit = q, u
+        line.unit_flag = f"단가표 단위는 {p.unit} — 환산 확인"
+    return line
+
+
+def make_line(ref: Reference, raw: str, item_text: str, q: Qty | None) -> Line:
+    item = resolve_item(ref, item_text)
+    line = Line(
+        raw=raw.strip(),
+        code=item.code,
+        item_cands=item.cands,
+        item_reason=item.reason,
+        qty_raw=q.value if q else None,
+        unit_raw=q.unit if q else None,
+        qty=q.value if q else None,
+        unit=q.unit if q else None,
+    )
+    if not q:
+        line.qty_reason = "수량이 없음"
+    return apply_unit(ref, line)
+
+
+def build_lines(ref: Reference, text: str) -> list[Line]:
+    lines = []
+    segs = [s.strip() for s in re.split(r"[\n,.;·]|그리고", _no_photo(text))]
+    for seg in filter(None, segs):
+        qs = find_qtys(seg)
+        if not qs:
+            if find_aliases(ref, seg):
+                lines.append(make_line(ref, seg, seg, None))
+            continue
+        prev = 0
+        for i, q in enumerate(qs):
+            item_text = seg[prev : q.index]
+            if not find_aliases(ref, item_text) and not any(
+                v.regex.search(item_text) for v in ref.vague
+            ):
+                after = seg[q.end : qs[i + 1].index if i + 1 < len(qs) else len(seg)]
+                if find_aliases(ref, after):
+                    item_text = after
+            lines.append(make_line(ref, seg, item_text, q))
+            prev = q.end
+    return lines
+
+
+def apply_memory(ref: Reference, draft: Draft) -> Draft:
+    """단위가 어긋난 줄 중 사람이 전에 정한 것은 그대로 채운다."""
+    for line in draft.lines:
+        if (
+            line.code
+            and line.qty_raw is not None
+            and unit_issue(ref, line, line.code)
+            and _remembered(line, draft)
+        ):
+            apply_unit(ref, line, draft)
+    return draft
+
+
+# ── 초안 ─────────────────────────────────────────────────────────────────────────────────
+
+
+def parse(
+    ref: Reference,
+    text: str,
+    *,
+    sender: str = "",
+    at: str = "",
+    source: str = "카톡",
+    ledger: Sequence[Row] = (),
+    unit_memory: dict[str, UnitMemo] | None = None,
+    today: str = "",
+) -> Draft:
+    """붙여넣은 글 하나 → 초안. `today` 는 글에 날짜가 없을 때의 접수일(YYYY-MM-DD)."""
+    pasted = clean_paste(text)
+    body_text = pasted.text
+    who = (sender or pasted.sender or "").strip()
+    if not at and pasted.date:
+        at = f"{pasted.date} {pasted.time or '00:00'}"
+    day = at[:10] or today
+    no_photo = _no_photo(body_text)
+    qtys = find_qtys(no_photo)
+    mentioned = find_aliases(ref, no_photo)
+    kind, kind_reason = decide_kind(body_text, qtys, mentioned)
+    draft = Draft(
+        original=text,
+        text=body_text,
+        sender=who,
+        at=at,
+        date=day,
+        kind=kind,
+        kind_reason=kind_reason,
+        customer=resolve_customer(ref, who),
+        ref_past=bool(RE_PAST.search(body_text)),
+        mentioned_codes=mentioned,
+        mentioned_qtys=[q.raw for q in qtys],
+        photo=bool(RE_PHOTO.search(body_text)),
+        source=source if source in SOURCES else "카톡",
+        more=bool(RE_MORE.search(body_text)),
+        unit_memory=dict(unit_memory or {}),
+    )
+    if len(pasted.senders) > 1:
+        draft.warnings.append(
+            f"보낸 사람이 여럿({'·'.join(pasted.senders)}) — 한 사람 것만 붙이세요"
+        )
+    if draft.customer.warn:
+        draft.warnings.append(draft.customer.warn)
+
+    if RE_CONSULT.search(no_photo) or (draft.photo and re.search(r"약|병|벌레|잎", body_text)):
+        m = RE_CONSULT.search(no_photo)
+        draft.consult = Consult(True, f"「{m[0]}」 — 약·재배 문의" if m else "사진 문의")
+    if draft.photo:
+        draft.warnings.append("사진은 해석하지 않음 — 원본을 붙여 두고 직접 입력")
+
+    if kind == "order":
+        draft.lines = build_lines(ref, body_text)
+        draft.delivery_date, draft.date_flag = delivery_from(body_text, day)
+        draft.note = extract_note(body_text)
+    elif kind == "change":
+        q = qtys[-1] if qtys else None
+        if mentioned:
+            item_text = body_text
+        else:
+            found = re.search(r"[가-힣]*비닐|[가-힣]*약|[가-힣]*비료", body_text)
+            item_text = found[0] if found else ""
+        line = make_line(ref, body_text, item_text, q)
+        line.from_qty = qtys[0].raw if len(qtys) > 1 else ""
+        draft.lines = [line]
+        draft.note = extract_note(body_text)
+    elif kind == "inquiry":
+        draft.note = extract_note(body_text)
+    if kind == "other":
+        if re.search(r"계산서|잔액|외상|입금|결제|명세서", no_photo):
+            draft.handoffs.append(Handoff("경리", "계산서·잔액 문의"))
+        if "단가" in no_photo:
+            c = ref.customer(draft.customer.code)
+            draft.handoffs.append(
+                Handoff(
+                    f"담당영업({c.sales})" if c else "담당영업",
+                    "단가 문의 — 접수에서 확정하지 않음",
+                )
+            )
+    if draft.consult.needed:
+        draft.handoffs.append(Handoff("상담팀", draft.consult.reason))
+    if draft.ref_past:
+        draft.past_orders = past_orders(ref, draft, ledger)
+    refresh_links(ref, draft, ledger)
+    apply_memory(ref, draft)
+    return draft
+
+
+def set_customer(ref: Reference, draft: Draft, code: str | None, ledger: Sequence[Row]) -> Draft:
+    """거래처를 고른 뒤 다시 계산."""
+    draft.customer = CustomerPick(
+        code or None,
+        [] if code else draft.customer.candidates,
+        "" if code else draft.customer.reason,
+        draft.customer.warn,
+    )
+    apply_memory(ref, draft)
+    if draft.ref_past:
+        draft.past_orders = past_orders(ref, draft, ledger)
+    return refresh_links(ref, draft, ledger)
+
+
+def set_kind(ref: Reference, draft: Draft, kind: Kind, ledger: Sequence[Row]) -> Draft:
+    draft.kind = kind
+    if kind in ("order", "change") and not draft.lines:
+        draft.lines = [Line()]
+    if kind == "order" and not draft.delivery_date:
+        draft.delivery_date, draft.date_flag = delivery_from(draft.text, draft.date)
+    return refresh_links(ref, draft, ledger)
+
+
+# ── 확인 전 검사 ─────────────────────────────────────────────────────────────────────────
+
+
+def validate(ref: Reference, draft: Draft, ledger: Sequence[Row] | None = None) -> list[Missing]:
+    """빈 칸. `ledger` 를 주면 장부 중복까지 본다(화면·확인은 늘 준다)."""
+    miss: list[Missing] = []
+    if draft.kind != "other" and not draft.customer.code:
+        miss.append({"field": "customer", "msg": "거래처"})
+    if draft.kind == "order":
+        if not draft.lines:
+            miss.append({"field": "lines", "msg": "품목 줄"})
+        for i, line in enumerate(draft.lines):
+            if not line.code:
+                miss.append({"field": f"line{i}.code", "msg": f"{i + 1}줄 품목"})
+            if not _num(line.qty) > 0:
+                miss.append({"field": f"line{i}.qty", "msg": f"{i + 1}줄 수량"})
+            if not line.unit:
+                miss.append({"field": f"line{i}.unit", "msg": f"{i + 1}줄 단위"})
+            elif issue := unit_issue(ref, line, line.code):
+                miss.append({"field": f"line{i}.unit", "msg": f"{i + 1}줄 단위({issue})"})
+        if not draft.delivery_date:
+            miss.append({"field": "deliveryDate", "msg": "배송일"})
+        if ledger is not None:
+            for dup in find_duplicates(ref, draft, ledger):
+                ok = draft.lines[dup.line].dup_ok
+                if any(r.id not in ok for r in dup.rows):
+                    miss.append(
+                        {
+                            "field": f"line{dup.line}.dup",
+                            "msg": f"{dup.line + 1}줄 장부에 같은 주문",
+                        }
+                    )
+    if draft.kind == "cancel" and not draft.selected_links:
+        miss.append({"field": "links", "msg": "취소할 기존 주문"})
+    if draft.kind == "change":
+        if len(draft.selected_links) != 1:
+            miss.append({"field": "links", "msg": "바꿀 기존 주문 1건"})
+        first = draft.lines[0] if draft.lines else None
+        if first is None or not _num(first.qty) > 0:
+            miss.append({"field": "line0.qty", "msg": "바꿀 수량"})
+        link = next(
+            (x for x in draft.links if draft.selected_links and x.id == draft.selected_links[0]),
+            None,
+        )
+        code = (first.code if first else None) or (link.code if link else None)
+        if first and (issue := unit_issue(ref, first, code)):
+            miss.append({"field": "line0.unit", "msg": f"바꿀 단위({issue})"})
+    return miss
+
+
+# ── 확인: 장부·넘길 일에 반영(새 상태를 돌려준다) ────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Confirmed:
+    state: State
+    done: list[str]
+    added: list[Row]
+    changed: list[Row]
+
+
+def confirm(ref: Reference, draft: Draft, state: State, *, by: str = "한") -> Confirmed:
+    miss = validate(ref, draft, state.ledger)
+    if miss:
+        raise MissingFields(miss)
+    ledger = [replace(r) for r in state.ledger]
+    handoffs = list(state.handoffs)
+    unit_memory = dict(state.unit_memory)
+    seq = state.seq
+    today = draft.date
+    cust = ref.customer(draft.customer.code)
+    who = customer_label(cust) if cust else draft.sender
+    done: list[str] = []
+    added: list[Row] = []
+    changed: list[Row] = []
+    source = draft.source or "카톡"
+    stamp = f"{md(today)} {source}"
+
+    def add_note(row: Row, s: str) -> None:
+        row.note = f"{row.note} / {s}" if row.note else s
+
+    def after_print(row: Row, what: str) -> None:
+        """인쇄한 배차표에 있던 주문을 바꾸면 눈에 띄게 + 배차에 넘김."""
+        if not row.printed:
+            return
+        row.alert = f"인쇄 후 {what}({stamp})"
+        handoffs.append(
+            HandoffRecord(
+                draft.at, "배차", who, draft.text, f"{row.alert}: {row_summary(ref, row)}"
+            )
+        )
+        done.append(f"넘김: 배차 — {row.alert}")
+
+    def remember(line: Line, code: str | None) -> None:
+        """말 단위가 단가표와 달랐던 줄: 사람이 정한 단위·배수를 기억."""
+        p = ref.product(code)
+        if not p or not cust or not line.unit_raw or line.unit_raw == p.unit:
+            return
+        if p.pack and line.unit_raw == p.pack.piece:
+            return
+        if not _num(line.qty_raw) > 0 or line.unit != p.unit:
+            return
+        ratio = _n(_num(line.qty) / _num(line.qty_raw))
+        unit_memory[unit_key(cust.code, code, line.unit_raw)] = UnitMemo(p.unit, ratio)
+
+    def find(row_id: str) -> Row:
+        return next(r for r in ledger if r.id == row_id)
+
+    if draft.kind == "order":
+        assert cust is not None
+        for line in draft.lines:
+            seq += 1
+            remember(line, line.code)
+            row = Row(
+                id=f"K{seq}",
+                received_at=today,
+                at=draft.at or "",
+                by=by,
+                source=source,
+                customer_name=cust.name,
+                customer_code=cust.code,
+                item_raw=line.raw,
+                code=line.code,
+                qty=_n(_num(line.qty)),
+                unit=line.unit or "",
+                price=None if line.price is None else _n(line.price),
+                delivery_date=draft.delivery_date,
+                note=draft.note or "",
+                original=draft.text,
+            )
+            ledger.append(row)
+            added.append(row)
+            done.append(f"장부 추가: {row_summary(ref, row)}")
+    elif draft.kind == "cancel":
+        for row_id in draft.selected_links:
+            row = find(row_id)
+            row.status = CANCELLED
+            add_note(row, f"취소({stamp})")
+            changed.append(row)
+            done.append(f"취소: {row_summary(ref, row)} — 새 줄 없음")
+            after_print(row, "취소")
+    elif draft.kind == "change":
+        row = find(draft.selected_links[0])
+        line = draft.lines[0]
+        before = f"{_n(row.qty)}{row.unit or ''}"
+        remember(line, line.code or row.code)
+        row.qty = _n(_num(line.qty))
+        if line.unit:
+            row.unit = line.unit
+        if line.code:
+            row.code = line.code
+        add_note(row, f"변경({stamp}): {before} → {row.qty}{row.unit or ''}")
+        changed.append(row)
+        done.append(f"변경: {row_summary(ref, row)} — 새 줄 없음")
+        after_print(row, f"변경 {before} → {row.qty}{row.unit or ''}")
+    elif draft.kind == "inquiry":
+        msg = f"거래처 확인 요청({stamp}): {draft.text.replace(chr(10), ' ')}"
+        for row_id in draft.selected_links:
+            row = find(row_id)
+            row.check = f"{row.check} / {msg}" if row.check else msg
+            changed.append(row)
+            done.append(f"확인 요청 표시: {row_summary(ref, row)}")
+        reason = " / ".join(draft.dup_warn) or "기존 주문 확인 요청"
+        handoffs.append(HandoffRecord(draft.at, "접수 확인", who, draft.text, reason))
+        if not draft.selected_links:
+            done.append("넘길 일에 확인 요청 추가 (연결한 주문 없음)")
+    for h in draft.handoffs:
+        handoffs.append(HandoffRecord(draft.at, h.to, who, draft.text, h.reason))
+        done.append(f"넘김: {h.to}")
+    if draft.kind == "other" and not draft.handoffs:
+        handoffs.append(HandoffRecord(draft.at, "접수 확인", who, draft.text, "주문 아님"))
+        done.append("넘길 일에 추가")
+    return Confirmed(State(ledger, handoffs, seq, unit_memory), done, added, changed)
+
+
+# ── 배차표 ───────────────────────────────────────────────────────────────────────────────
+
+
+class DispatchRow(TypedDict):
+    id: str
+    date: str
+    driver: str
+    seq: str
+    customer: str
+    village: str
+    phone: str
+    item: str
+    qty: str
+    note: str
+    alert: str
+    cancelled: bool
+
+
+def dispatch_rows(ref: Reference, ledger: Sequence[Row], day: str) -> list[DispatchRow]:
+    """배송일별, 취소 제외(인쇄 뒤 취소된 줄은 남겨 표시)."""
+    out: list[DispatchRow] = []
+    for r in ledger:
+        if r.delivery_date != day or (r.status == CANCELLED and not r.printed):
+            continue
+        c = ref.customer(r.customer_code)
+        out.append(
+            {
+                "id": r.id,
+                "date": r.delivery_date,
+                "driver": r.driver or "",
+                "seq": r.seq or "",
+                "customer": c.name if c else r.customer_name,
+                "village": c.village if c else "",
+                "phone": c.phone if c else "",
+                "item": row_item_label(ref, r),
+                "qty": f"{_n(r.qty)}{r.unit or ''}",
+                "note": " / ".join(x for x in (r.note, r.check) if x),
+                "alert": r.alert or "",
+                "cancelled": r.status == CANCELLED,
+            }
+        )
+
+    def order(row: DispatchRow) -> tuple[str, float]:
+        return (row["driver"] or "힣", _num(row["seq"]) or 999)
+
+    return sorted(out, key=order)
+
+
+def mark_printed(ref: Reference, ledger: Sequence[Row], day: str) -> int:
+    """인쇄: 그날 배차표에 실린 줄에 표시."""
+    ids = {r["id"] for r in dispatch_rows(ref, ledger, day)}
+    for r in ledger:
+        if r.id in ids and r.status != CANCELLED:
+            r.printed = True
+    return len(ids)
+
+
+def needs_price(row: Row) -> bool:
+    """단가 미확인: 취소 안 된 줄 중 단가가 비었음."""
+    return row.status != CANCELLED and row.price is None
+
+
+# ── 자료 읽기(JSON 꼴) ───────────────────────────────────────────────────────────────────
+
+
+def reference_from_dict(data: Mapping[str, Any]) -> Reference:
+    """`{"customers": [...], "products": [...], "vague": [...]}` → Reference."""
+
+    def product(p: Mapping[str, Any]) -> Product:
+        pack = p.get("pack")
+        return Product(
+            code=str(p["code"]),
+            name=str(p["name"]),
+            spec=str(p.get("spec") or ""),
+            unit=str(p["unit"]),
+            price=int(p["price"]) if p.get("price") is not None else None,
+            aliases=tuple(str(a) for a in p.get("aliases") or ()),
+            pack=Pack(int(pack["per"]), str(pack["piece"])) if pack else None,
+        )
+
+    fields = Customer.__dataclass_fields__
+    return Reference(
+        customers=tuple(
+            Customer(**{k: str(c.get(k) or "") for k in fields}) for c in data.get("customers", [])
+        ),
+        products=tuple(product(p) for p in data.get("products", [])),
+        vague=tuple(
+            Vague(str(v["pattern"]), tuple(map(str, v.get("candidates") or ())), str(v["why"]))
+            for v in data.get("vague", [])
+        ),
+    )
+
+
+# ── 초안 저장(JSON) ──────────────────────────────────────────────────────────────────────
+
+
+def draft_to_dict(draft: Draft) -> dict[str, Any]:
+    data = asdict(draft)
+    data["unit_memory"] = {k: asdict(v) for k, v in draft.unit_memory.items()}
+    return data
+
+
+def draft_from_dict(data: Mapping[str, Any]) -> Draft:
+    d = dict(data)
+    d["customer"] = CustomerPick(**d["customer"])
+    d["lines"] = [Line(**x) for x in d.get("lines", [])]
+    d["past_orders"] = [PastOrder(**x) for x in d.get("past_orders", [])]
+    d["links"] = [Link(**x) for x in d.get("links", [])]
+    d["consult"] = Consult(**d.get("consult", {}))
+    d["handoffs"] = [Handoff(**x) for x in d.get("handoffs", [])]
+    d["unit_memory"] = {k: UnitMemo(**v) for k, v in d.get("unit_memory", {}).items()}
+    return Draft(**d)
