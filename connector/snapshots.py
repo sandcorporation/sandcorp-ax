@@ -87,6 +87,12 @@ def writable(sheet: str, key: str) -> bool:
     return not SnapshotRow.objects.filter(snapshot__sheet=sheet, key=key, mismatch=True).exists()
 
 
+def mismatches(sheet: str) -> set[str]:
+    """그 시트 마지막 사본에서 같은 id 두 줄 이상인 id 들."""
+    keys = SnapshotRow.objects.filter(snapshot__sheet=sheet, mismatch=True)
+    return set(keys.values_list("key", flat=True))
+
+
 def last_read() -> Snapshot | None:
     return Snapshot.objects.order_by("-read_at").first()
 

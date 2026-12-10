@@ -94,6 +94,8 @@ def ledger() -> tuple[list[parser.Row], set[str]]:
         if row is not None:
             rows.setdefault(key, row)
     sheet = set(rows)
+    for key in snapshots.mismatches(SHEET) & sheet:
+        rows[key].mismatch = True
     manual = writes.manual_lines()
     for line in OrderLine.objects.exclude(ref__in=manual):
         rows.setdefault(line.ref, _line_row(line))

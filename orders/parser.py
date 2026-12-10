@@ -178,6 +178,7 @@ class Row:
     at: str = ""
     printed: bool = False
     alert: str = ""
+    mismatch: bool = False  # 엑셀 사본에 같은 id 두 줄 — 그 id 로 쓰지 않는다
 
 
 @dataclass
@@ -660,7 +661,8 @@ def row_summary(ref: Reference, row: Row) -> str:
     qty = f"{_n(row.qty)}{row.unit or ''}"
     st = " [취소]" if row.status == CANCELLED else " [출고]" if row.shipped else " [미출고]"
     who, what = row_customer_label(ref, row), row_item_label(ref, row)
-    return f"{md(row.received_at)} {who} · {what} {qty}{st}"
+    dup = " [엑셀 같은 id 두 줄]" if row.mismatch else ""
+    return f"{md(row.received_at)} {who} · {what} {qty}{st}{dup}"
 
 
 def row_origin(row: Row) -> str:

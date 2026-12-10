@@ -12,6 +12,7 @@ import json
 import os
 import threading
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
@@ -116,7 +117,12 @@ class Helper:
             if e.status == 409:  # 닫혔거나(직접 넣음) 기한이 지났다 — 쓰지 않는다
                 return None
             raise
-        found = {r.id: r.row for r in self.excel.read(sheet) if r.id}
+        read = [r for r in self.excel.read(sheet) if r.id]
+        counts = Counter(r.id for r in read)
+        twice = [x["id"] for x in payload["lines"] if counts[x["id"]] > 1]
+        if twice:  # 같은 id 두 줄 — 어느 줄인지 모르니 쓰지 않는다
+            return "mismatch", {"duplicate": twice}
+        found = {r.id: r.row for r in read}
         below = self.excel.last_row(sheet)
         placed: dict[str, int] = {}
         try:

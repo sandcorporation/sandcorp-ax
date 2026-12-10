@@ -125,7 +125,7 @@ def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
                 writes.enqueue(message.pk)
     except services.AlreadyDecided:
         return HttpResponseRedirect(back, status=303)
-    except (writes.StillWriting, writes.NotOpen) as e:
+    except (writes.StillWriting, writes.NotOpen, writes.Duplicated) as e:
         return _page(request, PasteForm(), status=409, notice=str(e))
     except flows.Missing as e:
         card = flows.of(message).failed_card(message, request.POST, e)

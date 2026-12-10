@@ -13,7 +13,8 @@ from accounts.testing import Seat
 from axhelper.excel import FakeExcel, SheetMap
 from axhelper.loop import Helper
 from connector.fake_helper import LocalServer
-from intake.models import Message
+from connector.models import Job, Write
+from intake.models import LedgerEntry, Message
 from orders import reference
 from orders.models import OrderLine
 
@@ -156,3 +157,48 @@ def test_link_and_dup_fields_with_other_tenant_ids_touch_nothing(
         assert OrderLine.objects.values_list("ref", "qty").get() == (theirs, before)
     with with_tenant(b.tenant):
         assert not OrderLine.objects.filter(ref=theirs).exists()
+
+
+def test_change_of_duplicated_excel_id_is_not_written(two_tenants: tuple[Seat, Seat]) -> None:
+    """같은 id 두 줄은 불일치 — 그 id 로 변경을 쓰지 않는다(서버도 도우미도)."""
+    a, _ = two_tenants
+    _setup(a)
+    row = {"A": "XL1", "B": "2026-04-13", "C": "C001", "D": "박말순",
+           "E": "F04", "F": 5, "G": "포", "H": "정상"}  # fmt: skip
+    excel = FakeExcel({"주문장부": {1: HEADER, 2: dict(row), 3: dict(row)}})
+    helper = Helper(LocalServer(a.tenant), excel, {"orders": ORDERS})
+    with use_clock(FixedClock(T0)):
+        helper.send_snapshots()
+
+    m = _say(a, "[박말순] [오전 9:00] 석회고토 세포로 바꿔줘요", timedelta(minutes=1))
+    assert m.draft["kind"] == "change"
+    with with_tenant(a.tenant):
+        write = Write.objects.get()
+        assert write.status == "mismatch"
+        assert not Job.objects.filter(status__in=("open", "leased")).exists()
+        assert LedgerEntry.objects.get(action="write_mismatch").data["duplicate"] == ["XL1"]
+    with use_clock(FixedClock(T0 + timedelta(minutes=2))):
+        assert helper.tick() == 0
+    assert excel.puts == 0
+    assert "엑셀 불일치" in a.client.get(a.url()).content.decode()
+    r = a.client.post(a.url(f"m/{m.id}/"), {"action": "resend"})
+    assert r.status_code == 409  # 엑셀에서 한 줄을 지우기 전엔 다시 보내도 쓰지 않는다
+
+
+def test_helper_does_not_write_an_id_found_twice() -> None:
+    """서버 사본이 늦어도 도우미는 같은 id 두 줄이면 쓰지 않고 불일치로 보고한다."""
+    row = {"A": "XL1", "B": "2026-04-13", "F": 5}
+    excel = FakeExcel({"주문장부": {1: HEADER, 2: dict(row), 3: dict(row)}})
+
+    class Server:
+        def post(self, path: str, data: dict[str, Any], *, compress: bool = False) -> Any:
+            return {}
+
+    job = {
+        "id": "J1",
+        "attempt": 1,
+        "payload": {"sheet": "orders", "lines": [{"id": "XL1", "cells": {"qty": "3"}}]},
+    }
+    out = Helper(Server(), excel, {"orders": ORDERS})._write(job)
+    assert out == ("mismatch", {"duplicate": ["XL1"]})
+    assert excel.puts == 0
