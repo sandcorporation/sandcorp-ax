@@ -167,13 +167,18 @@ class Printout(TenantScoped):
 
 
 class FlowSettings(TenantScoped):
-    """테넌트의 흐름 설정(운영자 화면에서 바꾼다). 없으면 기본값 — 등록된 첫 흐름."""
+    """테넌트의 흐름 설정. 흐름·AI 는 운영자 화면, Slack 채널은 관리자 「흐름 설정」."""
 
     flow = models.CharField(max_length=32, blank=True)
     enabled = models.BooleanField(default=True)
     ai_enabled = models.BooleanField(default=True)
     # AI가 하지 않는 일 — 후보를 내지 않는 칸(흐름이 정한 칸 이름 목록).
     ai_skip = models.JSONField(default=list, blank=True)
+    # Slack 알림 채널(관리자 「흐름 설정」). 이름은 고를 때 본 그대로 — 목록을 못 읽어도 보인다.
+    slack_channel_id = models.CharField(max_length=32, blank=True)
+    slack_channel_name = models.CharField(max_length=80, blank=True)
+    slack_admin_channel_id = models.CharField(max_length=32, blank=True)
+    slack_admin_channel_name = models.CharField(max_length=80, blank=True)
 
     class Meta:
         constraints = [  # noqa: RUF012 — Django Meta

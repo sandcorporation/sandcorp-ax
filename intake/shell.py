@@ -1,6 +1,7 @@
 """직원 화면의 공통 틀: 사이드 메뉴·상단 줄·띠·알림.
 
-틀이 가진 자리(확인할 건·쓰기 상태·넘길 일·설정)와 흐름이 꽂는 자리(출력물·확인 필요 보기)를
+틀이 가진 자리(확인할 건·쓰기 상태·넘길 일·설정·흐름 설정)와
+흐름이 꽂는 자리(출력물·확인 필요 보기)를
 권한에 따라 메뉴로 만든다. 화면마다 `context(request, "<key>")` 를 문맥에 더한다.
 """
 
@@ -23,6 +24,7 @@ from intake.models import LedgerEntry, Message
 
 HELPER_STALE = timedelta(minutes=2)  # 도우미는 5초마다 온다 — 2분 안 오면 꺼짐
 NOTICE_KEY = "ax_notice"
+ADMIN_TABS = ("settings", "flow_settings", "report")
 
 
 @dataclass(frozen=True)
@@ -114,6 +116,9 @@ def _nav(request: HttpRequest, flow: flows.Flow) -> list[NavGroup]:
     admin = []
     if can(request, "member.manage"):
         admin.append(NavItem("settings", "설정", url("accounts:members")))
+    if can(request, "flow.manage"):
+        admin.append(NavItem("flow_settings", "흐름 설정", url("intake:flow_settings")))
+    if can(request, "member.manage"):
         admin.append(NavItem("report", "보고서", url("intake:report")))
     if admin:
         groups.append(NavGroup("관리", admin))
@@ -125,7 +130,7 @@ def context(request: HttpRequest, tab: str, title: str = "") -> dict[str, Any]:
     flow = flows.current()
     nav = _nav(request, flow)
     label = title or next((i.label for g in nav for i in g.items if i.key == tab), "")
-    section = "관리" if tab in ("settings", "report") else flow.label
+    section = "관리" if tab in ADMIN_TABS else flow.label
     user = request.user
     name = (user.get_full_name() if hasattr(user, "get_full_name") else "") or (
         getattr(user, "email", "") or ""
