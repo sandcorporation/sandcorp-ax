@@ -1,0 +1,9 @@
+from django.urls import URLPattern, path
+
+from accounts import views
+
+app_name = "accounts"
+urlpatterns: list[URLPattern] = [
+    path("", views.home, name="home"),
+    path("ops/tenants/", views.ops_tenants, name="ops_tenants"),
+]

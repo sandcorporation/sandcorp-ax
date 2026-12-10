@@ -1,0 +1,17 @@
+{% extends "web/base.html" %}
+{% block title %}테넌트 관리 · AX{% endblock %}
+{% block main %}
+<h1>테넌트 관리</h1>
+<form method="post" class="stack" aria-label="새 테넌트">
+{% csrf_token %}
+{{ form.as_div }}
+<button type="submit">테넌트 만들기</button>
+</form>
+<h2>테넌트</h2>
+{% if tenants %}
+<table>
+<thead><tr><th scope="col">이름</th><th scope="col">주소 이름</th><th scope="col">상태</th></tr></thead>
+<tbody>{% for t in tenants %}<tr><td>{{ t.name }}</td><td>{{ t.slug }}</td><td>{{ t.get_status_display }}</td></tr>{% endfor %}</tbody>
+</table>
+{% else %}<p>테넌트가 없습니다.</p>{% endif %}
+{% endblock %}

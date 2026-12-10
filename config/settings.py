@@ -27,6 +27,8 @@ INSTALLED_APPS = [
     "sandcorp_kit.usage",
     "sandcorp_kit.storage",
     "web",
+    "accounts",
+    "orders",
 ]
 
 MIDDLEWARE = [
@@ -86,13 +88,32 @@ _LOGIN_PROVIDERS = (
             "client_id": _OIDC_CLIENT_ID,
             "client_secret": _OIDC_CLIENT_SECRET,
             "redirect_uri": env.text("OIDC_REDIRECT_URI"),
-            "scope": "openid",
+            "scope": "openid email",
             "id_token_alg": env.text("OIDC_ID_TOKEN_ALG", default="EdDSA"),
         }
     }
     if _OIDC_ISSUER and _OIDC_CLIENT_ID and _OIDC_CLIENT_SECRET
     else {}
 )
+
+# 운영자(테넌트를 만드는 우리 쪽) 메일. 첫 로그인 때 관리 화면 권한을 받는다.
+AX_OPERATOR_EMAILS = env.items("AX_OPERATOR_EMAILS")
+
+# 역할별 스코프. owner 는 `*` 고정(키트).
+ROLES = {
+    "admin": {
+        "name": "관리자",
+        "scopes": [
+            "role.read",
+            "role.manage",
+            "member.manage",
+            "audit.read",
+            "orders.*",
+            "flow.manage",
+        ],
+    },
+    "staff": {"name": "직원", "scopes": ["orders.*"]},
+}
 
 _STORAGE_BACKEND = env.text("STORAGE_BACKEND", "local")
 _STORAGE_OPTIONS = (
@@ -110,12 +131,20 @@ _STORAGE_OPTIONS = (
 SANDCORP_KIT: dict[str, Any] = {
     # 고객사마다 테넌트.
     "TENANCY": "multi",
+    # 직원 화면은 `/t/<slug>/`, 기계(연결 도우미)는 토큰 claim.
+    "TENANT_RESOLVERS": [
+        "sandcorp_kit.core.tenancy.from_token_claim",
+        "accounts.tenancy.from_path",
+    ],
+    "PERM": {"ROLES": ROLES},
     "AUDIT": {"TRUSTED_PROXIES": env.items("TRUSTED_PROXIES")},
     "AUTH": {
         "MODES": ["session"],
         "KEY_ENCRYPTION_KEY": env.text("KIT_ENCRYPTION_KEY"),
         "LOGIN_URL": LOGIN_URL,
         "PROVIDERS": _LOGIN_PROVIDERS,
+        # 확인된 메일에 열린 초대가 있거나 운영자일 때만 가입.
+        "ON_FIRST_SOCIAL_LOGIN": "accounts.members.on_first_social_login",
     },
     "OUTBOUND": {"ALLOW": env.items("OUTBOUND_ALLOW")},
     # 백업 작업이 상태를 적는 파일과 목적지. 비어 있으면 `kit_check --deploy` 가 실패한다.

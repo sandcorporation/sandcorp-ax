@@ -1,0 +1,17 @@
+{% extends "web/base.html" %}
+{% block title %}확인함 · {{ tenant.name }} · AX{% endblock %}
+{% block nav %}<span>{{ tenant.name }}</span>{% endblock %}
+{% block main %}
+<h1>확인함</h1>
+<form method="post" class="stack" aria-label="붙여넣기">
+{% csrf_token %}
+{{ form.as_div }}
+<button type="submit">올리기</button>
+</form>
+<h2>붙여넣은 글</h2>
+{% if pastes %}
+<ul class="pastes">{% for p in pastes %}
+<li><time datetime="{{ p.pasted_at|date:'c' }}">{{ p.pasted_at|date:'n/j H:i' }}</time> <span class="paste-text">{{ p.text|truncatechars:80 }}</span></li>
+{% endfor %}</ul>
+{% else %}<p>붙여넣은 글이 없습니다.</p>{% endif %}
+{% endblock %}

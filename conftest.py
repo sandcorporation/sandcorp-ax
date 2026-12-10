@@ -11,10 +11,14 @@ import os
 import resource
 import time
 from collections.abc import Generator
+from typing import TYPE_CHECKING
 
 import pytest
 from django.test import TransactionTestCase
 from pytest_django import DjangoDbBlocker
+
+if TYPE_CHECKING:
+    from accounts.testing import Seat
 
 _CPU_LIMIT_SECONDS = float(os.environ.get("TEST_CPU_LIMIT", "1.0"))
 _DEADLINE = float(os.environ.get("TEST_DEADLINE", "0"))
@@ -180,3 +184,13 @@ def _remember_migrated_tables(request: pytest.FixtureRequest) -> None:
             _baseline.update(
                 _fingerprints(connection.introspection.django_table_names(only_existing=True))
             )
+
+
+# ── 테넌트 둘(격리 시험의 틀) ────────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def two_tenants(db: None) -> tuple[Seat, Seat]:
+    from accounts.testing import seat
+
+    return seat("alpha"), seat("bravo")

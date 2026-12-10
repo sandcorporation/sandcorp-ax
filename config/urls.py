@@ -23,6 +23,8 @@ api.add_router("kit/auth/", social_router(link=False))
 
 urlpatterns: list[URLPattern | URLResolver] = [
     path("", include("web.urls")),
+    path("", include("accounts.urls")),
+    path("t/<slug:slug>/", include("orders.urls")),
     # 키트 API 를 뿌리에 붙인다(경로가 `kit/…` 그대로). 앱 URL 뒤에 둔다.
     path("", api.urls),
 ]
