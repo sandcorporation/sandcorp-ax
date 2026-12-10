@@ -11,7 +11,7 @@ from axhelper.loop import Helper
 from connector.fake_helper import LocalServer
 from connector.models import Job
 from orders.models import OrderLine
-from orders.tests.test_hints import T0, _confirm, _load, _paste
+from orders.tests.test_hints import SHEET_ROW, T0, _confirm, _load, _paste, _sheet
 
 ORDERS = SheetMap(
     tab="주문장부",
@@ -122,3 +122,23 @@ def test_price_for_row_deleted_from_excel_stays_as_mismatch(
     page = a.client.get(a.url("prices/")).content.decode()
     listed = page.split('aria-label="엑셀에 못 쓴 단가"', 1)[1].split("</ul>", 1)[0]
     assert "선우길 · " in listed and "8000원" in listed
+
+
+def test_price_keeps_update_only_on_open_change_write(two_tenants: tuple[Seat, Seat]) -> None:
+    """열린 변경 일감의 줄을 새 단가로 갈아 끼워도 「있는 줄만」 표시는 남는다(#109)."""
+    a, _ = two_tenants
+    _load(a)
+    _sheet(a, ("XL1", SHEET_ROW))
+    m = _paste(a, "[박말순] [오전 9:00] 가축분퇴비 세포로 바꿔줘요")
+    assert m.draft["kind"] == "change"
+    assert _confirm(a, m, timedelta(seconds=10)) == 303
+    with with_tenant(a.tenant):
+        (job,) = Job.objects.filter(kind=Job.Kind.WRITE)
+    assert job.payload["lines"][0]["update_only"] is True
+
+    assert a.client.post(a.url("prices/"), {"id": "XL1", "price": "9000"}).status_code == 303
+    with with_tenant(a.tenant):
+        job.refresh_from_db()
+    (line,) = job.payload["lines"]
+    assert line["update_only"] is True
+    assert line["cells"]["price"] == 9000
