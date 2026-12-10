@@ -121,7 +121,13 @@ def test_new_case_gets_one_card_in_work_channel(a: Seat) -> None:
     posted = _posted()
     assert len(posted) == 2
     card = _card(a, first)
-    assert _lines(card) == ["*선우길*", "원예용 상토 30포", "확인 필요", "받은 시각 04-14 09:00"]
+    assert _lines(card) == [
+        "*선우길*",
+        "원예용 상토 30포",
+        "배송일 4/15",
+        "확인 필요",
+        "받은 시각 04-14 09:00",
+    ]
     assert _buttons(card) == ["확인", "보류", "웹에서 열기"]
     url = card.blocks[1]["elements"][2]["url"]  # type: ignore[index]
     assert url == f"https://ax.example.test/t/alpha/?m={first.pk}"

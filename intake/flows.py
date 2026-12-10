@@ -205,8 +205,16 @@ class Flow:
 
     def title(self, card: Card) -> str:
         """확인할 건 줄·쓰기 상태 줄의 제목(누구 건인가)."""
+        return self.sender(card) or NO_SENDER
+
+    def sender(self, card: Card) -> str:
+        """원문 보낸 사람(없으면 빈 글)."""
         draft = card.message.draft if isinstance(card.message.draft, Mapping) else {}
-        return str(draft.get("sender") or NO_SENDER)
+        return str(draft.get("sender") or "")
+
+    def delivery(self, card: Card) -> str | None:
+        """카드에 보일 배송일(빈 글은 미정). 배송일이 없는 흐름은 None."""
+        return None
 
     def summary(self, card: Card) -> str:
         """확인할 건 줄·쓰기 상태 줄의 한 줄 요약."""

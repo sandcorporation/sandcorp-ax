@@ -36,6 +36,13 @@ def test_no_customer_is_undecided() -> None:
     assert sc.case_card(replace(CASE, customer="")).lines[0] == "*거래처 미정*"
 
 
+def test_no_customer_shows_sender_from_text() -> None:
+    """거래처를 못 찾아도 원문 보낸 사람이 있으면 함께 보인다(#161)."""
+    card = sc.case_card(replace(CASE, customer="", sender="한빛농원 김사장"))
+    assert card.lines[0] == "*거래처 미정 · 한빛농원 김사장*"
+    assert sc.case_card(replace(CASE, sender="한빛농원 김사장")).lines[0] == f"*{CASE.customer}*"
+
+
 def test_blank_or_ambiguous_fields_swap_confirm_for_fill() -> None:
     """빈 칸 수는 `Flow.missing` 에서 온다 — 애매 칸·AI 후보만 있는 칸도 빈 칸이다."""
     card = sc.case_card(replace(CASE, missing=2))
@@ -187,3 +194,17 @@ def test_blocks_are_slack_section_and_actions() -> None:
         "value": "01ABC",
         "text": {"type": "plain_text", "text": "보류"},
     }
+
+
+@pytest.mark.parametrize(("delivery", "line"), [("4/17", "배송일 4/17"), ("", "배송일 미정")])
+def test_delivery_line_under_items(delivery: str, line: str) -> None:
+    """배송일이 있으면 그 날짜, 없으면 「배송일 미정」(#164). 갱신 카드도 같은 줄."""
+    case = replace(CASE, delivery=delivery)
+    assert sc.case_card(case).lines[3] == line
+    held = sc.press(case, "hold", by="배성호", at=DECIDED).card
+    assert held.lines[3] == line
+    assert sc.already_card(replace(case, state="confirmed")).lines[3] == line
+
+
+def test_no_delivery_line_for_flows_without_dates() -> None:
+    assert not any(ln.startswith("배송일") for ln in sc.case_card(CASE).lines)

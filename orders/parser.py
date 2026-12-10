@@ -406,14 +406,37 @@ def _native(s: str) -> int:
 
 
 def _mask_names(ref: Reference | None, text: str) -> str:
-    """품목 이름(목록 이름 그대로) 속 숫자를 가린다 — 「복합비료 21-17-17」의 21 은 수량이 아니다.
+    """품목 이름 속 숫자를 가린다 — 「복합비료 21-17-17」의 21 은 수량이 아니다.
+    목록 이름 그대로(#71)뿐 아니라 별칭 바로 뒤에 이름의 숫자 꼬리가 붙은 꼴(#160)도.
     길이는 그대로라 찾은 자리로 원문을 자를 수 있다."""
     if ref is None:
         return text
     for p in sorted(ref.products, key=lambda x: len(x.name), reverse=True):
         if any(ch.isdigit() for ch in p.name) and p.name in text:
             text = text.replace(p.name, re.sub(r"\d", "#", p.name))
+    for p in ref.products:
+        tail = _digit_tail(p.name)
+        if not tail or not p.aliases:
+            continue
+        leads = "|".join(
+            r"\s*".join(map(re.escape, w)) for w in sorted(p.aliases, key=len, reverse=True)
+        )
+        pattern = rf"(?i)(?:{leads})\s*({r'\s*'.join(map(re.escape, tail))})"
+        text = re.sub(
+            pattern,
+            lambda m: m[0][: m.start(1) - m.start()] + re.sub(r"\d", "#", m[1]),
+            text,
+        )
     return text
+
+
+def _digit_tail(name: str) -> str:
+    """이름에서 숫자 든 첫 낱말부터 끝까지 — 「들찬 복합비료 21-17-17」→「21-17-17」."""
+    words = name.split()
+    for i, w in enumerate(words):
+        if any(ch.isdigit() for ch in w):
+            return " ".join(words[i:])
+    return ""
 
 
 def find_qtys(text: str, ref: Reference | None = None) -> list[Qty]:

@@ -2,6 +2,7 @@
 
 from intake import flows
 from intake.models import Message
+from orders import parser as P
 from orders.flow import OrderFlow
 from orders.tests.test_parser_regression import parse, ref
 
@@ -20,3 +21,13 @@ def test_품목_미정이면_원문에_든_수량을_다시_붙이지_않는다(
 def test_품목이_정해지면_이름에_수량을_붙인다() -> None:
     (item,) = _items("상토 5포")
     assert item.endswith(" 5포") and not item.startswith("상토 5포")
+
+
+def test_같은_문구의_품목_미정_줄은_요약에_한_번만() -> None:
+    """원문 한 문장에서 나온 품목 미정 줄이 여럿이어도 카드·목록 요약엔 한 번(#162)."""
+    text = "유박비료 5포랑 고추지주대 30개 금요일까지 부탁드립니다"
+    empty = P.Reference()  # 품목 목록이 빈 회사 — 두 줄 다 품목 미정
+    draft = P.parse(empty, text, sender="푸른들영농 이실장", at="2026-04-14 09:00", ledger=[])
+    assert len(draft.lines) == 2 and {line.raw for line in draft.lines} == {text}
+    card = flows.Card(Message(), draft, extra={"ref": empty})
+    assert OrderFlow().items(card) == [text]

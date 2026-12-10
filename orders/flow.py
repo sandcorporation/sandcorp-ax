@@ -374,6 +374,10 @@ class OrderFlow(flows.Flow):
                 return found.name
         return ""
 
+    def delivery(self, card: flows.Card) -> str | None:
+        draft = _draft(card)
+        return None if draft.kind == "inquiry" else parser.md(draft.delivery_date)
+
     def summary(self, card: flows.Card) -> str:
         return " · ".join(self.items(card)) or self.kinds.get(_draft(card).kind, "")
 
@@ -391,7 +395,11 @@ class OrderFlow(flows.Flow):
             qty = ""
             if line.qty is not None and not said:
                 qty = f" {qty_text(line.qty)}{line.unit or ''}"
-            parts.append(f"{name}{qty}")
+            part = f"{name}{qty}"
+            # 원문 한 문장에서 나온 품목 미정 줄들은 같은 문구 — 요약엔 한 번만(#162).
+            if not product and part in parts:
+                continue
+            parts.append(part)
         return parts
 
     def flags(self, card: flows.Card) -> list[flows.Flag]:

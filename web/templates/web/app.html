@@ -9,7 +9,7 @@
 {% if flow_def.pipe %}<div class="ax-flow">{% include "web/_icon.html" with name="flow" %}<span>{{ flow_def.pipe }}</span></div>{% endif %}
 <nav class="ax-nav" aria-label="주요 메뉴">
 {% for g in nav %}{% if g.title %}<p class="sc-sidenav-heading">{{ g.title }}</p>{% endif %}
-{% for i in g.items %}<a class="sc-sidenav-item" href="{{ i.href }}" title="{{ i.label }}"{% if i.current or i.key == tab %} aria-current="page"{% endif %}>{% include "web/_icon.html" with name=i.key %}<span class="sc-sidenav-label">{{ i.label }}</span>{% if i.count is not None %}<span class="sc-sidenav-count">{{ i.count }}</span>{% endif %}</a>
+{% for i in g.items %}<a class="sc-sidenav-item" href="{{ i.href }}" title="{{ i.label }}"{% if i.current or i.key == tab %} aria-current="page"{% endif %}>{% include "web/_icon.html" with name=i.key %}<span class="sc-sidenav-label">{{ i.label }}</span>{% if i.count is not None %}<span class="sc-sidenav-count">{{ i.count }}</span>{% endif %}{% if i.mark %}<span class="sc-badge sc-badge--warning" data-mark="{{ i.mark }}" title="Slack 알림 멈춤"><span aria-hidden="true">!</span><span class="sc-visually-hidden">Slack 알림 멈춤</span></span>{% endif %}</a>
 {% endfor %}{% endfor %}
 </nav>
 </aside>
@@ -17,7 +17,7 @@
 <div class="sc-drawer-head"><h2 class="sc-drawer-title" id="ax-menu-h">{{ tenant.name }}</h2><form method="dialog"><button type="submit" class="sc-icon-btn" aria-label="닫기">{% include "web/_icon.html" with name="close" %}</button></form></div>
 <nav class="sc-drawer-body" aria-label="메뉴">
 {% for g in nav %}{% if g.title %}<h3 class="sc-panel-title">{{ g.title }}</h3>{% endif %}
-<ul class="sc-list">{% for i in g.items %}<li><a class="ax-link ax-grow" href="{{ i.href }}"{% if i.current or i.key == tab %} aria-current="page"{% endif %}>{{ i.label }}</a>{% if i.count is not None %}<span class="sc-badge sc-badge--neutral">{{ i.count }}</span>{% endif %}</li>
+<ul class="sc-list">{% for i in g.items %}<li><a class="ax-link ax-grow" href="{{ i.href }}"{% if i.current or i.key == tab %} aria-current="page"{% endif %}>{{ i.label }}</a>{% if i.count is not None %}<span class="sc-badge sc-badge--neutral">{{ i.count }}</span>{% endif %}{% if i.mark %}<span class="sc-badge sc-badge--warning" data-mark="{{ i.mark }}">Slack 알림 멈춤</span>{% endif %}</li>
 {% endfor %}</ul>
 {% endfor %}
 </nav>
@@ -40,7 +40,8 @@
 </div>
 </header>
 <main class="sc-app-page" id="main" tabindex="-1">
-{% if helper.seen and not helper.on or ai_limited %}<div class="ax-banners">
+{% if helper.seen and not helper.on or ai_limited or slack_stopped %}<div class="ax-banners">
+{% if slack_stopped %}{% if slack_fix_url %}<div role="alert" class="sc-alert ax-alert ax-alert--warning">{% include "web/_icon.html" with name="warn" %}<span><strong>Slack 알림이 멈췄습니다</strong> — <a class="ax-link" href="{{ slack_fix_url }}">다시 연결</a></span></div>{% else %}<div role="status" class="sc-alert ax-alert ax-alert--warning">{% include "web/_icon.html" with name="warn" %}<span>Slack 알림이 멈춰 있어 새 건은 웹에서 확인하세요</span></div>{% endif %}{% endif %}
 {% if helper.seen and not helper.on %}<div role="alert" class="sc-alert ax-alert ax-alert--warning">{% include "web/_icon.html" with name="warn" %}<span><strong>연결 도우미 꺼짐.</strong> {% if helper.copy_at %}엑셀을 마지막으로 읽은 때 {{ helper.copy_at|date:"n/j H:i" }}. {% endif %}확인한 {{ flow_def.noun }}은 쓰기 대기로 남고, 연결 도우미가 켜지면 씁니다.</span></div>{% endif %}
 {% if ai_limited %}<div role="alert" class="sc-alert ax-alert ax-alert--ai">{% include "web/_icon.html" with name="info" %}<span><strong>월 AI 한도를 넘었습니다.</strong> AI 후보 없이 파서 초안만 올라옵니다. 관리자에게 메일을 보냈습니다.</span></div>{% endif %}
 </div>{% endif %}
