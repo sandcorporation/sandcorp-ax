@@ -1,8 +1,10 @@
 """메일함 연결 — 키트 `kit_mailbox` 의 연결 줄·OAuth 를 화면 말로 옮긴다. 화면은 이것만 부른다.
 
 연결 줄·토큰·state·공급자 호출은 키트 것이다(`sandcorp_kit.mailbox.service`). 여기는 줄을
-`Connection` 으로 옮기고, 공급자 화면에서 돌아올 앱 주소를 세션에 적어 두었다가 키트 콜백이
-`RETURN_URL?mailbox=connected|error&reason=…` 로 보내면(`back`) 결과를 그 화면에 넘긴다.
+`Connection` 으로 옮기고, 시작한 화면(테넌트·앱 주소·뜻·연결)을 세션 목록에 적어 두었다가 키트
+콜백이 `RETURN_URL?mailbox=…&reason=…&intent=…&connection=…` 로 보내면(`back`) 그 `intent`·
+`connection` 에 맞는 시작을 찾아 결과를 그 테넌트 화면에 넘긴다 — 두 탭에서 다른 테넌트를 함께
+연결해도 결과가 섞이지 않는다.
 모든 함수는 지금 테넌트 문맥에서 부른다 — 다른 테넌트의 연결은 보이지 않는다.
 """
 
@@ -45,13 +47,12 @@ type Intent = Literal["connect", "reconnect", "extend"]
 
 PROVIDER_LABELS: dict[Provider, str] = {"microsoft": "Outlook", "google": "Gmail"}
 FAILURES: frozenset[str] = frozenset(get_args(Failure.__value__))
-BACK_KEY = "ax.mailbox.back"  # 공급자 화면에서 돌아올 곳(테넌트·앱 주소·무엇을 했나)
-OUTCOME_KEY = "ax.mailbox.outcome"  # 돌아온 결과(한 번 읽힌다)
-# 받는 곳으로 고를 수 없는 Outlook 폴더(보낸·임시·정크·지운 편지함·보낼 편지함).
-SKIP_FOLDERS = frozenset(
-    {"sent items", "drafts", "junk email", "deleted items", "outbox", "conversation history"}
-    | {"보낸 편지함", "임시 보관함", "정크 메일", "지운 편지함", "보낼 편지함", "대화 기록"}
-)
+STARTS_KEY = "ax.mailbox.starts"  # 공급자 화면으로 간 시작들(테넌트·앱 주소·뜻·연결), 오래된 것부터
+STARTS_KEPT = 10
+OUTCOME_KEY = "ax.mailbox.outcome"  # 테넌트 slug → 돌아온 결과(한 번 읽힌다)
+# 받는 곳으로 고를 수 없는 폴더 종류(키트 `Folder.kind` — 보낸·임시·정크·지운 편지함)와 그 아래.
+SKIP_KINDS = frozenset({"sentitems", "drafts", "junkemail", "deleteditems"})
+INTENTS: frozenset[str] = frozenset(get_args(Intent.__value__))
 GAP_SHOWN = timedelta(days=7)  # 끊긴 기간 경고를 보이는 동안
 _DONE: dict[Intent, Done] = {
     "connect": "connected",
@@ -63,7 +64,13 @@ _DONE: dict[Intent, Done] = {
 @dataclass(frozen=True)
 class Folder:
     id: str
-    name: str
+    name: str  # 최상위부터의 경로(「받은 편지함 / 문의」)
+
+
+class Folders(list[Folder]):
+    """받을 폴더 후보. `truncated` 면 키트가 폴더 수·깊이 한도로 일부만 주었다."""
+
+    truncated: bool = False
 
 
 @dataclass(frozen=True)
@@ -148,16 +155,25 @@ def find(connection_id: str) -> Connection | None:
     return next((c for c in connections() if c.id == connection_id), None)
 
 
-def folders(connection_id: str) -> list[Folder]:
-    """받을 폴더 후보(키트 `list_folders`). 보낸·임시·정크·지운 편지함은 뺀다. 못 읽으면 빈 목록."""
+def folders(connection_id: str) -> Folders:
+    """받을 폴더 후보(키트 `list_folders`, 하위 폴더 포함·경로 이름). 보낸·임시·정크·지운 편지함과
+    그 아래는 종류(`kind`)로 뺀다 — 표시 이름은 보지 않는다. 못 읽으면 빈 목록."""
+    got = Folders()
     line = MailConnection.objects.filter(pk=connection_id).first()
     if line is None:
-        return []
+        return got
     try:
         found = service.list_folders(line)
     except KitError:  # 받기 범위 없음·다시 연결 필요·공급자 일시 오류
-        return []
-    return [Folder(f.id, f.name) for f in found if f.name.strip().lower() not in SKIP_FOLDERS]
+        return got
+    skipped: set[str] = set()
+    for f in found:  # 부모가 앞에 온다
+        if f.kind in SKIP_KINDS or f.parent_id in skipped:
+            skipped.add(f.id)
+            continue
+        got.append(Folder(f.id, " / ".join(f.path) or f.name))
+        got.truncated = got.truncated or f.truncated
+    return got
 
 
 def start(
@@ -183,19 +199,23 @@ def start(
             url = service.start_reconnect(principal, session_key=key, connection_id=connection_id)
     except KitError:
         return ""
-    request.session[BACK_KEY] = {
-        "slug": current_tenant().slug,
-        "back": back,
-        "intent": intent,
-        "id": connection_id,
-        "known": [x.pk for x in _lines()] if intent == "connect" else [],
-    }
+    started = {"slug": current_tenant().slug, "back": back, "intent": intent, "id": connection_id}
+    request.session[STARTS_KEY] = [*_starts(request), started][-STARTS_KEPT:]
     return url
 
 
+def _starts(request: HttpRequest) -> list[dict[str, str]]:
+    got = request.session.get(STARTS_KEY)
+    return [x for x in got if isinstance(x, dict)] if isinstance(got, list) else []
+
+
 def outcome(request: HttpRequest) -> Outcome | None:
-    """돌아온 결과(한 번만 읽힌다). 없으면 None."""
-    got = request.session.pop(OUTCOME_KEY, None)
+    """지금 테넌트로 돌아온 결과(한 번만 읽힌다). 없으면 None."""
+    shelf = request.session.get(OUTCOME_KEY)
+    if not isinstance(shelf, dict) or current_tenant().slug not in shelf:
+        return None
+    got = shelf.pop(current_tenant().slug)
+    request.session[OUTCOME_KEY] = shelf
     return Outcome(**got) if isinstance(got, dict) else None
 
 
@@ -207,15 +227,37 @@ def disconnect(request: HttpRequest, connection_id: str) -> None:
     replies.cut(connection_id)
 
 
-def _returned(
-    intent: Intent, connection_id: str, known: list[str], query: dict[str, str]
-) -> Outcome:
+def _owns(slug: str, connection_id: str) -> bool:
+    tenant = Tenant.objects.filter(slug=slug).first()
+    if tenant is None:
+        return False
+    with with_tenant(tenant):
+        return MailConnection.objects.filter(pk=connection_id).exists()
+
+
+def _match(starts: list[dict[str, str]], intent: str, connection_id: str) -> int | None:
+    """돌아온 `intent`·`connection` 에 맞는 시작(가장 새것)의 자리. 키트는 state 확인이 지난 뒤에만
+    둘을 싣는다 — 다시 연결·늘리기는 시작한 연결로, 새 연결 성공은 만든 줄의 테넌트로, 줄 없이 끝난
+    새 연결(취소·이미 연결됨 …)은 가장 새 새 연결 시작으로, 둘 다 없으면(`state_mismatch`) 가장 새
+    시작으로 맞춘다."""
+    for i in reversed(range(len(starts))):
+        s = starts[i]
+        if intent and s.get("intent") != intent:
+            continue
+        if not intent or (intent == "connect" and not connection_id):
+            return i
+        if intent == "connect" and _owns(str(s.get("slug", "")), connection_id):
+            return i
+        if intent != "connect" and s.get("id") == connection_id:
+            return i
+    return None
+
+
+def _returned(intent: Intent, connection_id: str, query: dict[str, str]) -> Outcome:
     if query.get("mailbox") == "connected":
-        lines = _lines()
-        if intent == "connect":  # 키트는 새 줄 id 를 돌려주지 않는다 — 시작 때 없던 줄
-            line = next((x for x in lines if x.pk not in known), None)
-        else:
-            line = next((x for x in lines if x.pk == connection_id), None)
+        line = next((x for x in _lines() if x.pk == connection_id), None)
+        if line is not None and intent != "connect":  # 다시 연결 — 미뤄 둔 답장을 곧바로
+            replies.hasten(line.pk)
         return Outcome(_DONE[intent], line.address if line else "")
     reason = query.get("reason", "")
     failure = cast(Failure, reason if reason in FAILURES else "provider_error")
@@ -223,17 +265,26 @@ def _returned(
 
 
 def back(request: HttpRequest) -> HttpResponse:
-    """키트 `MAILBOX.RETURN_URL` — 결과를 세션에 남기고 연결을 시작한 앱 화면으로 보낸다."""
-    started = request.session.pop(BACK_KEY, None)
-    if not isinstance(started, dict) or not request.user.is_authenticated:
+    """키트 `MAILBOX.RETURN_URL` — 맞는 시작을 찾아 결과를 그 테넌트 몫으로 세션에 남기고 그
+    화면으로 보낸다. 맞는 시작이 없으면 첫 화면으로."""
+    if not request.user.is_authenticated:
         return HttpResponseRedirect("/", status=303)
+    query = request.GET.dict()
+    intent, connection_id = query.get("intent", ""), query.get("connection", "")
+    starts = _starts(request)
+    at = _match(starts, intent if intent in INTENTS else "", connection_id)
+    if at is None:
+        return HttpResponseRedirect("/", status=303)
+    started = starts.pop(at)
+    request.session[STARTS_KEY] = starts
     slug, path = str(started.get("slug", "")), str(started.get("back", ""))
     tenant = Tenant.objects.filter(slug=slug).first()
     if tenant is None or not path.startswith(f"/t/{slug}/"):
         return HttpResponseRedirect("/", status=303)
-    intent = cast(Intent, started.get("intent", "connect"))
+    mine = cast(Intent, started.get("intent", "connect"))
     with with_tenant(tenant):
-        known = [str(x) for x in started.get("known", [])]
-        got = _returned(intent, str(started.get("id", "")), known, request.GET.dict())
-    request.session[OUTCOME_KEY] = asdict(got)
+        got = _returned(mine, connection_id or str(started.get("id", "")), query)
+    shelf = request.session.get(OUTCOME_KEY)
+    shelf = shelf if isinstance(shelf, dict) else {}
+    request.session[OUTCOME_KEY] = shelf | {slug: asdict(got)}
     return HttpResponseRedirect(path, status=303)

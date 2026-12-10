@@ -151,7 +151,11 @@ def _subject(head: MailHead | None) -> str:
 
 
 def _key(write: Write, edition: int) -> str:
-    return f"reply:{write.pk}:{edition}"
+    return _key_of(write.pk, edition)
+
+
+def _key_of(write_pk: int, edition: int) -> str:
+    return f"reply:{write_pk}:{edition}"
 
 
 def _day_start(day: date) -> datetime:
@@ -391,6 +395,22 @@ def cut(connection_id: str) -> int:
             if write is not None and write.reply.connection_id == connection_id:
                 moved += _apply(write, CUT, reason=CUT_REASON, rejected=True)
     return moved
+
+
+def hasten(connection_id: str) -> int:
+    """연결을 다시 했다(문맥 테넌트) — 「연결 끊김」으로 미뤄 둔 그 연결의 대기 답장을 다음
+    재시도까지 기다리지 않고 지금 보내게 Outbox 행의 `due_at` 을 당긴다. 당긴 행 수."""
+    pending = ReplyMail.objects.filter(
+        connection_id=connection_id, route="customer", reason=LOST, write__status=W.WAITING
+    ).values_list("write_id", "edition")
+    keys = [_key_of(pk, edition) for pk, edition in pending]
+    if not keys:
+        return 0
+    rows = Outbox.objects.filter(
+        tenant=current_tenant(), topic=TOPIC, status=Outbox.Status.PENDING,
+        idempotency_key__in=keys, due_at__gt=now(),
+    )  # fmt: skip
+    return rows.update(due_at=now())
 
 
 def on_delivery(events: list[mail.DeliveryEvent]) -> None:

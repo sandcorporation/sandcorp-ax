@@ -195,7 +195,7 @@ def _mail_save(request: HttpRequest, settings: SlackChannels) -> HttpResponse:
     mine.mail_route, mine.reply_route = mail_route, reply_route
     mine.mailbox_id = mailbox_id
     if folder:
-        mine.mailbox_folder_id, mine.mailbox_folder_name = folder.id, folder.name
+        mine.mailbox_folder_id, mine.mailbox_folder_name = folder.id, folder.name[:255]
         mine.mailbox_inquiry_only = "inquiry_only" in request.POST
     mine.save()
     shell.notify(request, "저장했습니다")

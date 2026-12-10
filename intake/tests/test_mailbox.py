@@ -14,14 +14,17 @@ from django.core import mail
 from sandcorp_kit.core.clock import clock
 from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.core.errors import NotPermitted
-from sandcorp_kit.core.models import Membership
+from sandcorp_kit.core.models import Membership, Tenant
 from sandcorp_kit.mailbox import service
 from sandcorp_kit.mailbox.models import MailConnection
+from sandcorp_kit.mailbox.provider import Folder
 from sandcorp_kit.mailbox.testing import FakeProviders
 
+from accounts import members
+from accounts.models import Invite
 from accounts.testing import Seat, seat
 from connector import replies
-from intake import mail_settings, mailbox_page
+from intake import mail_settings, mailbox_link, mailbox_page
 from intake.models import FlowDef, FlowSettings, MailboxAlert
 from intake.tests.mailbox_kit import (
     ASK,
@@ -154,6 +157,93 @@ def test_scenario_1_2_failures_say_why(admin: Seat, fakes: FakeProviders) -> Non
 def test_back_without_started_connect_goes_home(admin: Seat) -> None:
     r = admin.client.get("/mailbox/back/?mailbox=connected")
     assert (r.status_code, r["Location"]) == (303, "/")
+
+
+def _also(who: Seat, slug: str) -> Seat:
+    """같은 사람·같은 브라우저(세션)로 다른 테넌트의 관리자."""
+    tenant = Tenant.objects.create(slug=slug, name=f"{slug} 상사")
+    with with_tenant(tenant):
+        invite = Invite.objects.create(email=who.user.email, role="admin")
+    members.accept(invite, who.user)
+    return Seat(tenant, who.user, who.client)
+
+
+def test_two_tabs_connect_two_tenants_at_once(admin: Seat, fakes: FakeProviders) -> None:
+    beta = _also(admin, "beta")
+    start = {"action": "connect", "provider": "microsoft"}
+    tab_a = admin.client.post(admin.url(PAGE), start)
+    tab_b = beta.client.post(beta.url(PAGE), start)
+    redo = admin.client.post(admin.url(PAGE), {"action": "connect", "provider": "microsoft"})
+    assert tab_a.status_code == tab_b.status_code == redo.status_code == 303
+
+    body = returned(beta, fakes.authorize(tab_b["Location"], account="sales"))  # 늦게 연 탭 먼저
+    assert f"<strong>연결됨: {SALES.mail}</strong>" in body and 'href="/t/beta/' in body
+    body = returned(admin, fakes.authorize(tab_a["Location"], account="help"))
+    assert f"<strong>연결됨: {HELP.mail}</strong>" in body and 'href="/t/alpha/' in body
+    assert line(beta, SALES.mail).tenant_id == beta.tenant.pk
+    assert line(admin).tenant_id == admin.tenant.pk
+
+    body = returned(admin, fakes.authorize(redo["Location"], account="help"))  # 남은 시작 하나
+    assert f"<strong>{mailbox_page.FAILURES['already_connected'][0]}</strong>" in body
+
+    r = admin.client.post(admin.url(PAGE), {"action": "reconnect", "id": line(admin).pk})
+    r2 = beta.client.post(beta.url(PAGE), {"action": "read", "id": line(beta, SALES.mail).pk})
+    body = returned(admin, fakes.authorize(r["Location"], account="help"))
+    assert f"<strong>다시 연결됨: {HELP.mail}</strong>" in body and 'href="/t/alpha/' in body
+    body = returned(beta, fakes.authorize(r2["Location"], account="sales"))
+    assert f"<strong>받기 권한을 더했습니다: {SALES.mail}</strong>" in body
+    assert "Mail.Read" in line(beta, SALES.mail).scopes
+
+
+GERMAN = (  # 표시 이름이 다른 말인 사서함 — 종류는 id 로만 붙는다
+    ("de-in", "Posteingang", "", "inbox"),
+    ("de-q", "Anfragen", "de-in", None),
+    ("de-sent", "Gesendete Elemente", "", "sentitems"),
+    ("de-draft", "Entwürfe", "", "drafts"),
+    ("de-junk", "Junk-E-Mail", "", "junkemail"),
+    ("de-del", "Gelöschte Elemente", "", "deleteditems"),
+    ("de-del-old", "Alt", "de-del", None),
+    ("de-mine", "Sent Items", "", None),  # 이름만 보낸 편지함 — 사람이 만든 폴더
+)
+
+
+def test_folders_by_kind_not_name_and_subfolder_path(admin: Seat, fakes: FakeProviders) -> None:
+    connect(admin, fakes, account="sales")
+    with_read(admin, fakes, SALES.mail, account="sales")
+    for fid, name, parent, kind in GERMAN:
+        fakes.put_folder("sales", fid, name, parent=parent, kind=kind)
+    sales = line(admin, SALES.mail).pk
+    with with_tenant(admin.tenant):
+        got = mailbox_link.folders(sales)
+    assert [(f.id, f.name) for f in got] == [
+        ("de-in", "Posteingang"), ("de-q", "Posteingang / Anfragen"), ("de-mine", "Sent Items"),
+    ]  # fmt: skip
+    assert not got.truncated
+
+    _mail_flow(admin, mailbox_id=sales, mail_route="mailbox", reply_route="customer")
+    post = {"action": "mail_save", "flow": "ask", "inquiry": SALES.mail, "staff": "",
+            "reply_route": "customer", "mail_route": "mailbox", "mailbox": sales}  # fmt: skip
+    for refused in ("de-sent", "de-junk", "de-del-old"):
+        r = admin.client.post(admin.url(FLOW), post | {"folder": refused})
+        assert r.status_code == 400 and "폴더를 고르세요." in r.content.decode()
+    body = admin.client.get(admin.url(FLOW)).content.decode()
+    assert '<option value="de-q">Posteingang / Anfragen</option>' in body
+    assert "폴더가 많아 일부만 보입니다" not in body
+    assert admin.client.post(admin.url(FLOW), post | {"folder": "de-q"}).status_code == 303
+    s = _settings(admin)
+    assert (s.mailbox_folder_id, s.mailbox_folder_name) == ("de-q", "Posteingang / Anfragen")
+
+
+def test_truncated_folder_list_says_only_some_shown(
+    admin: Seat, fakes: FakeProviders, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connect(admin, fakes)
+    with_read(admin, fakes)
+    _mail_flow(admin, mailbox_id=line(admin).pk, mail_route="mailbox", reply_route="customer")
+    cut = [Folder("f1", "Inbox", "root", ("Inbox",), "inbox", truncated=True)]
+    monkeypatch.setattr(service, "list_folders", lambda _line: cut)
+    body = admin.client.get(admin.url(FLOW)).content.decode()
+    assert '<p class="sc-field-hint" role="status">폴더가 많아 일부만 보입니다</p>' in body
 
 
 def test_scenario_3_add_read_then_pick_folder(admin: Seat, fakes: FakeProviders) -> None:
