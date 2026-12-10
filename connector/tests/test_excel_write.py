@@ -27,6 +27,15 @@ from orders.models import OrderLine
 
 DATA = Path(__file__).parents[2] / "orders" / "tests" / "data" / "reference.json"
 T0 = datetime(2026, 4, 14, 0, 0, tzinfo=UTC)
+
+
+def _writes(seat: Seat, query: str = "") -> str:
+    """쓰기 상태 화면 — 닫힌 쓰기는 그날 것만 보이니 T0 날에 본다."""
+    with use_clock(FixedClock(T0 + timedelta(hours=1))):
+        return seat.client.get(seat.url(f"writes/{query}")).content.decode()
+
+
+CLOSE = "엑셀에 직접 넣음으로 닫기"
 ORDER = (
     "--------------- 2026년 4월 14일 화요일 ---------------\n"
     "[박말순] [오전 7:02] 복합비료 세포 진딧컷 두병"
@@ -122,12 +131,12 @@ def test_confirm_writes_two_lines_saves_and_verifies(two_tenants: tuple[Seat, Se
         keys = set(SnapshotRow.objects.values_list("key", flat=True))
         assert keys == {*ids, saved[2]["A"], saved[3]["A"]}  # 이제 맨 아랫줄이 아니다
 
-    page = a.client.get(a.url()).content.decode()
-    assert "엑셀 완료" in page and 'value="manual"' not in page
+    page = _writes(a)
+    assert 'ax-dot">완료<' in page and CLOSE not in page
     with with_tenant(b.tenant):
         assert not Write.objects.exists() and not Job.objects.exists()
     assert _helper(b, FakeExcel()).tick() == 0
-    assert "엑셀 완료" not in b.client.get(b.url()).content.decode()
+    assert 'ax-dot">완료<' not in _writes(b)
 
 
 def test_lost_report_retaken_finds_lines_by_id(two_tenants: tuple[Seat, Seat]) -> None:
@@ -176,8 +185,8 @@ def test_manual_close_races_with_helper(two_tenants: tuple[Seat, Seat]) -> None:
     with with_tenant(a.tenant):
         entry = LedgerEntry.objects.get(action="write_manual")
         assert entry.actor_id == a.user.pk and entry.message_id == m.id
-    page = a.client.get(a.url()).content.decode()
-    assert "엑셀 직접 넣음" in page and 'value="manual"' not in page
+    page = _writes(a)
+    assert 'ax-dot">닫힘<' in page and CLOSE not in page
     r = a.client.post(a.url(f"m/{m.id}/"), {"action": "resend"})  # 되돌릴 수 없다
     assert r.status_code == 409
 
@@ -213,8 +222,8 @@ def test_busy_waits_save_failure_is_not_done(two_tenants: tuple[Seat, Seat]) -> 
     with with_tenant(a.tenant):  # 채운 id 를 저장하지 못했으니 사본에 싣지 않는다
         assert SnapshotRow.objects.get(row=2).key == ""
 
-    page = a.client.get(a.url()).content.decode()
-    assert "엑셀 실패" in page and "엑셀에 다시 보내기" in page
+    page = _writes(a)
+    assert 'ax-dot">실패<' in page and 'value="resend"' in page
     with use_clock(FixedClock(T0 + timedelta(seconds=90))):
         assert a.client.post(a.url(f"m/{m.id}/"), {"action": "resend"}).status_code == 303
     excel.save_fails = False
@@ -265,11 +274,15 @@ def test_open_writes_stay_reachable_past_recent_decisions(two_tenants: tuple[Sea
                     decided_at=later + timedelta(minutes=n))
             for n in range(25)
         )  # fmt: skip
-    page = a.client.get(a.url()).content.decode()
-    section = page[page.index('aria-label="엑셀에 안 들어간 건"') :]
-    assert "1건" in page[page.index("엑셀에 안 들어간 건") :][:120]
-    assert 'value="resend"' in section and 'value="manual"' in section
-    assert "되돌릴 수 없음" in section
+    page = _writes(a)
+    section = page[page.index('aria-label="쓰기"') :]
+    assert (
+        '<dt class="sc-stat-label">실패</dt><dd class="sc-stat-value sc-tone-danger">1</dd>' in page
+    )
+    assert 'value="resend"' in section and f"?ask={m.id}" in section
+    asked = _writes(a, f"?ask={m.id}")
+    assert "되돌릴 수 없고" in asked and 'value="manual"' in asked and 'name="sure"' in asked
+    assert "data-esc>그만두기" in asked
 
 
 def test_manual_close_needs_the_confirm_step(two_tenants: tuple[Seat, Seat]) -> None:

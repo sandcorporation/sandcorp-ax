@@ -180,7 +180,7 @@ def test_change_of_duplicated_excel_id_is_not_written(two_tenants: tuple[Seat, S
     with use_clock(FixedClock(T0 + timedelta(minutes=2))):
         assert helper.tick() == 0
     assert excel.puts == 0
-    assert "엑셀 불일치" in a.client.get(a.url()).content.decode()
+    assert 'ax-dot">불일치<' in a.client.get(a.url("writes/")).content.decode()
     r = a.client.post(a.url(f"m/{m.id}/"), {"action": "resend"})
     assert r.status_code == 409  # 엑셀에서 한 줄을 지우기 전엔 다시 보내도 쓰지 않는다
 

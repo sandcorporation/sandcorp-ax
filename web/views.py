@@ -1,8 +1,25 @@
-"""오류 화면(config/urls.py 의 handler403·404·500)."""
+"""정적 파일과 오류 화면(config/urls.py 의 handler403·404·500)."""
+
+from pathlib import Path
 
 from django.http import HttpRequest, HttpResponse
+from django.http.response import HttpResponseBase
 from django.shortcuts import render
 from django.template import loader
+from django.views import static as django_static
+
+ROOT = Path(__file__).resolve().parent / "static"
+DESIGN = "design/"  # 판 번호가 든 경로 — 바뀌지 않는다
+
+
+def static(request: HttpRequest, path: str) -> HttpResponseBase:
+    """`web/static` 아래 파일. 디자인 시스템은 판 경로라 오래 두고, 나머지는 매번 확인한다."""
+    response = django_static.serve(request, path, document_root=str(ROOT))
+    if path.startswith(DESIGN):
+        response["Cache-Control"] = "public, max-age=31536000, immutable"
+    else:
+        response["Cache-Control"] = "no-cache"
+    return response
 
 
 def forbidden(request: HttpRequest, exception: Exception | None = None) -> HttpResponse:

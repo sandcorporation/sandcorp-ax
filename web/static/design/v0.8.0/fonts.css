@@ -1,0 +1,3 @@
+/* sandcorp-design v0.8.0 src/fonts.css 와 같은 일: 글꼴 자체 호스팅. */
+@import "fonts/pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css";
+@import "fonts/jetbrains-mono/wght.css";

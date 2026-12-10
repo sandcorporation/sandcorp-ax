@@ -1,21 +1,34 @@
-{% extends "web/base.html" %}
-{% block title %}직원 · {{ tenant.name }}{% endblock %}
-{% block nav %}<span>{{ tenant.name }}</span> <a href="{% url 'intake:inbox' slug=tenant.slug %}">확인함</a>{% endblock %}
+{% extends "web/app.html" %}
+{% load ax %}
 {% block main %}
-<h1>직원</h1>
-<form method="post" class="stack" aria-label="초대">
+<div class="sc-page-head"><div><h1 class="sc-page-head-title">설정</h1></div></div>
+<div class="ax-cols">
+<section class="sc-panel" aria-labelledby="s1">
+<div class="sc-panel-section"><h2 id="s1" class="sc-panel-title">직원</h2></div>
+<div class="sc-panel-section">
+{% if rows %}<ul class="sc-list ax-people" aria-label="직원">
+{% for email, role, state, waiting in rows %}<li><span class="sc-topbar-avatar" aria-hidden="true">{{ email|initial }}</span><span class="ax-grow"><span class="sc-list-title">{{ email }}</span> <span class="sc-list-meta">{{ state }}</span></span><span class="sc-badge {% if role == '관리자' %}sc-badge--info{% else %}sc-badge--neutral{% endif %}">{{ role|default:"역할 없음" }}</span>
+{% if can_manage and waiting %}<form method="post" class="ax-inline">{% csrf_token %}<input type="hidden" name="email" value="{{ email }}"><button type="submit" name="action" value="resend" class="sc-btn sc-btn--secondary sc-btn--sm" aria-label="{{ email }} 초대 메일 다시 보내기">다시 보내기</button></form>{% endif %}</li>
+{% endfor %}</ul>{% else %}<p class="ax-hint">직원이 없습니다.</p>{% endif %}
+{% if can_manage %}<form method="post" aria-label="초대" style="display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: flex-end">
 {% csrf_token %}
-{{ form.as_div }}
-<button type="submit">초대 메일 보내기</button>
+<div class="sc-field" style="flex: 1 1 220px"><label class="sc-field-label" for="inv">초대할 메일</label><input id="inv" name="email" type="email" class="sc-input" required value="{{ form.email.value|default_if_none:'' }}"{% if form.email.errors %} aria-invalid="true" aria-describedby="inv-e" autofocus{% endif %}></div>
+<div class="sc-field" style="flex: 0 1 140px"><label class="sc-field-label" for="inv-role">역할</label><select id="inv-role" name="role" class="sc-select">{% for value, label in form.fields.role.choices %}<option value="{{ value }}"{% if form.role.value == value %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
+<button type="submit" class="sc-btn">초대 메일 보내기</button>
+{% if form.email.errors %}<p id="inv-e" role="alert" class="sc-field-error" style="flex: 1 1 100%">{{ form.email.errors|join:" " }}</p>{% endif %}
 </form>
-<h2>사람</h2>
-{% if rows %}
-<table>
-<thead><tr><th scope="col">메일</th><th scope="col">역할</th><th scope="col">상태</th></tr></thead>
-<tbody>{% for email, role, state, waiting in rows %}<tr><td>{{ email }}</td><td>{{ role }}</td><td>{{ state }}{% if waiting %}
-<form method="post" class="inline" aria-label="{{ email }} 초대 다시 보내기">{% csrf_token %}<input type="hidden" name="email" value="{{ email }}"><button type="submit" name="action" value="resend" class="plain" aria-label="{{ email }} 초대 메일 다시 보내기">다시 보내기</button></form>{% endif %}</td></tr>{% endfor %}</tbody>
-</table>
-{% else %}<p>사람이 없습니다.</p>{% endif %}
-<h2>흐름</h2>
-<dl aria-label="흐름">{% for label, value in flow %}<dt>{{ label }}</dt><dd>{{ value }}</dd>{% endfor %}</dl>
+{% else %}<p class="sc-alert" role="status">직원 초대는 관리자만 할 수 있습니다.{% if admins %} 관리자: {{ admins|join:", " }}{% endif %}</p>{% endif %}
+</div>
+</section>
+<section class="sc-panel" aria-labelledby="s2">
+<div class="sc-panel-section" style="flex-direction: row; align-items: center; justify-content: space-between"><h2 id="s2" class="sc-panel-title">{{ flow_def.label }} 흐름</h2><span tabindex="0" class="sc-badge sc-badge--neutral" title="흐름 켜기와 한도 값은 운영사가 바꿉니다" aria-label="읽기 전용 · 흐름 켜기와 한도 값은 운영사가 바꿉니다">읽기 전용</span></div>
+<div class="sc-panel-section" style="gap: var(--space-4)">
+<dl class="ax-kv" aria-label="흐름">{% for label, value in flow %}<dt>{{ label }}</dt><dd>{{ value }}</dd>{% endfor %}</dl>
+<div>
+<p class="sc-field-label" style="margin: 0 0 6px">AI가 하지 않는 일</p>
+{% if not_ai %}<ul style="margin: 0; padding-left: 18px; font-size: 0.8125rem">{% for x in not_ai %}<li>{{ x }}</li>{% endfor %}</ul>{% else %}<p class="ax-hint">없음</p>{% endif %}
+</div>
+</div>
+</section>
+</div>
 {% endblock %}

@@ -6,22 +6,48 @@ from dataclasses import dataclass, field
 
 from django import forms
 from django.db import transaction
+from django.db.models import Q
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect, JsonResponse
 from django.shortcuts import get_object_or_404, render
 from django.urls import reverse
+from django.utils import timezone
+from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import current_tenant
 from sandcorp_kit.documents.errors import RenderFailed
-from sandcorp_kit.perm.check import Allowed, check, current_principal
+from sandcorp_kit.perm.check import current_principal
 
 from accounts.access import member_api, member_page
-from connector import snapshots, writes
-from connector.models import Write
-from intake import ai, flows, report, services
+from connector import writes
+from connector.models import Job, Write
+from intake import ai, flows, report, services, shell
 from intake.models import FlowSettings, Handoff, Message, Paste
 
 
 class PasteForm(forms.Form):
-    text = forms.CharField(label="받은 글", widget=forms.Textarea(attrs={"rows": 6}), strip=True)
+    text = forms.CharField(
+        label="받은 글 붙여넣기",
+        widget=forms.Textarea(attrs={"rows": 2, "class": "sc-input"}),
+        strip=True,
+    )
+
+
+@dataclass
+class Row:
+    """확인함 왼쪽 줄 하나(확인 전·보류 건)."""
+
+    card: flows.Card
+    no: int
+    name: str
+    summary: str
+    flags: list[flows.Flag]
+
+
+@dataclass
+class Dropped:
+    message: Message
+    no: int
+    name: str
+    summary: str
 
 
 @dataclass
@@ -29,8 +55,32 @@ class Group:
     """붙여넣은 묶음 하나: 확인 전·보류 건과 버린 건."""
 
     paste: Paste
-    cards: list[flows.Card] = field(default_factory=list)
-    dropped: list[Message] = field(default_factory=list)
+    title: str
+    total: int
+    rows: list[Row] = field(default_factory=list)
+    dropped: list[Dropped] = field(default_factory=list)
+
+    @property
+    def done(self) -> int:
+        return self.total - len(self.rows) - len(self.dropped)
+
+
+def name_of(message: Message) -> str:
+    return str(message.draft.get("sender") or "보낸 사람 없음")
+
+
+def label_of(message: Message) -> str:
+    """알림·단추 이름에 쓰는 「n번 이름」."""
+    return f"{message.position + 1}번 {name_of(message)}"
+
+
+def _title(flow: flows.Flow, paste: Paste) -> str:
+    day = timezone.localtime(paste.pasted_at)
+    start = day.replace(hour=0, minute=0, second=0, microsecond=0)
+    seq = Paste.objects.filter(
+        flow=paste.flow, pasted_at__gte=start, pasted_at__lte=paste.pasted_at
+    ).count()
+    return f"{flow.batch_prefix}-{day:%m%d}-{seq:02d}"
 
 
 def _groups(flow: flows.Flow, failed: flows.Card | None = None) -> list[Group]:
@@ -40,22 +90,27 @@ def _groups(flow: flows.Flow, failed: flows.Card | None = None) -> list[Group]:
     groups: dict[str, Group] = {}
     for card in flow.cards(messages, failed):
         message = card.message
-        groups.setdefault(message.paste_id, Group(message.paste)).cards.append(card)
-    dropped = Message.objects.filter(paste_id__in=groups, state=Message.State.SKIPPED)
-    for message in dropped:
-        groups[message.paste_id].dropped.append(message)
-    return list(groups.values())
+        if message.paste_id not in groups:
+            paste = message.paste
+            groups[message.paste_id] = Group(paste, _title(flow, paste), paste.messages.count())
+        groups[message.paste_id].rows.append(
+            Row(card, message.position + 1, name_of(message), flow.summary(card), flow.flags(card))
+        )
+    for message in Message.objects.filter(paste_id__in=groups, state=Message.State.SKIPPED):
+        summary = flow.summary(flows.Card(message, message.draft))
+        groups[message.paste_id].dropped.append(
+            Dropped(message, message.position + 1, name_of(message), summary)
+        )
+    return sorted(groups.values(), key=lambda g: g.paste.pasted_at, reverse=True)
 
 
-def tab_context(request: HttpRequest, items: object) -> dict[str, object]:
-    """탭 줄이 있는 화면의 공통 값(흐름 화면도 쓴다)."""
-    can_manage = isinstance(check(current_principal(request), "member.manage"), Allowed)
-    return {
-        "tenant": current_tenant(),
-        "can_manage": can_manage,
-        "items": items,
-        "flow_tabs": flows.current().tabs,
-    }
+def _selected(groups: list[Group], wanted: str | None) -> Row | None:
+    rows = [r for g in groups for r in g.rows]
+    for row in rows:
+        if row.card.message.pk == wanted:
+            return row
+    pending = [r for r in rows if r.card.message.state == Message.State.PENDING]
+    return next(iter(pending or rows), None)
 
 
 def _page(
@@ -67,40 +122,59 @@ def _page(
 ) -> HttpResponse:
     flow = flows.current()
     groups = _groups(flow, failed)
-    context = tab_context(request, None) | {
+    rows = [r for g in groups for r in g.rows]
+    current = _selected(groups, failed.message.pk if failed else request.GET.get("m"))
+    today = timezone.localdate(now())
+    last = Paste.objects.filter(flow=flow.key).first()
+    context = shell.context(request, "inbox") | {
         "flow": FlowSettings.current(),
-        "flow_def": flow,
         "form": form,
         "groups": groups,
-        "open_count": sum(len(g.cards) for g in groups),
+        "current": current,
+        "left": len(rows),
+        "held": sum(1 for r in rows if r.card.message.state == Message.State.HELD),
+        "median": services.median_seconds_per_message(),
         "failed": failed,
         "kinds": flow.kinds,
-        "decided": Message.objects.exclude(state__in=Message.OPEN)
-        .select_related("excel_write")
-        .order_by("-decided_at")[:20],
-        "open_writes": list(
-            Write.objects.filter(status__in=writes.OPEN)
-            .select_related("message")
-            .order_by("message__decided_at")
-        ),
-        "median": services.median_seconds_per_message(),
-        "snapshot": snapshots.last_read(),
-        "mismatches": snapshots.mismatch_count(),
+        "last_paste": last,
+        "today_pastes": Paste.objects.filter(flow=flow.key, pasted_at__date=today).count(),
+        "today_confirmed": Message.objects.filter(
+            state=Message.State.CONFIRMED, decided_at__date=today
+        ).count(),
+        "waiting": Write.objects.filter(status__in=writes.OPEN).count(),
         "notice": notice,
         **flow.page_context(),
     }
+    if current:
+        card = current.card
+        context |= {
+            "card": card,
+            "m": card.message,
+            "d": card.draft,
+            "alerts": flow.alerts(card),
+            "raw": flow.evidence(card),
+            "ok_label": flow.ok_label(card),
+            "kind_tone": flow.kind_tones.get(str(_kind(card)), "neutral"),
+            "kind_label": flow.kinds.get(str(_kind(card)), ""),
+        }
     return render(request, "intake/inbox.html", context, status=status)
+
+
+def _kind(card: flows.Card) -> object:
+    d = card.draft
+    return d.get("kind") if isinstance(d, dict) else getattr(d, "kind", "")
 
 
 @member_page("intake.paste")
 def inbox(request: HttpRequest, slug: str) -> HttpResponse:
     form = PasteForm(request.POST or None)
     if request.method == "POST" and not FlowSettings.current().enabled:
-        return _page(request, PasteForm(), status=409)
+        return _page(request, PasteForm(), status=409, notice="흐름이 꺼져 있습니다.")
     if request.method == "POST" and form.is_valid():
         assert request.user.is_authenticated
         paste = services.receive_paste(form.cleaned_data["text"], request.user)
         ai.suggest(paste, current_principal(request))
+        shell.notify(request, f"{paste.messages.count()}건으로 나눴습니다.")
         return HttpResponseRedirect(request.path, status=303)
     return _page(request, form, status=400 if request.method == "POST" else 200)
 
@@ -112,20 +186,28 @@ STEPS = {
     "resend": writes.resend,
     "manual": writes.manual,
 }
+DONE = {
+    "skip": "버렸습니다.",
+    "hold": "보류했습니다.",
+    "restore": "되살렸습니다.",
+    "resend": "다시 보냈습니다.",
+    "manual": "닫았습니다.",
+}
 
 
 @member_page("intake.confirm")
 def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
     message = get_object_or_404(Message.objects.select_related("paste"), pk=message_id)
-    back = reverse("intake:inbox", kwargs={"slug": slug})
+    to_writes = request.POST.get("next") == "writes"
+    back = reverse("intake:writes" if to_writes else "intake:inbox", kwargs={"slug": slug})
     if request.method != "POST":
         return HttpResponseRedirect(back)
     assert request.user.is_authenticated
+    action = request.POST.get("action", "confirm")
     try:
-        action = request.POST.get("action")
         if action == "manual" and request.POST.get("sure") != "1":
             notice = "확인 단계를 거치지 않아 닫지 않았습니다."
-            return _page(request, PasteForm(), status=400, notice=notice)
+            return _writes_page(request, status=400, notice=notice)
         if action in STEPS:
             STEPS[action](message.pk, request.user)
         else:
@@ -135,22 +217,117 @@ def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
     except services.AlreadyDecided:
         return HttpResponseRedirect(back, status=303)
     except (writes.StillWriting, writes.NotOpen, writes.Duplicated) as e:
+        if to_writes:
+            return _writes_page(request, status=409, notice=str(e))
         return _page(request, PasteForm(), status=409, notice=str(e))
     except flows.Missing as e:
         card = flows.of(message).failed_card(message, request.POST, e)
         return _page(request, PasteForm(), failed=card, status=400)
+    done = DONE.get(action) or "확인했습니다."
+    shell.notify(
+        request, f"{label_of(message)} {done}", undo=message.pk if action == "skip" else ""
+    )
+    if action == "restore":
+        return HttpResponseRedirect(f"{back}?m={message.pk}", status=303)
     return HttpResponseRedirect(back, status=303)
+
+
+@dataclass
+class WriteRow:
+    write: Write
+    state: str
+    label: str
+    tone: str
+    name: str
+    summary: str
+    reason: str
+
+    @property
+    def can_act(self) -> bool:
+        return self.state in ("failed", "mismatch", "waiting")
+
+
+# 쓰기 상태 순서: 손쓸 것부터.
+WRITE_STATES = {
+    "failed": ("실패", "danger"),
+    "mismatch": ("불일치", "mis"),
+    "waiting": ("대기", "warning"),
+    "writing": ("쓰는 중", "info"),
+    "done": ("완료", "success"),
+    "manual": ("닫힘", "neutral"),
+}
+
+
+def _reason(write: Write) -> str:
+    result = write.job.result if isinstance(write.job.result, dict) else {}
+    if write.status == Write.Status.FAILED:
+        return str(result.get("error") or "도우미가 쓰지 못했습니다.")
+    if write.status == Write.Status.MISMATCH:
+        if result.get("duplicate"):
+            return f"엑셀에 같은 id 두 줄 · {', '.join(map(str, result['duplicate']))}"
+        return "엑셀 줄이 확인한 값과 다릅니다."
+    if write.status == Write.Status.MANUAL:
+        return "엑셀에 직접 넣음 · 되돌릴 수 없음"
+    return ""
+
+
+def _state(write: Write) -> str:
+    busy = (Job.Status.LEASED, Job.Status.WRITING)
+    if write.status == Write.Status.WAITING and write.job.status in busy:
+        return "writing"
+    return str(write.status)
+
+
+def _writes_page(request: HttpRequest, status: int = 200, notice: str = "") -> HttpResponse:
+    flow = flows.current()
+    today = timezone.localdate(now())
+    items = (
+        Write.objects.filter(Q(status__in=writes.OPEN) | Q(updated_at__date=today))
+        .select_related("message", "job")
+        .order_by("-updated_at")
+    )
+    order = list(WRITE_STATES)
+    rows = []
+    for w in items:
+        state = _state(w)
+        label, tone = WRITE_STATES[state]
+        card = flows.Card(w.message, w.message.draft)
+        rows.append(
+            WriteRow(w, state, label, tone, name_of(w.message), flow.summary(card), _reason(w))
+        )
+    rows.sort(key=lambda r: order.index(r.state))
+    stats = [
+        (label, tone, sum(1 for r in rows if r.state == k))
+        for k, (label, tone) in WRITE_STATES.items()
+    ]
+    context = shell.context(request, "writes") | {
+        "rows": rows,
+        "stats": stats,
+        "ask": request.GET.get("ask", ""),
+        "sheet": flow.sheets.get(flow.write_sheet, flow.write_sheet),
+        "notice": notice,
+    }
+    return render(request, "intake/writes.html", context, status=status)
+
+
+@member_page("intake.paste")
+def writes_page(request: HttpRequest, slug: str) -> HttpResponse:
+    return _writes_page(request)
 
 
 @member_page("intake.paste")
 def handoffs(request: HttpRequest, slug: str) -> HttpResponse:
-    items = Handoff.objects.exclude(to="접수 확인").select_related("message")[:100]
-    return render(request, "intake/handoffs.html", tab_context(request, items))
+    items = Handoff.objects.exclude(to="접수 확인").select_related(
+        "message", "message__decided_by"
+    )[:100]
+    return render(
+        request, "intake/handoffs.html", shell.context(request, "handoffs") | {"items": items}
+    )
 
 
 @member_page("member.manage")
 def report_page(request: HttpRequest, slug: str) -> HttpResponse:
-    context = tab_context(request, None) | {
+    context = shell.context(request, "report") | {
         "r": report.build(report.month_of(request.GET.get("month")))
     }
     return render(request, "intake/report.html", context)

@@ -1,114 +1,88 @@
-{% extends "web/base.html" %}
-{% load intake_tags %}
-{% block title %}확인함 · {{ tenant.name }} · AX{% endblock %}
-{% block nav %}{% include "intake/_tabs.html" with tab="inbox" %}{% endblock %}
-{% block head %}
-<style>
-.cards { list-style:none; padding:0; margin:0; }
-.card { border:1px solid var(--line); border-radius:8px; padding:.75rem; margin:0 0 1rem; }
-.card h4 { font-size:1rem; margin:0 0 .5rem; }
-.batch { margin:0 0 1.5rem; }
-.batch-head { display:flex; flex-wrap:wrap; align-items:baseline; gap:.25rem .75rem; margin:0 0 .5rem; }
-.batch-head h3 { margin:0; font-size:1.05rem; }
-.dropped summary { cursor:pointer; min-height:44px; display:inline-flex; align-items:center; }
-.dropped ul { list-style:none; margin:0; padding:.5rem .75rem; border:1px dashed var(--line); border-radius:8px; }
-.dropped li { display:flex; flex-wrap:wrap; align-items:center; gap:.25rem .5rem; overflow-wrap:anywhere; }
-form.inline { display:inline; }
-dl.answers { display:grid; grid-template-columns:auto 1fr; gap:.1rem .75rem; margin:.5rem 0; }
-dl.answers dd { margin:0; overflow-wrap:anywhere; }
-.chip { display:inline-block; margin:0 0 .25rem; padding:0 .5rem; border:1px solid currentColor; border-radius:999px; font-size:.85rem; }
-.card .pair { display:grid; gap:.75rem; }
-@media (min-width:48rem) { .card .pair { grid-template-columns:1fr 1.4fr; } }
-.original { margin:0; padding:.5rem .75rem; background:var(--soft); border-left:4px solid var(--line); white-space:pre-wrap; overflow-wrap:anywhere; }
-.row2 { display:grid; grid-template-columns:1fr 1fr; gap:.5rem; }
-fieldset { border:1px solid var(--line); border-radius:6px; margin:.5rem 0; padding:.25rem .75rem .75rem; min-width:0; }
-legend { font-weight:600; }
-.check { display:flex; gap:.5rem; align-items:flex-start; font-weight:400; }
-.check input { width:auto; margin-top:.3rem; }
-.actions { display:flex; flex-wrap:wrap; gap:.5rem; margin-top:.75rem; }
-.notes { margin:.25rem 0; padding-left:1.1rem; }
-.missing { border-color:var(--bad); }
-.stat { font-variant-numeric:tabular-nums; }
-</style>
-{% endblock %}
+{% extends "web/app.html" %}
+{% load ax intake_tags %}
 {% block main %}
-<h1>확인함</h1>
-{% if snapshot %}<p class="muted">사본 <time datetime="{{ snapshot.read_at|date:'c' }}">{{ snapshot.read_at|date:'n/j H:i' }}</time> 읽음{% if mismatches %} · <span class="warn">같은 id 두 줄 {{ mismatches }}줄</span>{% endif %}</p>{% endif %}
-{% if notice %}<p role="alert" class="bad">{{ notice }}</p>{% endif %}
-{% if flow.enabled %}<form method="post" class="stack" aria-label="붙여넣기">
+<div class="sc-page-head"><div><h1 class="sc-page-head-title">확인함</h1><p class="sc-page-head-sub">남음 <span class="ax-mono">{{ left }}</span> · 보류 <span class="ax-mono">{{ held }}</span> · 건당 <span class="ax-mono">{{ median|seconds }}</span></p></div></div>
+{% if notice %}<div role="alert" tabindex="-1" autofocus class="sc-alert sc-alert--error ax-alert">{% include "web/_icon.html" with name="warn" %}<span>{{ notice }}</span></div>{% endif %}
+{% if flow.enabled %}<form method="post" class="sc-panel ax-paste" aria-labelledby="paste-l">
 {% csrf_token %}
-{{ form.as_div }}
-<button type="submit"{% if not groups %} autofocus{% endif %}>올리기</button>
-</form>{% else %}<p role="status">흐름이 꺼져 있습니다.</p>{% endif %}
+<div class="sc-field" style="flex: 999 1 320px">
+<label id="paste-l" class="sc-field-label" for="paste">{{ form.text.label }}</label>
+<textarea id="paste" name="text" class="sc-input" rows="2" aria-describedby="paste-meta{% if form.text.errors %} paste-e{% endif %}"{% if form.text.errors %} aria-invalid="true" autofocus{% endif %}>{{ form.text.value|default_if_none:"" }}</textarea>
+</div>
+<button type="submit" class="sc-btn sc-btn--secondary">건별로 나누기</button>
+<p id="paste-meta" class="sc-field-hint" style="flex: 1 1 100%">오늘 붙여넣은 묶음 <span class="ax-mono">{{ today_pastes }}</span>개{% if last_paste %} · 마지막 <span class="ax-mono">{{ last_paste.pasted_at|date:"H:i" }}</span>{% endif %}</p>
+{% if form.text.errors %}<p id="paste-e" role="alert" class="sc-field-error" style="flex: 1 1 100%">붙여넣을 글을 넣으세요.</p>{% endif %}
+</form>{% else %}<div role="status" class="sc-alert ax-alert ax-alert--warning">{% include "web/_icon.html" with name="warn" %}<span>흐름이 꺼져 있습니다.</span></div>{% endif %}
 
-<h2>확인할 글 <span class="muted">{{ open_count }}건</span></h2>
-{% for g in groups %}{% with when=g.paste.pasted_at|date:"H:i" %}
-<section class="batch" aria-label="묶음 {{ when }}">
-<div class="batch-head">
-<h3>묶음 {{ when }}</h3>
-<span class="muted">{{ g.cards|length }}건</span>
-{% if g.dropped %}<details class="dropped">
-<summary>버림 {{ g.dropped|length }}</summary>
-<ul aria-label="버린 건">{% for x in g.dropped %}
-<li><s>{{ x.draft.sender|default:"보낸 사람 없음" }}</s> · {{ x.text|truncatechars:40 }}
-<form method="post" action="{% url 'intake:decide' slug=tenant.slug message_id=x.id %}">{% csrf_token %}<button type="submit" name="action" value="restore" class="plain" aria-label="{{ x.draft.sender|default:'보낸 사람 없음' }} 되살리기">되살리기</button></form></li>
+{% if not groups %}
+<section class="ax-empty" aria-labelledby="empty-h">
+<h2 id="empty-h" class="sc-panel-title">확인할 {{ flow_def.noun }}이 없습니다</h2>
+<p>받은 글을 위 칸에 붙여넣으면 건별 초안이 여기에 생깁니다.</p>
+<p>오늘 확인 <span class="ax-mono">{{ today_confirmed }}</span>건 · 쓰기 대기 <span class="ax-mono">{{ waiting }}</span>건</p>
+</section>
+{% else %}
+<div class="ax-inbox">
+<nav class="ax-queue" aria-label="확인 전·보류 건">
+{% for g in groups %}
+<section class="sc-panel ax-grp" aria-label="묶음 {{ g.title }}, 남음 {{ g.rows|length }}건">
+<div class="ax-grp-h">
+<h2 class="ax-grp-title ax-mono">{{ g.title }}</h2>
+<span class="ax-grp-meta"><span class="ax-mono">{{ g.paste.pasted_at|date:"H:i" }}</span> 붙여넣음 · {{ g.total }}건 · 확인 {{ g.done }} · 남음 {{ g.rows|length }}</span>
+{% if g.dropped %}<details class="ax-drop">
+<summary class="sc-chip">버림 {{ g.dropped|length }}</summary>
+<ul class="ax-dropbox" aria-label="버린 건">{% for x in g.dropped %}
+<li><span><span class="ax-mono">{{ x.no }}</span> <span class="ax-struck">{{ x.name }}</span> · {{ x.summary }}</span>
+<form method="post" action="{% url 'intake:decide' slug=tenant.slug message_id=x.message.id %}">{% csrf_token %}<button type="submit" name="action" value="restore" class="sc-btn sc-btn--secondary sc-btn--sm" aria-label="{{ x.no }}번 {{ x.name }} 되살리기">되살리기</button></form></li>
 {% endfor %}</ul>
 </details>{% endif %}
 </div>
-<ol class="cards">
-{% for card in g.cards %}{% with m=card.message d=card.draft %}
-<li class="card">
-<article aria-labelledby="h-{{ m.id }}">
-{% if m.state == "held" %}<p class="chip warn">보류</p>{% endif %}
-<h4 id="h-{{ m.id }}">{{ d.sender|default:"보낸 사람 없음" }}{% if d.at %} · <time>{{ d.at }}</time>{% endif %} · {{ kinds|get:d.kind }}</h4>
-<div class="pair">
-<blockquote class="original" aria-label="원문">{{ d.text }}</blockquote>
-<form method="post" action="{% url 'intake:decide' slug=tenant.slug message_id=m.id %}" aria-label="초안">
-{% csrf_token %}
-{% if card.errors %}
-<div role="alert" id="err-{{ m.id }}" tabindex="-1" autofocus class="bad">빈 칸: {{ card.errors|join:", " }}</div>
-{% endif %}
-{% if d.warnings %}<ul class="notes warn">{% for w in d.warnings %}<li>{{ w }}</li>{% endfor %}</ul>{% endif %}
-
-{% include flow_def.card_template %}
-
-{% if d.handoffs %}<ul class="notes">{% for h in d.handoffs %}<li>넘김: {{ h.to }} — {{ h.reason }}</li>{% endfor %}</ul>{% endif %}
-
-<div class="actions">
-<button type="submit" name="action" value="confirm"{% if forloop.first and forloop.parentloop.first and not failed %} autofocus{% endif %}>확인</button>
-{% if m.state == "pending" %}<button type="submit" name="action" value="hold" class="plain" formnovalidate>보류</button>{% endif %}
-<button type="submit" name="action" value="skip" class="plain" formnovalidate>버리기</button>
-</div>
-</form>
-</div>
-</article>
-</li>
+<ol class="ax-rows">
+{% for r in g.rows %}{% with m=r.card.message %}
+<li><a class="ax-row" href="?m={{ m.id }}"{% if current.card.message.id == m.id %} aria-current="true"{% endif %} aria-label="{{ r.no }}번 {{ r.name }}{% if m.state == 'held' %}, 보류{% endif %}{% for f in r.flags %}, {{ f.text }}{% endfor %}"><span class="ax-row-no ax-mono">{{ r.no }}</span><span style="min-width: 0"><span class="ax-row-top"><span class="ax-row-name">{{ r.name }}</span>{% if m.state == "held" %}<span class="sc-badge sc-badge--warning ax-dot">보류</span>{% endif %}</span><span class="ax-row-sum">{{ r.summary }}</span>{% if r.flags %}<span class="ax-row-flags">{% for f in r.flags %}{% include "intake/_flag.html" %}{% endfor %}</span>{% endif %}</span></a></li>
 {% endwith %}{% endfor %}
 </ol>
 </section>
-{% endwith %}{% empty %}<p>확인할 글이 없습니다.</p>{% endfor %}
+{% endfor %}
+</nav>
 
-{% if open_writes %}<section aria-labelledby="h-open-writes">
-<h2 id="h-open-writes">엑셀에 안 들어간 건 <span class="muted">{{ open_writes|length }}건</span></h2>
-<ul aria-label="엑셀에 안 들어간 건">{% for w in open_writes %}{% with m=w.message who=w.message.draft.sender|default:"보낸 사람 없음" %}
-<li><time datetime="{{ m.decided_at|date:'c' }}">{{ m.decided_at|date:'n/j H:i' }}</time> {{ who }} — <span class="paste-text">{{ m.text|truncatechars:60 }}</span>
-<span class="chip{% if w.status != 'waiting' %} warn{% endif %}">엑셀 {{ w.get_status_display }}</span>
-<form method="post" action="{% url 'intake:decide' slug=tenant.slug message_id=m.id %}" class="inline">{% csrf_token %}{% if w.status != "waiting" %}<button type="submit" name="action" value="resend" class="plain" aria-label="{{ who }} 엑셀에 다시 보내기">다시 보내기</button> {% endif %}
-<details><summary>엑셀에 직접 넣음 · <span class="warn">되돌릴 수 없음</span></summary>
-<p id="manual-{{ m.id }}" class="warn">{{ who }} 건을 엑셀에 손으로 넣었다고 닫습니다. 닫으면 다시 보낼 수 없습니다.</p>
-<input type="hidden" name="sure" value="1">
-<button type="submit" name="action" value="manual" class="plain" aria-describedby="manual-{{ m.id }}">{{ who }} 엑셀에 직접 넣음 확인</button>
-</details></form></li>
-{% endwith %}{% endfor %}</ul>
-</section>{% endif %}
-
-<h2>확인한 글</h2>
-<p class="stat">건당 확인 시간(중앙값) <strong>{{ median|seconds }}</strong></p>
-{% if decided %}
-<ul>{% for m in decided %}
-<li><time datetime="{{ m.decided_at|date:'c' }}">{{ m.decided_at|date:'n/j H:i' }}</time> {{ m.get_state_display }} — <span class="paste-text">{{ m.text|truncatechars:60 }}</span>{% if m.state == "skipped" %}
-<form method="post" action="{% url 'intake:decide' slug=tenant.slug message_id=m.id %}" class="inline">{% csrf_token %}<button type="submit" name="action" value="restore" class="plain" aria-label="{{ m.draft.sender|default:'보낸 사람 없음' }} 되살리기">되살리기</button></form>{% endif %}{% with w=m.excel_write %}{% if w %}
-<span class="chip{% if w.status == 'failed' or w.status == 'mismatch' %} warn{% endif %}">엑셀 {{ w.get_status_display }}</span>{% endif %}{% endwith %}</li>
-{% endfor %}</ul>
-{% else %}<p>확인한 글이 없습니다.</p>{% endif %}
+<section class="sc-panel ax-detail" aria-labelledby="dt-h">
+{% if not current %}
+<div class="sc-panel-section" style="align-items: flex-start">
+<h2 id="dt-h" class="ax-dt-title">확인할 {{ flow_def.noun }}이 없습니다</h2>
+<a class="sc-btn sc-btn--secondary sc-btn--sm" href="{% url 'intake:writes' slug=tenant.slug %}">쓰기 상태 보기</a>
+</div>
+{% else %}
+<div class="sc-panel-section ax-dt-head">
+<h2 id="dt-h" class="ax-dt-title"><span class="ax-muted" style="font-size: 0.8125rem; font-weight: 500; margin-right: 6px"><span class="ax-mono">{{ current.no }}</span>번</span>{{ current.name }}</h2>
+{% if kind_label %}<span class="sc-badge sc-badge--{{ kind_tone }}">{{ kind_label }}</span>{% endif %}
+{% if m.state == "held" %}<span class="sc-badge sc-badge--warning ax-dot">보류</span>{% endif %}
+<span class="ax-dt-meta ax-mono">{{ m.paste.pasted_at|date:"n/j H:i" }}</span>
+</div>
+<div class="sc-panel-section ax-dt-body">
+{% if alerts %}<ul aria-label="경고" class="ax-alerts">
+{% for a in alerts %}<li class="sc-alert ax-alert {% if a.tone == 'danger' %}sc-alert--error{% elif a.tone == 'warning' %}ax-alert--warning{% endif %}">{% include "web/_icon.html" with name="warn" %}<span><strong>{{ a.title }}</strong> {{ a.body }}</span></li>{% endfor %}
+</ul>{% endif %}
+<div class="ax-compare">
+<figure class="ax-src">
+<figcaption class="ax-pane-h"><span class="sc-field-label">원문</span><span class="ax-muted" style="font-size: var(--text-xs)">{{ flow_def.source_label }}{% if d.at %} · <span class="ax-mono">{{ d.at }}</span>{% endif %}</span></figcaption>
+<blockquote class="ax-raw" style="margin: 0">{{ d.text|highlight:raw }}</blockquote>
+</figure>
+<form method="post" class="ax-draft" action="{% url 'intake:decide' slug=tenant.slug message_id=m.id %}" aria-label="초안">
+{% csrf_token %}
+<div class="ax-pane-h" style="margin: 0"><span class="sc-field-label">초안</span><span class="sc-badge sc-badge--neutral">{{ flow_def.label }} 칸</span></div>
+{% if card.errors %}<div id="save-e" role="alert" tabindex="-1" autofocus class="sc-alert sc-alert--error ax-alert">{% include "web/_icon.html" with name="warn" %}<span><strong>확인하지 못했습니다.</strong> 빈 칸: {{ card.errors|join:", " }}</span></div>{% endif %}
+{% include flow_def.card_template %}
+{% if d.handoffs %}<ul class="ax-alerts" aria-label="넘길 일">{% for h in d.handoffs %}<li class="ax-check"><span><strong>{{ h.to }}으로 넘김</strong> · {{ h.reason }}</span></li>{% endfor %}</ul>{% endif %}
+<div class="ax-actions">
+<button type="submit" name="action" value="confirm" class="sc-btn sc-btn--sm">{{ ok_label }} <span class="ax-kbd" aria-hidden="true">Enter</span></button>
+{% if m.state == "pending" %}<button type="submit" name="action" value="hold" class="sc-btn sc-btn--secondary sc-btn--sm" formnovalidate>보류</button>{% endif %}
+<button type="submit" name="action" value="skip" class="sc-btn sc-btn--danger sc-btn--sm ax-push" formnovalidate>버리기</button>
+</div>
+</form>
+</div>
+</div>
+{% endif %}
+</section>
+</div>
+{% endif %}
 {% endblock %}

@@ -15,6 +15,7 @@ def owner(transactional_db: None) -> Seat:
 
 
 def _no_side_scroll(page: Page) -> None:
+    page.wait_for_load_state("load")  # 스타일이 붙기 전에 재지 않는다
     wide = page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
     assert wide <= 0, f"가로 스크롤 {wide}px"
 
@@ -29,7 +30,7 @@ def test_keyboard_only_invite_at_390px(page: Page, live_server: LiveServer, owne
     _no_side_scroll(page)
 
     invite = page.get_by_role("form", name="초대")
-    invite.get_by_role("textbox", name="메일").focus()
+    invite.get_by_role("textbox", name="초대할 메일").focus()
     page.keyboard.insert_text("newbie@alpha.example.test")
     page.keyboard.press("Tab")
     expect(invite.get_by_role("combobox", name="역할")).to_be_focused()
@@ -37,7 +38,14 @@ def test_keyboard_only_invite_at_390px(page: Page, live_server: LiveServer, owne
     expect(invite.get_by_role("button", name="초대 메일 보내기")).to_be_focused()
     page.keyboard.press("Enter")
 
-    row = page.get_by_role("row", name="newbie@alpha.example.test 직원 초대됨")
-    expect(row).to_be_visible()
-    expect(page.get_by_role("definition").filter(has_text="USD")).to_be_visible()
+    row = (
+        page.get_by_role("list", name="직원")
+        .get_by_role("listitem")
+        .filter(has_text="newbie@alpha.example.test")
+    )
+    expect(row).to_contain_text("초대됨")
+    expect(row).to_contain_text("직원")
+    expect(page.get_by_role("definition").filter(has_text="USD")).to_have_count(
+        2
+    )  # 한도·이번 달 비용
     _no_side_scroll(page)

@@ -1,4 +1,11 @@
-{% load intake_tags %}{% for f in flow_def.fields %}
-<label for="{{ m.id }}-{{ f.name }}">{{ f.label }}</label>
-<input id="{{ m.id }}-{{ f.name }}" name="{{ f.name }}" value="{{ d|get:f.name|default_if_none:'' }}"{% if f.name in card.missing %} class="missing" aria-invalid="true"{% endif %}>
-{% endfor %}
+{% load intake_tags %}<div class="ax-grid2">{% for f in flow_def.fields %}{% if not f.long %}
+<div class="sc-field">
+<label class="sc-field-label" for="{{ m.id }}-{{ f.name }}">{{ f.label }}</label>
+<input id="{{ m.id }}-{{ f.name }}" name="{{ f.name }}" value="{{ d|get:f.name|default_if_none:'' }}" class="sc-input"{% if f.name in card.missing %} aria-invalid="true" aria-describedby="save-e"{% endif %}>
+</div>{% endif %}{% endfor %}
+</div>
+{% for f in flow_def.fields %}{% if f.long %}
+<div class="sc-field">
+<label class="sc-field-label" for="{{ m.id }}-{{ f.name }}">{{ f.label }}</label>
+<textarea id="{{ m.id }}-{{ f.name }}" name="{{ f.name }}" class="sc-input" rows="3"{% if f.name in card.missing %} aria-invalid="true" aria-describedby="save-e"{% endif %}>{{ d|get:f.name|default_if_none:'' }}</textarea>
+</div>{% endif %}{% endfor %}

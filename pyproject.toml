@@ -59,6 +59,8 @@ ignore = ["RUF001", "RUF002", "RUF003"]
 "config/settings_test.py" = ["F403", "F405"]
 # 도우미는 고객사 PC 에서 키트 없이 돈다 — 표준 라이브러리 전송기를 쓴다.
 "axhelper/transport.py" = ["TID251"]
+# 디자인 시스템 받기는 앱 밖 개발 도구다(판을 올릴 때만 손으로 돌린다).
+"scripts/design/fetch.py" = ["TID251"]
 
 # 바깥 HTTP·주소 해석은 키트 관문(`sandcorp_kit.core.outbound`)만, 시각·난수는 키트 모듈만.
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
