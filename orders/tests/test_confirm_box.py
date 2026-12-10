@@ -63,7 +63,7 @@ def test_batch_is_split_confirmed_and_timed(two_tenants: tuple[Seat, Seat]) -> N
     assert first.draft["lines"][0]["code"] == "M05"
 
     page = a.client.get(a.url()).content.decode()
-    assert page.count('aria-label="원문"') == 3 and "상토 삼십포" in page
+    assert page.count('class="ax-row"') == 3 and "상토 삼십포" in page
 
     with use_clock(FixedClock(T0 + timedelta(seconds=20))):
         assert a.client.post(a.url(f"m/{first.id}/"), _form(first)).status_code == 303
@@ -104,8 +104,8 @@ def test_hold_drop_restore_by_batch(two_tenants: tuple[Seat, Seat]) -> None:
         assert a.client.post(a.url(f"m/{first.id}/"), {"action": "hold"}).status_code == 303
         assert a.client.post(a.url(f"m/{third.id}/"), {"action": "skip"}).status_code == 303
     page = a.client.get(a.url()).content.decode()
-    assert page.count('aria-label="원문"') == 2  # 보류는 남고 버린 건은 빠진다
-    assert 'aria-label="묶음 09:00"' in page  # 묶음 머리: 붙여넣은 시각(Asia/Seoul)
+    assert page.count('class="ax-row"') == 2  # 보류는 남고 버린 건은 빠진다
+    assert ">09:00</span> 붙여넣음" in page  # 묶음 머리: 붙여넣은 시각(Asia/Seoul)
     assert "버림 1" in page and "편옥자 되살리기" in page
     assert ">보류<" in page
 
