@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Generator
 from typing import Any
 
@@ -144,9 +145,9 @@ def test_scenario_16_route_in_use_cannot_be_removed(db: None, fakes: FakeProvide
     assert 'value="forward"' not in _panel(admin)
 
 
-@pytest.mark.django_db(transaction=True)
-def test_routes_migration_back_and_forward() -> None:
-    """롤백: 허용 목록의 첫 길을 옛 칸에. 앞으로: 메일 정의 {forward}·{ours}, 설정 그 둘."""
+@pytest.fixture
+def at_0013(transactional_db: None) -> Generator[MigrationExecutor]:
+    """뒤 마이그레이션(0014~) 왕복은 준비·뒷정리다 — 본문은 시험할 0012·0013 만 오간다."""
     tenant = Tenant.objects.create(slug="mig", name="mig")
     with with_tenant(tenant):
         FlowDef.objects.create(
@@ -156,14 +157,25 @@ def test_routes_migration_back_and_forward() -> None:
         FlowDef.objects.create(key="p", name="p", inlets=["forward"], fields=[])
         FlowSettings.objects.create(flow="m", mail_route="mailbox", reply_route="customer")
     executor = MigrationExecutor(connection)
-    executor.migrate([("intake", "0012_drop_flow_settings_slack")])  # 0013_mail_routes 앞
+    executor.migrate([("intake", "0013_mail_routes")])
+    executor.loader.build_graph()
+    yield executor
+    executor.loader.build_graph()
+    executor.migrate(executor.loader.graph.leaf_nodes())  # 마지막 판까지(뒤 시험의 표)
+
+
+def test_routes_migration_back_and_forward(at_0013: MigrationExecutor) -> None:
+    """롤백: 허용 목록의 첫 길을 옛 칸에. 앞으로: 메일 정의 {forward}·{ours}, 설정 그 둘."""
+    at_0013.migrate([("intake", "0012_drop_flow_settings_slack")])  # 0013_mail_routes 앞
     with connection.cursor() as c:
         c.execute("SELECT key, inlet, outlet FROM intake_flowdef ORDER BY key")
         assert c.fetchall() == [("m", "mailbox", "customer"), ("p", "", "")]
 
-    executor.loader.build_graph()
-    executor.migrate(executor.loader.graph.leaf_nodes())
-    got = {d.key: (d.inlets, d.outlets) for d in FlowDef._base_manager.all()}
-    assert got == {"m": (["forward"], ["ours"]), "p": ([], [])}
-    s = FlowSettings._base_manager.get()
-    assert (s.mail_route, s.reply_route) == ("forward", "ours")
+    at_0013.loader.build_graph()
+    at_0013.migrate([("intake", "0013_mail_routes")])
+    with connection.cursor() as c:
+        c.execute("SELECT key, inlets, outlets FROM intake_flowdef ORDER BY key")
+        got = [(k, json.loads(i), json.loads(o)) for k, i, o in c.fetchall()]
+        assert got == [("m", ["forward"], ["ours"]), ("p", [], [])]
+        c.execute("SELECT mail_route, reply_route FROM intake_flowsettings")
+        assert c.fetchall() == [("forward", "ours")]

@@ -10,11 +10,12 @@ from __future__ import annotations
 
 from contextlib import suppress
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Literal, cast, get_args
 
 from django.contrib.auth import get_user_model
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
+from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import current_tenant, with_tenant
 from sandcorp_kit.core.errors import Conflict, KitError, NotFound
 from sandcorp_kit.core.models import Membership, Tenant
@@ -22,6 +23,7 @@ from sandcorp_kit.mailbox import service
 from sandcorp_kit.mailbox.models import MailConnection
 from sandcorp_kit.perm.check import current_principal
 
+from intake.models import MailboxPoll
 from intake.slack_cases import person
 
 type Provider = Literal["google", "microsoft"]
@@ -49,6 +51,7 @@ SKIP_FOLDERS = frozenset(
     | {"보낸 편지함", "임시 보관함", "정크 메일", "지운 편지함", "보낼 편지함", "대화 기록"}
 )
 READ_SCOPE = "mail.read"
+GAP_SHOWN = timedelta(days=7)  # 끊긴 기간 경고를 보이는 동안
 _DONE: dict[Intent, Done] = {
     "connect": "connected",
     "reconnect": "reconnected",
@@ -108,6 +111,7 @@ def _connection(line: MailConnection) -> Connection:
         tenant_id=line.tenant_id, user_id=line.connected_by, status=Membership.Status.ACTIVE
     ).exists()
     provider = cast(Provider, line.provider)
+    gap = MailboxPoll.objects.filter(connection_id=line.pk, gap_at__gte=now() - GAP_SHOWN).first()
     return Connection(
         id=line.pk,
         provider=provider,
@@ -120,6 +124,7 @@ def _connection(line: MailConnection) -> Connection:
         last_received=_last_received(line),
         reason=line.reason,
         since=line.reason_at,
+        gap_days=gap.gap_days if gap else 0,
     )
 
 

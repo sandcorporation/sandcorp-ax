@@ -2,6 +2,9 @@
 
 DB·네트워크 없는 순수 함수다. 테넌트 문맥(`Context`)은 부르는 쪽이 모아 넘긴다. 순서:
 전달 확인 → 꺼짐 → 루프 → 스팸·자동 메일 머리 → 받는 길(수동 전달·전달 경로) → 하루·시간당 상한.
+
+연결 메일함(`Context.route == "mailbox"`, 명세 #101 「거름」)은 전달 확인·전달 경로 검증을 건너뛰고,
+루프에 From = 연결 주소(`Context.own`)를 더한다.
 """
 
 from __future__ import annotations
@@ -45,6 +48,7 @@ class Reason(StrEnum):
     DAILY_LIMIT = "daily_limit"
     HOURLY_LIMIT = "hourly_limit"
     RETIRED = "retired"  # 다시 발급으로 무효가 된 받는 주소(받는 주소 단계, triage 밖)
+    ROUTE_CHANGED = "route_changed"  # 받기를 메일함으로 바꾼 뒤 옛 받는 주소로 온 메일(triage 밖)
 
     @property
     def label(self) -> str:
@@ -64,6 +68,7 @@ _LABELS = {
     Reason.DAILY_LIMIT: "하루 상한",
     Reason.HOURLY_LIMIT: "시간당 상한",
     Reason.RETIRED: "옛 받는 주소",
+    Reason.ROUTE_CHANGED: "받는 곳 바뀜",
 }
 
 
@@ -80,6 +85,8 @@ class Context:
     sender_last_hour: int = 0
     our_message_ids: frozenset[str] = frozenset()
     enabled: bool = True
+    route: str = "forward"  # `mailgate.service.InletKind`
+    own: str = ""  # 연결 메일함 주소 — 이 주소가 보낸 메일은 루프
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,22 +166,28 @@ def triage(mail: InboundMail, ctx: Context) -> Verdict:
     def filtered(reason: Reason) -> Verdict:
         return Verdict("filtered", digest, reason)
 
-    if sender in FORWARDING_SENDERS and (mail.spf or mail.dkim):
+    mailbox = ctx.route == "mailbox"
+    if not mailbox and sender in FORWARDING_SENDERS and (mail.spf or mail.dkim):
         return Verdict("confirmation", digest)
     if not ctx.enabled:
         return filtered(Reason.OFF)
     ours = {_message_id(m) for m in ctx.our_message_ids}
     if _message_id(mail.message_id) in ours or mail.header("X-AX-Reply"):
         return filtered(Reason.LOOP)
+    if mailbox and ctx.own and sender == address(ctx.own):
+        return filtered(Reason.LOOP)
     if (reason := _header_reason(mail)) is not None:
         return filtered(reason)
 
     inquiry = address(ctx.inquiry)
     registered = {address(a) for a in ctx.staff} | ({inquiry} if inquiry else set())
-    if sender in registered:
+    kind: Kind
+    if mailbox:  # 공급자가 이미 받은 메일함 — 전달 경로·수동 전달 서명 검증이 없다
+        kind = "manual" if sender in registered else "inquiry"
+    elif sender in registered:
         if not (mail.spf or mail.dkim):
             return filtered(Reason.NOT_STAFF)
-        kind: Kind = "manual"
+        kind = "manual"
     elif _forwarded(mail, inquiry):
         kind = "inquiry"
     elif _FWD_SUBJECT.match(mail.subject):

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import logging
 from datetime import date, datetime, time, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from django.conf import settings
 from django.contrib.auth.models import AbstractBaseUser
@@ -25,6 +25,7 @@ from sandcorp_kit.core.context import current_tenant, with_tenant
 from sandcorp_kit.core.errors import NeedsHuman, Rejected, Transient
 from sandcorp_kit.core.ids import new_ulid
 from sandcorp_kit.core.models import Outbox
+from sandcorp_kit.mailbox.provider import DsnReport
 
 from connector.models import ReplyMail, Write
 from intake import flows
@@ -56,6 +57,7 @@ HORIZON_DAYS = 30
 LOOK_EVERY = timedelta(minutes=10)
 LOOK_BATCH = 50
 DECIDE_AFTER = timedelta(hours=24)
+DSN_WINDOW = timedelta(hours=1)
 W = Write.Status
 
 _TO_STATUS = {ReplyState.QUEUED: W.WAITING} | {
@@ -351,18 +353,61 @@ def on_delivery(events: list[mail.DeliveryEvent]) -> None:
         if reply is None:
             log.info("반송: 모르는 Message-ID — 버림")
             continue
-        with with_tenant(reply.tenant), transaction.atomic():
-            write = _lock(reply.write_id)
-            if write is None or write.reply.message_id != mid:
-                continue
-            label = "수신 거부" if event.kind == "complaint" else "반송"
-            reason = (event.reason or label)[:500]
-            moved = _apply(write, Delivered(event.kind), reason=reason)
-            if moved and (event.permanent or event.kind == "complaint"):
-                BlockedAddress.objects.get_or_create(
-                    address=write.reply.to.strip().lower(),
-                    defaults={"kind": event.kind, "reason": reason},
-                )
+        with with_tenant(reply.tenant):
+            _delivered(reply, event.kind, event.reason, permanent=event.permanent)
+
+
+def _delivered(
+    reply: ReplyMail, kind: Literal["bounce", "complaint"], why: str, *, permanent: bool
+) -> bool:
+    """문맥 테넌트의 그 답장(지금 판)을 반송·수신 거부로 옮긴다. hard 반송·수신 거부는 막힌 주소."""
+    with transaction.atomic():
+        write = _lock(reply.write_id)
+        if write is None or write.reply.message_id != reply.message_id:
+            return False
+        label = "수신 거부" if kind == "complaint" else "반송"
+        reason = (why or label)[:500]
+        moved = _apply(write, Delivered(kind), reason=reason)
+        if moved and (permanent or kind == "complaint"):
+            BlockedAddress.objects.get_or_create(
+                address=write.reply.to.strip().lower(),
+                defaults={"kind": kind, "reason": reason},
+            )
+        return moved
+
+
+def _bounced(report: DsnReport) -> ReplyMail | None:
+    """반송 보고가 가리키는 문맥 테넌트의 답장. 우리 `Message-ID` 면 그것, 아니면(공급자가
+    `Message-ID` 를 바꿨을 때) 받는 이 + `In-Reply-To`(답한 받은 메일) + 보낸 시각 ±1시간으로
+    하나만 맞을 때. 못 찾거나 둘 이상이면 None — 상태를 바꾸지 않는다."""
+    mid = _mid(report.original_message_id)
+    if mid and (found := ReplyMail.objects.filter(message_id=mid).first()) is not None:
+        return found
+    answered = _mid(report.original_in_reply_to)
+    to = {a.strip().lower() for a in (*report.original_to, *report.failed)} - {""}
+    if not answered or not to or report.received_at is None:
+        return None
+    around = (report.received_at - DSN_WINDOW, report.received_at + DSN_WINDOW)
+    rows = list(
+        ReplyMail.objects.filter(
+            to__in=to,
+            sent_at__range=around,
+            write__message__paste__mail__message_id=answered,
+        )[:2]
+    )
+    return rows[0] if len(rows) == 1 else None
+
+
+def on_dsn(reports: list[DsnReport]) -> int:
+    """연결 메일함 받은편지함의 반송 보고(문맥 테넌트) — 찾은 답장을 반송(hard)으로. 옮긴 수."""
+    moved = 0
+    for report in reports:
+        reply = _bounced(report)
+        if reply is None:
+            log.info("반송 보고: 맞는 답장 없음 — 그대로")
+            continue
+        moved += _delivered(reply, "bounce", "반송", permanent=True)
+    return moved
 
 
 def look_unknown() -> int:

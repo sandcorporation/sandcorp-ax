@@ -44,7 +44,13 @@ class MailHead(TenantScoped):
 
     `dedupe` 는 `Message-ID`, 없으면 (From·Date·제목·본문)의 해시다. `previous` 는 고객 재답장이
     이은 바로 앞 건(`In-Reply-To`·`References` 가 가리키는 받은 메일 가운데 가장 새것).
+    연결 메일함으로 받은 메일(`route=mailbox`)은 연결·공급자 메시지 id·스레드 id 를 더 남기고,
+    (테넌트, 연결, 공급자 메시지 id)도 한 번만이다.
     """
+
+    class Route(models.TextChoices):
+        FORWARD = "forward", "전달"
+        MAILBOX = "mailbox", "메일함"
 
     paste = models.OneToOneField(Paste, on_delete=models.PROTECT, related_name="mail")
     dedupe = models.CharField(max_length=64)
@@ -62,10 +68,19 @@ class MailHead(TenantScoped):
     previous = models.ForeignKey(
         "self", null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
     )
+    route = models.CharField(max_length=8, choices=Route.choices, default=Route.FORWARD)
+    connection_id = models.CharField(max_length=26, blank=True)  # 키트 `MailConnection`
+    provider_id = models.CharField(max_length=255, blank=True)
+    thread_id = models.CharField(max_length=255, blank=True)
 
     class Meta:
         constraints = [  # noqa: RUF012 — Django Meta
-            models.UniqueConstraint(fields=["tenant", "dedupe"], name="intake_mail_head_dedupe")
+            models.UniqueConstraint(fields=["tenant", "dedupe"], name="intake_mail_head_dedupe"),
+            models.UniqueConstraint(
+                fields=["tenant", "connection_id", "provider_id"],
+                condition=~models.Q(provider_id=""),
+                name="intake_mail_head_provider",
+            ),
         ]
         indexes = [models.Index(fields=["tenant", "sender_hash", "received_at"])]  # noqa: RUF012
 
@@ -313,3 +328,26 @@ class MailboxAlert(TenantScoped):
 
     def __str__(self) -> str:
         return f"{self.connection_id} {self.reason}"
+
+
+class MailboxPoll(TenantScoped):
+    """연결 하나의 받기 조회 상태(`intake.mailbox_in`) — 반송(DSN)을 어디까지 봤나, 끊긴 기간.
+
+    폴더 시작점은 키트 줄(`MailConnection.cursors`)에 있다. `dsn_at` 은 마지막으로 본 반송 메일의
+    받은 시각, `dsn_seen` 은 그 시각에 본 공급자 id(같은 시각 메일을 두 번 판정하지 않게).
+    `gap_days`·`gap_at` 은 시작점이 만료돼 7일까지만 메운 때 끊겨 있던 날 수와 그 시각.
+    """
+
+    connection_id = models.CharField(max_length=26)
+    dsn_at = models.DateTimeField(null=True, blank=True)
+    dsn_seen = models.JSONField(default=list, blank=True)
+    gap_days = models.PositiveIntegerField(default=0)
+    gap_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [  # noqa: RUF012 — Django Meta
+            models.UniqueConstraint(fields=["tenant", "connection_id"], name="intake_mbx_poll")
+        ]
+
+    def __str__(self) -> str:
+        return self.connection_id

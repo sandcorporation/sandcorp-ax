@@ -28,8 +28,6 @@ KEEP_DAYS = 90
 NEED_INQUIRY = "켜려면 문의 주소가 있어야 합니다."
 BAD_ADDRESS = "메일 주소 꼴이 아닙니다."
 _SPLIT = re.compile(r"[\s,;]+")
-# 받기를 전달에서 메일 연결로 바꾼 뒤 옛 받는 주소로 온 메일(걸러낸 이유, #105 가 남긴다).
-ROUTE_CHANGED = "route_changed"
 NO_CONNECTION = "메일 연결이 없습니다"
 GMAIL_SEND_ONLY = "Gmail 연결은 보내기만 됩니다"
 
@@ -135,8 +133,6 @@ class MailPanel:
 
 
 def _label(reason: str) -> str:
-    if reason == ROUTE_CHANGED:
-        return "받는 곳 바뀜"
     try:
         return Reason(reason).label
     except ValueError:
@@ -251,7 +247,7 @@ def panel(d: FlowDef, settings: FlowSettings, draft: Mapping[str, str] | None = 
         folder_id,
         only,
         connections=mailbox_link.connections(),
-        stale_forward=sum(f.reason == ROUTE_CHANGED for f in filtered),
+        stale_forward=sum(f.reason == Reason.ROUTE_CHANGED for f in filtered),
     )
 
 
