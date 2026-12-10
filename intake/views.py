@@ -507,6 +507,7 @@ def _writes_page(request: HttpRequest, status: int = 200, notice: str = "") -> H
         "rows": rows,
         "stats": stats,
         "ask": request.GET.get("ask", ""),
+        "back": request.GET.get("back", ""),  # 그만두기 뒤 초점이 돌아갈 줄(연 단추)
         "sheet": "메일 답장" if replying else flow.sheets.get(flow.write_sheet, flow.write_sheet),
         "notice": notice,
     }

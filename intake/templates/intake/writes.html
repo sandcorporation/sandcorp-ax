@@ -25,15 +25,15 @@
 </form>{% endif %}
 {% if r.acts and ask != m.id %}<span class="ax-wrow-acts">
 {% if "resend" in r.acts %}<form method="post" action="{% url 'intake:decide' slug=tenant.slug message_id=m.id %}" class="ax-inline">{% csrf_token %}<button type="submit" name="action" value="reply_resend" class="sc-btn sc-btn--secondary sc-btn--sm" aria-label="{{ r.name }} 답장 다시 보내기">다시 보내기</button></form>{% endif %}
-{% if "fix" in r.acts %}<a class="sc-btn sc-btn--secondary sc-btn--sm" href="?ask={{ m.id }}" aria-label="{{ r.name }} 답장 주소 고쳐 다시 보내기">주소 고쳐 다시 보내기</a>{% endif %}
-{% if "sure" in r.acts %}<a class="sc-btn sc-btn--secondary sc-btn--sm" href="?ask={{ m.id }}" aria-label="{{ r.name }} 답장 다시 보내기">다시 보내기</a>{% endif %}
+{% if "fix" in r.acts %}<a class="sc-btn sc-btn--secondary sc-btn--sm" href="?ask={{ m.id }}" aria-label="{{ r.name }} 답장 주소 고쳐 다시 보내기"{% if back == m.id %} data-focus{% endif %}>주소 고쳐 다시 보내기</a>{% endif %}
+{% if "sure" in r.acts %}<a class="sc-btn sc-btn--secondary sc-btn--sm" href="?ask={{ m.id }}" aria-label="{{ r.name }} 답장 다시 보내기"{% if back == m.id %} data-focus{% endif %}>다시 보내기</a>{% endif %}
 {% if "mark" in r.acts %}<form method="post" action="{% url 'intake:decide' slug=tenant.slug message_id=m.id %}" class="ax-inline">{% csrf_token %}<button type="submit" name="action" value="reply_mark" class="sc-btn sc-btn--secondary sc-btn--sm" aria-label="{{ r.name }} 답장 직접 보냄으로 표시">{% if r.state == "unknown" %}직접 보냄 표시{% else %}직접 보냄{% endif %}</button></form>{% endif %}
 </span>{% endif %}
 {% if "fix" in r.acts and ask == m.id %}<form method="post" action="{% url 'intake:decide' slug=tenant.slug message_id=m.id %}" class="ax-ask" aria-label="{{ r.name }} 답장 주소 고치기">
-{% csrf_token %}<div class="sc-field"><label class="sc-field-label" for="to-{{ m.id }}">받는 이 주소</label><input id="to-{{ m.id }}" name="to" type="email" class="sc-input" required autofocus autocomplete="off" value="{{ r.write.reply.to }}"></div>
+{% csrf_token %}<div class="sc-field"><label class="sc-field-label" for="to-{{ m.id }}">받는 이 주소</label><input id="to-{{ m.id }}" name="to" type="email" class="sc-input" required autofocus data-focus autocomplete="off" value="{{ r.write.reply.to }}"></div>
 <div class="ax-ask-acts">
 <button type="submit" name="action" value="reply_resend" class="sc-btn sc-btn--accent sc-btn--sm">다시 보내기</button>
-<a class="sc-btn sc-btn--secondary sc-btn--sm" href="?#w-{{ m.id }}" data-esc>그만두기</a>
+<a class="sc-btn sc-btn--secondary sc-btn--sm" href="?back={{ m.id }}" data-esc>그만두기</a>
 </div>
 </form>{% endif %}
 {% if "sure" in r.acts and ask == m.id %}<form method="post" action="{% url 'intake:decide' slug=tenant.slug message_id=m.id %}" role="alertdialog" aria-labelledby="sure-{{ m.id }}" class="sc-alert sc-alert--error ax-ask">
@@ -41,7 +41,7 @@
 <p id="sure-{{ m.id }}" class="sc-alert-title">두 번 갈 수 있습니다. 메일 서비스가 앞 답장을 보냈는지 알려 주지 않았습니다.</p>
 <div class="ax-ask-acts">
 <button type="submit" name="action" value="reply_resend" class="sc-btn sc-btn--danger sc-btn--sm" autofocus aria-label="{{ r.name }} 답장 다시 보내기">다시 보내기</button>
-<a class="sc-btn sc-btn--secondary sc-btn--sm" href="?#w-{{ m.id }}" data-esc>그만두기</a>
+<a class="sc-btn sc-btn--secondary sc-btn--sm" href="?back={{ m.id }}" data-esc>그만두기</a>
 </div>
 </form>{% endif %}
 </li>

@@ -198,7 +198,7 @@ def _mail_save(request: HttpRequest, settings: SlackChannels) -> HttpResponse:
         mine.mailbox_folder_id, mine.mailbox_folder_name = folder.id, folder.name
         mine.mailbox_inquiry_only = "inquiry_only" in request.POST
     mine.save()
-    shell.notify(request, "저장했습니다")
+    shell.notify(request, "저장했습니다", focus=mail_settings.focus_of("mail_save", d.key))
     return HttpResponseRedirect(request.path, status=303)
 
 
@@ -209,14 +209,22 @@ def _mail_switch(request: HttpRequest, settings: SlackChannels) -> HttpResponse:
         return _mail_invalid(request, settings, d.key, {"inquiry": mail_settings.NEED_INQUIRY})
     mine.enabled = on
     mine.save()
-    shell.notify(request, f"{d.name} {'켰습니다' if on else '껐습니다'}")
+    shell.notify(
+        request,
+        f"{d.name} {'켰습니다' if on else '껐습니다'}",
+        focus=mail_settings.focus_of("mail_switch", d.key),
+    )
     return HttpResponseRedirect(request.path, status=303)
 
 
 def _mail_reissue(request: HttpRequest, settings: SlackChannels) -> HttpResponse:
     d, _ = mail_settings.mail_flow(request.POST.get("flow", ""))
     new = inbound.reissue(d.key)
-    shell.notify(request, f"새 받는 주소를 발급했습니다. {new.address}")
+    shell.notify(
+        request,
+        f"새 받는 주소를 발급했습니다. {new.address}",
+        focus=mail_settings.focus_of("mail_reissue", d.key),
+    )
     return HttpResponseRedirect(request.path, status=303)
 
 

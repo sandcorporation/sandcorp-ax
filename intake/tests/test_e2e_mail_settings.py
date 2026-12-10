@@ -1,5 +1,6 @@
 """흐름 설정 메일 칸 e2e: 키보드만으로 경로·연결·폴더·주소 저장, 복사·다시 발급 창,
-390px 가로 스크롤 없음(#89·#103). 받는 주소·직원 주소 도움말은 칸 설명으로 읽힌다(#128)."""
+390px 가로 스크롤 없음(#89·#103). 받는 주소·직원 주소 도움말은 칸 설명으로 읽힌다(#128).
+켜기 오류 뒤 초점은 문의 주소 칸, 저장·켜기 뒤엔 누른 단추에 남는다(#130)."""
 
 from __future__ import annotations
 
@@ -113,3 +114,30 @@ def test_keyboard_only_mail_panel_at_390px(
     expect(dialog.get_by_role("button", name="취소")).to_be_focused()
     page.keyboard.press("Escape")
     expect(dialog).to_be_hidden()
+
+
+def test_keyboard_focus_stays_after_switch_and_save(
+    page: Page, live_server: LiveServer, admin: Seat
+) -> None:
+    page.context.add_cookies(
+        [{"name": "sessionid", "value": admin.client.cookies["sessionid"].value,
+          "url": live_server.url}]
+    )  # fmt: skip
+    page.goto(admin.url("settings/flow/"))
+    page.get_by_role("button", name="켜기").focus()
+    page.keyboard.press("Enter")  # 문의 주소 없이 켜기 → 오류
+    form = page.get_by_role("form", name="견적 문의 경로·주소")
+    inquiry = form.get_by_role("textbox", name="문의 주소")
+    expect(inquiry).to_be_focused()
+    expect(inquiry).to_have_accessible_description("켜려면 문의 주소가 있어야 합니다.")
+
+    page.keyboard.type("help@example.com")
+    form.get_by_role("button", name="저장").focus()
+    page.keyboard.press("Enter")
+    expect(page.locator(".sc-savebar-text")).to_have_text("저장했습니다")
+    expect(form.get_by_role("button", name="저장")).to_be_focused()
+
+    page.get_by_role("button", name="켜기").focus()
+    page.keyboard.press("Enter")
+    expect(page.locator(".sc-savebar-text")).to_have_text("견적 문의 켰습니다")
+    expect(page.get_by_role("button", name="끄기")).to_be_focused()
