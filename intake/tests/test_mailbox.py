@@ -7,10 +7,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
 from django.core import mail
+from django.utils import timezone
 from sandcorp_kit.core.clock import clock
 from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.core.errors import NotPermitted
@@ -25,7 +27,7 @@ from accounts.models import Invite
 from accounts.testing import Seat, seat
 from connector import replies
 from intake import mail_settings, mailbox_link, mailbox_page
-from intake.models import FlowDef, FlowSettings, MailboxAlert
+from intake.models import FlowDef, FlowSettings, MailboxAlert, MailboxPoll
 from intake.tests.mailbox_kit import (
     ASK,
     CALLBACK,
@@ -40,6 +42,7 @@ from intake.tests.mailbox_kit import (
     line,
     providers,
     returned,
+    stored,
     with_read,
 )
 
@@ -334,6 +337,9 @@ def test_scenario_10_11_revoked_mails_admins_once_then_same_account_only(
         "admin@alpha.example.test"
     ]
     assert HELP.mail in sent.body and mailbox_page.REASONS["invalid_grant"] in sent.body
+    # 메뉴 이름 그대로(「관리 › 메일 연결」)와 그 화면의 절대 주소(#156)
+    assert "관리 › 메일 연결에서 [다시 연결]" in sent.body and "설정 →" not in sent.body
+    assert f"https://ax.example.test{admin.url(PAGE)}" in sent.body
     assert not any(s in sent.body for s in secrets)
 
     body = admin.client.get(admin.url(PAGE)).content.decode()
@@ -357,6 +363,69 @@ def test_scenario_10_11_revoked_mails_admins_once_then_same_account_only(
     with with_tenant(admin.tenant):
         alerts = list(MailboxAlert.objects.order_by("at").values_list("reason", "mailed"))
     assert alerts == [("invalid_grant", True), ("invalid_grant", False), ("consent_required", True)]
+
+
+def _local(at: datetime) -> str:
+    return f"{timezone.localtime(at):%-m월 %-d일 %H:%M}"
+
+
+def test_broken_card_counts_days_from_since_and_gap_warning_waits_for_reconnect(
+    admin: Seat,
+) -> None:
+    """끊김 카드의 「…부터」와 기간은 같은 값(`since`)에서 — 일부만 메웠다는 경고는 연결된
+    뒤에만 보인다(#156)."""
+    t = clock().now()
+    since = t - timedelta(days=9, hours=1)
+    c = stored(admin, HELP.mail, status="needs_reconnect", reason="invalid_grant", reason_at=since)
+    with with_tenant(admin.tenant):
+        MailboxPoll.objects.create(connection_id=c.pk, gap_days=9, gap_at=t - timedelta(days=1))
+    body = admin.client.get(admin.url(PAGE)).content.decode()
+    assert f'{_local(since)}</span>부터(<span class="ax-mono">9</span>일 지남).' in body
+    assert "다시 연결하면 최근 7일치까지만 받을 수 있습니다." in body
+    assert "일 끊겨" not in body and "받았습니다" not in body  # 아직 다시 연결 전
+
+    with with_tenant(admin.tenant):
+        MailConnection.objects.filter(pk=c.pk).update(reason_at=t - timedelta(hours=1))
+    body = admin.client.get(admin.url(PAGE)).content.decode()
+    assert "</span>부터. 받기가 멈췄고" in body and "지남" not in body and "7일치" not in body
+
+    with with_tenant(admin.tenant):
+        MailConnection.objects.filter(pk=c.pk).update(status="connected", reason="", reason_at=None)
+    body = admin.client.get(admin.url(PAGE)).content.decode()
+    assert "<strong>9일 끊겨 일부 메일을 못 받았을 수 있습니다</strong>" in body
+    assert f"{_local(t - timedelta(days=1))}</span>에 받기를 다시 시작하며 최근 7일치만" in body
+    assert f'이 안내는 <span class="ax-mono">{_local(t + timedelta(days=6))}</span>까지' in body
+
+
+def test_folder_stays_shown_while_connection_needs_reconnect(
+    admin: Seat, fakes: FakeProviders
+) -> None:
+    """끊긴 동안 흐름 설정은 저장한 폴더를 그대로 보이고 끊김을 알린다 — 그대로 저장해도
+    남는다(#156)."""
+    connect(admin, fakes)
+    with_read(admin, fakes)
+    help_id = line(admin).pk
+    _mail_flow(admin, mailbox_id=help_id, mail_route="mailbox", reply_route="customer",
+               mailbox_folder_id=ASK, mailbox_folder_name="받은 편지함 / 문의")  # fmt: skip
+    with with_tenant(admin.tenant):
+        MailConnection.objects.filter(pk=help_id).update(status="needs_reconnect")
+    body = admin.client.get(admin.url(FLOW)).content.decode()
+    assert f"{HELP.mail} · Outlook (다시 연결 필요)</option>" in body
+    assert f'<option value="{ASK}" selected>받은 편지함 / 문의</option>' in body
+    assert "연결을 먼저 고르세요" not in body
+    assert "받기 멈춤 · 다시 연결하면 이 폴더에서 다시 받습니다" in body
+    assert "<strong>메일 연결을 다시 해야 합니다</strong>" in body
+
+    post = {"action": "mail_save", "flow": "ask", "inquiry": HELP.mail, "staff": "",
+            "reply_route": "customer", "mail_route": "mailbox", "mailbox": help_id,
+            "folder": ASK, "inquiry_only": "1"}  # fmt: skip
+    assert admin.client.post(admin.url(FLOW), post).status_code == 303
+    s = _settings(admin)
+    assert (s.mailbox_id, s.mailbox_folder_id, s.mailbox_folder_name) == (
+        help_id,
+        ASK,
+        "받은 편지함 / 문의",
+    )
 
 
 def test_scenario_14_disconnect_turns_flows_off_and_routes_back(

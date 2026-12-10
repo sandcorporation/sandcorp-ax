@@ -131,8 +131,16 @@ class MailPanel:
         return bool(c and c.provider == "microsoft" and not c.can_read)
 
     @property
+    def broken(self) -> bool:
+        """고른 연결이 끊겨 다시 연결해야 하나 — 폴더 목록을 못 읽어 저장한 폴더만 보인다."""
+        c = self.chosen
+        return bool(c and c.state != "connected")
+
+    @property
     def folders(self) -> Folders:
         c = self.chosen
+        if c and self.broken:
+            return folder_choices(self.settings, c)
         if not (c and c.provider == "microsoft" and c.can_read):
             return Folders()
         return mailbox_link.folders(c.id)
@@ -206,6 +214,16 @@ def check_routes(d: FlowDef, mail_route: str, reply_route: str) -> dict[str, str
     return errors
 
 
+def folder_choices(saved: FlowSettings, c: Connection) -> Folders:
+    """받을 폴더 후보. 연결이 끊겨 목록을 못 읽으면 그 연결로 저장해 둔 폴더 하나 — 다시 연결하면
+    그 폴더에서 다시 받으니 설정을 잃은 것이 아니다."""
+    if c.state == "connected":
+        return mailbox_link.folders(c.id)
+    if saved.mailbox_id == c.id and saved.mailbox_folder_id:
+        return Folders([Folder(saved.mailbox_folder_id, saved.mailbox_folder_name)])
+    return Folders()
+
+
 def check_mailbox(
     flow_key: str, mail_route: str, reply_route: str, mailbox_id: str, folder_id: str
 ) -> tuple[dict[str, str], Folder | None]:
@@ -221,7 +239,8 @@ def check_mailbox(
         return {"mail_route": "Gmail 연결은 받는 곳으로 고를 수 없습니다. 보내기만 됩니다."}, None
     if not c.can_read:
         return {"mail_route": "받기 권한을 더해야 합니다."}, None
-    folder = next((f for f in mailbox_link.folders(c.id) if f.id == folder_id), None)
+    choices = folder_choices(FlowSettings.current(flow_key), c)
+    folder = next((f for f in choices if f.id == folder_id), None)
     if folder is None:
         return {"folder": "폴더를 고르세요."}, None
     same = FlowSettings.objects.filter(mailbox_id=c.id, mailbox_folder_id=folder.id)
