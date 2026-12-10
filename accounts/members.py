@@ -7,17 +7,25 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from django.conf import settings
 from django.contrib.auth.models import AbstractBaseUser, User
 from django.db import transaction
+from django.db.models import QuerySet
+from sandcorp_kit.audit.record import record_change
 from sandcorp_kit.auth.social import SocialProfile
 from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import current_tenant, with_tenant
 from sandcorp_kit.core.models import Membership, Tenant
+from sandcorp_kit.core.principal import Principal
+from sandcorp_kit.perm.check import require
+from sandcorp_kit.perm.conf import MEMBER_MANAGE
 from sandcorp_kit.perm.models import Role, RoleAssignment
+from sandcorp_kit.perm.roles import disable_membership, find_membership
 
 from accounts import mailing
-from accounts.models import Invite
+from accounts.models import Invite, expiry_cutoff
 
 
 def operator_emails() -> frozenset[str]:
@@ -33,12 +41,17 @@ def is_operator(user: AbstractBaseUser) -> bool:
     return bool(email) and email in operator_emails()
 
 
+def _pending(rows: QuerySet[Invite]) -> QuerySet[Invite]:
+    """받아들이지도 취소하지도 않은 초대(만료 포함) — 테넌트·메일마다 하나."""
+    return rows.filter(accepted_at__isnull=True, canceled_at__isnull=True)
+
+
 def open_invites(email: str) -> list[Invite]:
+    """그 메일로 받아들일 수 있는 초대 — 취소·만료된 것은 빠진다."""
     if not email:
         return []
-    rows = Invite.unscoped(reason="초대 받아들이기: 로그인한 메일의 열린 초대").filter(
-        email__iexact=email, accepted_at__isnull=True
-    )
+    rows = Invite.unscoped(reason="초대 받아들이기: 로그인한 메일의 열린 초대")
+    rows = _pending(rows).filter(email__iexact=email, created_at__gt=expiry_cutoff())
     return list(rows.select_related("tenant"))
 
 
@@ -99,10 +112,12 @@ def active_tenants(user: AbstractBaseUser) -> list[Tenant]:
 STATUS_LABEL = {"invited": "초대됨", "active": "들어옴", "disabled": "막힘"}
 NO_INVITE = "초대 없음"
 """invited 멤버십인데 열린 초대 행이 없다 — 첫 화면에 받을 초대가 없어 「초대됨」이 아니다."""
+EXPIRED = "초대 만료"
+CANCELED = "초대 취소됨"
 
 
 class AlreadyMember(Exception):
-    pass
+    """이미 들어왔거나(active) 막힌(disabled) 사람 — `args[1]` 이 멤버십 상태."""
 
 
 @transaction.atomic
@@ -119,14 +134,15 @@ def invite(email: str, role: str, by: AbstractBaseUser | None) -> Invite:
         user.set_unusable_password()
         user.save()
     membership = Membership.objects.filter(tenant=tenant, user=user).first()
-    if membership is not None and membership.status == Membership.Status.ACTIVE:
-        raise AlreadyMember(email)
+    if membership is not None and membership.status != Membership.Status.INVITED:
+        raise AlreadyMember(email, membership.status)
     if membership is None:
         Membership.objects.create(tenant=tenant, user=user, status=Membership.Status.INVITED)
-    found = Invite.objects.filter(email=email, accepted_at__isnull=True).first()
-    if found is not None:
+    found = _pending(Invite.objects.filter(email=email)).first()
+    if found is not None:  # 다시 초대하면 역할을 바꾸고 기한을 새로 잰다
         found.role = role
-        found.save(update_fields=["role"])
+        found.created_at = now()
+        found.save(update_fields=["role", "created_at"])
         return found
     return Invite.objects.create(email=email, role=role, invited_by_id=by.pk if by else None)
 
@@ -146,14 +162,66 @@ def send_invite(invite: Invite, home_url: str) -> bool:
 
 
 def open_invite(email: str) -> Invite | None:
-    """문맥 테넌트의 그 메일 열린 초대."""
-    return Invite.objects.filter(email=email.strip().lower(), accepted_at__isnull=True).first()
+    """문맥 테넌트의 그 메일 걸린 초대(만료 포함 — 다시 보내면 기한을 새로 잰다)."""
+    return _pending(Invite.objects.filter(email=email.strip().lower())).first()
+
+
+def renew(invite: Invite) -> None:
+    """다시 보내기 — 만료 기한을 지금부터 새로 잰다."""
+    with with_tenant(invite.tenant):  # 운영자 화면은 테넌트 문맥 밖에서 부른다
+        invite.created_at = now()
+        invite.save(update_fields=["created_at"])
+
+
+def cancel_invite(email: str, by: AbstractBaseUser | None) -> Invite | None:
+    """문맥 테넌트의 걸린 초대를 취소한다. 소유자 초대는 운영자 몫이라 없는 것과 같다."""
+    found = open_invite(email)
+    if found is None or found.role == Invite.Role.OWNER:
+        return None
+    found.canceled_at = now()
+    found.save(update_fields=["canceled_at"])
+    record_change(
+        "accounts.invite.canceled",
+        target_type="accounts.invite",
+        target_id=found.pk,
+        changes={"canceled_at": [None, found.canceled_at.isoformat()]},
+        meta={"by": by.pk if by else None},
+    )
+    return found
+
+
+def block(principal: Principal, membership_id: int) -> Membership:
+    """구성원 막기 — 키트 `disable_membership`(자기 자신·마지막 owner 거부, 다른 테넌트는 404).
+
+    막힌 멤버십은 다음 요청부터 키트 문지기(`TenantForbidden`)가 테넌트 화면을 닫는다.
+    """
+    return disable_membership(principal, membership_id)
+
+
+@transaction.atomic
+def restore(principal: Principal, membership_id: int) -> Membership:
+    """막힌 구성원을 되살린다.
+
+    키트에 `disable_membership` 짝이 없어 상태만 되돌린다(역할 배정은 막을 때 그대로 남는다).
+    """
+    require(principal, MEMBER_MANAGE)
+    membership = find_membership(membership_id)
+    if membership.status == Membership.Status.DISABLED:
+        membership.status = Membership.Status.ACTIVE
+        membership.save(update_fields=["status"])
+        record_change(
+            "perm.membership.enabled",
+            target_type="membership",
+            target_id=membership.pk,
+            changes={"status": [Membership.Status.DISABLED, Membership.Status.ACTIVE]},
+        )
+    return membership
 
 
 def first_admin_invite(tenant: Tenant) -> Invite | None:
-    """그 테넌트의 아직 받아들이지 않은 소유자 초대(운영자 화면에서 다시 보내기)."""
+    """그 테넌트의 걸린 소유자 초대(운영자 화면에서 다시 보내기, 만료 포함)."""
     with with_tenant(tenant):
-        return Invite.objects.filter(role=Invite.Role.OWNER, accepted_at__isnull=True).first()
+        return _pending(Invite.objects.filter(role=Invite.Role.OWNER)).first()
 
 
 @transaction.atomic
@@ -165,16 +233,37 @@ def create_tenant(*, slug: str, name: str, admin_email: str, by: AbstractBaseUse
     return tenant
 
 
-def _state(membership: Membership, waiting: bool) -> str:
-    if membership.status == Membership.Status.INVITED and not waiting:
-        return NO_INVITE
-    return STATUS_LABEL.get(membership.status, membership.status)
+@dataclass(frozen=True)
+class Row:
+    """구성원 화면 한 줄. 동작 칸은 그 줄에 보일 단추."""
+
+    email: str
+    role: str
+    state: str
+    membership_id: int
+    resend: bool = False
+    cancel: bool = False
+    block: bool = False
+    restore: bool = False
 
 
-def roster() -> list[tuple[str, str, str, bool]]:
-    """문맥 테넌트의 (메일, 역할 이름, 상태 이름, 열린 초대 있음) — 초대한 사람과 들어온 사람.
+def _row(m: Membership, role: str, invite: Invite | None, canceled: bool, me: int | None) -> Row:
+    email = m.user.email
+    if m.status == Membership.Status.ACTIVE:
+        return Row(email, role, STATUS_LABEL["active"], m.pk, block=m.user_id != me)
+    if m.status == Membership.Status.DISABLED:
+        return Row(email, role, STATUS_LABEL["disabled"], m.pk, restore=True)
+    if invite is None:
+        return Row(email, role, CANCELED if canceled else NO_INVITE, m.pk)
+    state = EXPIRED if invite.expired else STATUS_LABEL["invited"]
+    role = role or invite.get_role_display()
+    return Row(email, role, state, m.pk, resend=True, cancel=invite.role != Invite.Role.OWNER)
 
-    「초대됨」은 열린 초대 행이 있을 때만이다. 첫 화면(`open_invites`)도 같은 행을 본다.
+
+def roster(me: int | None = None) -> list[Row]:
+    """문맥 테넌트의 초대한 사람과 들어온 사람. `me` 는 보는 사람(자기 줄엔 막기 단추가 없다).
+
+    「초대됨」은 걸린 초대 행이 있고 기한 안일 때만이다. 첫 화면(`open_invites`)도 같은 행을 본다.
     """
     tenant = current_tenant()
     rows = Membership.objects.filter(tenant=tenant).select_related("user").order_by("user__email")
@@ -182,13 +271,9 @@ def roster() -> list[tuple[str, str, str, bool]]:
         a.membership_id: a.role.name
         for a in RoleAssignment.objects.filter(membership__tenant=tenant).select_related("role")
     }
-    waiting = {i.email: i.get_role_display() for i in Invite.objects.filter(accepted_at=None)}
+    pending = {i.email: i for i in _pending(Invite.objects.all())}
+    canceled = set(Invite.objects.filter(canceled_at__isnull=False).values_list("email", flat=True))
     return [
-        (
-            m.user.email,
-            roles.get(m.pk) or waiting.get(m.user.email, ""),
-            _state(m, m.user.email in waiting),
-            m.user.email in waiting,
-        )
+        _row(m, roles.get(m.pk, ""), pending.get(m.user.email), m.user.email in canceled, me)
         for m in rows
     ]

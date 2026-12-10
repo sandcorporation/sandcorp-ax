@@ -9,7 +9,7 @@ from django.contrib.auth.views import redirect_to_login
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
-from sandcorp_kit.core.models import Tenant
+from sandcorp_kit.core.models import Membership, Tenant
 from sandcorp_kit.perm.check import check, current_principal
 from sandcorp_kit.usage.errors import LimitConflict
 from sandcorp_kit.usage.limits import MANAGE_SCOPE
@@ -94,6 +94,7 @@ def ops_tenants(request: HttpRequest) -> HttpResponse:
         made = members.first_admin_invite(tenant)
         if made is None:
             raise Http404
+        members.renew(made)
         sent = members.send_invite(made, request.build_absolute_uri("/"))
         _mailed(request, sent, made, tenant=tenant.slug)
         return HttpResponseRedirect(request.path, status=303)
@@ -125,7 +126,8 @@ class InviteForm(forms.Form):
     )
 
 
-LIMIT_NOTICE = "ax_limit_notice"
+NOTICE = "ax_settings_notice"
+"""설정 화면 다음 그림에 한 번 띄울 상태 알림(한도·초대 취소·막기·되살리기)."""
 
 
 def _limit(request: HttpRequest) -> LimitForm | HttpResponse:
@@ -143,11 +145,33 @@ def _limit(request: HttpRequest) -> LimitForm | HttpResponse:
                 None, "그새 다른 사람이 한도를 바꿨습니다. 지금 값을 보고 다시 바꾸세요."
             )
         else:
-            request.session[LIMIT_NOTICE] = (
-                f"월 AI 한도를 {usd(form.cleaned_data['usd'])} 로 바꿨습니다."
-            )
+            request.session[NOTICE] = f"월 AI 한도를 {usd(form.cleaned_data['usd'])} 로 바꿨습니다."
             return HttpResponseRedirect(request.path, status=303)
     return form
+
+
+def _member_action(request: HttpRequest, action: str) -> HttpResponse:
+    """초대 취소·구성원 막기·되살리기. 문맥 테넌트 밖의 대상은 404, 키트 규칙 위반은 403."""
+    principal = current_principal(request)
+    by = request.user if request.user.is_authenticated else None
+    if action == "cancel":
+        canceled = members.cancel_invite(request.POST.get("email", ""), by)
+        if canceled is None:
+            raise Http404
+        request.session[NOTICE] = f"{canceled.email} 초대를 취소했습니다."
+    else:
+        try:
+            membership_id = int(request.POST.get("membership", ""))
+        except ValueError:
+            raise Http404 from None
+        change = members.block if action == "block" else members.restore
+        done = change(principal, membership_id)
+        word = "막았습니다" if action == "block" else "되살렸습니다"
+        request.session[NOTICE] = f"{done.user.email} 을(를) {word}."
+    return HttpResponseRedirect(request.path, status=303)
+
+
+MEMBER_ACTIONS = ("cancel", "block", "restore")
 
 
 @member_page("member.manage")
@@ -159,10 +183,13 @@ def tenant_members(request: HttpRequest, slug: str) -> HttpResponse:
         if isinstance(done, HttpResponse):
             return done
         limit_form = done
+    if request.method == "POST" and request.POST.get("action") in MEMBER_ACTIONS:
+        return _member_action(request, request.POST["action"])
     if request.method == "POST" and request.POST.get("action") == "resend":
         made = members.open_invite(request.POST.get("email", ""))
         if made is None:
             raise Http404
+        members.renew(made)
         sent = members.send_invite(made, request.build_absolute_uri("/"))
         _mailed(request, sent, made, email=made.email)
         return HttpResponseRedirect(request.path, status=303)
@@ -174,13 +201,14 @@ def tenant_members(request: HttpRequest, slug: str) -> HttpResponse:
                 form.cleaned_data["role"],
                 request.user if request.user.is_authenticated else None,
             )
-        except members.AlreadyMember:
-            form.add_error("email", "이미 들어온 사람입니다.")
+        except members.AlreadyMember as e:
+            blocked = e.args[1] == Membership.Status.DISABLED
+            form.add_error("email", "막힌 사람입니다." if blocked else "이미 들어온 사람입니다.")
         else:
             sent = members.send_invite(made, request.build_absolute_uri("/"))
             _mailed(request, sent, made, email=made.email)
             return HttpResponseRedirect(request.path, status=303)
-    rows = members.roster()
+    rows = members.roster(request.user.pk)
     summary = flow_summary()
     can_limit = bool(check(current_principal(request), MANAGE_SCOPE))
     if can_limit and limit_form is None:
@@ -188,7 +216,7 @@ def tenant_members(request: HttpRequest, slug: str) -> HttpResponse:
     context = shell.context(request, "settings") | {
         "form": form,
         "limit_form": limit_form if can_limit else None,
-        "limit_notice": request.session.pop(LIMIT_NOTICE, None),
+        "notice": request.session.pop(NOTICE, None),
         "mail_notice": _notice(request),
         "rows": rows,
         "flow": [(k, v) for k, v in summary if k != NOT_AI],

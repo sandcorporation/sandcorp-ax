@@ -3,14 +3,21 @@
 {% block main %}
 <div class="sc-page-head"><div><h1 class="sc-page-head-title">설정</h1></div></div>
 {% include "accounts/_mail_notice.html" %}
-{% if limit_notice %}<div class="sc-alert ax-alert" role="status"><span>{{ limit_notice }}</span></div>{% endif %}
+{% if notice %}<div class="sc-alert ax-alert" role="status"><span>{{ notice }}</span></div>{% endif %}
 <div class="ax-cols">
 <section class="sc-panel" aria-labelledby="s1">
 <div class="sc-panel-section"><h2 id="s1" class="sc-panel-title">직원</h2></div>
 <div class="sc-panel-section">
 {% if rows %}<ul class="sc-list ax-people" aria-label="직원">
-{% for email, role, state, waiting in rows %}<li><span class="sc-topbar-avatar" aria-hidden="true">{{ email|initial }}</span><span class="ax-grow"><span class="sc-list-title">{{ email }}</span> <span class="sc-list-meta">{{ state }}</span></span><span class="sc-badge {% if role == '관리자' %}sc-badge--info{% else %}sc-badge--neutral{% endif %}">{{ role|default:"역할 없음" }}</span>
-{% if can_manage and waiting %}<form method="post" class="ax-inline">{% csrf_token %}<input type="hidden" name="email" value="{{ email }}"><button type="submit" name="action" value="resend" class="sc-btn sc-btn--secondary sc-btn--sm" aria-label="{{ email }} 초대 메일 다시 보내기">다시 보내기</button></form>{% endif %}</li>
+{% for r in rows %}<li><span class="sc-topbar-avatar" aria-hidden="true">{{ r.email|initial }}</span><span class="ax-grow"><span class="sc-list-title">{{ r.email }}</span> <span class="sc-list-meta">{{ r.state }}</span></span><span class="sc-badge {% if r.role == '관리자' %}sc-badge--info{% else %}sc-badge--neutral{% endif %}">{{ r.role|default:"역할 없음" }}</span>
+{% if can_manage %}{% if r.resend %}<form method="post" class="ax-inline">{% csrf_token %}<input type="hidden" name="email" value="{{ r.email }}"><button type="submit" name="action" value="resend" class="sc-btn sc-btn--secondary sc-btn--sm" aria-label="{{ r.email }} 초대 메일 다시 보내기">다시 보내기</button></form>{% endif %}
+{% if r.cancel %}<button type="button" class="sc-btn sc-btn--secondary sc-btn--sm" data-open="cancel-{{ r.membership_id }}" aria-haspopup="dialog" aria-label="{{ r.email }} 초대 취소">초대 취소</button>
+<dialog class="sc-dialog" id="cancel-{{ r.membership_id }}" aria-labelledby="cancel-{{ r.membership_id }}-h" aria-describedby="cancel-{{ r.membership_id }}-d">
+<div class="sc-dialog-head"><h2 class="sc-dialog-title" id="cancel-{{ r.membership_id }}-h">초대 취소</h2></div>
+<div class="sc-dialog-body"><p id="cancel-{{ r.membership_id }}-d">{{ r.email }} 초대를 취소하면 그 초대로는 들어올 수 없습니다. 되돌릴 수 없습니다.</p></div>
+<div class="sc-dialog-foot"><form method="dialog"><button type="submit" class="sc-btn sc-btn--secondary" autofocus>그대로 두기</button></form><form method="post">{% csrf_token %}<input type="hidden" name="email" value="{{ r.email }}"><button type="submit" name="action" value="cancel" class="sc-btn sc-btn--danger">초대 취소</button></form></div>
+</dialog>{% endif %}
+{% if r.block or r.restore %}<form method="post" class="ax-inline">{% csrf_token %}<input type="hidden" name="membership" value="{{ r.membership_id }}">{% if r.block %}<button type="submit" name="action" value="block" class="sc-btn sc-btn--secondary sc-btn--sm" aria-label="{{ r.email }} 막기">막기</button>{% else %}<button type="submit" name="action" value="restore" class="sc-btn sc-btn--secondary sc-btn--sm" aria-label="{{ r.email }} 되살리기">되살리기</button>{% endif %}</form>{% endif %}{% endif %}</li>
 {% endfor %}</ul>{% else %}<p class="ax-hint">직원이 없습니다.</p>{% endif %}
 {% if can_manage %}<form method="post" aria-label="초대" style="display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: flex-end">
 {% csrf_token %}

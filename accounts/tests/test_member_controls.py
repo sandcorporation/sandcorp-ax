@@ -1,0 +1,144 @@
+"""초대 취소·만료, 구성원 막기·되살리기(#63). 관리자만, 다른 테넌트는 없는 것과 같다."""
+
+from datetime import UTC, datetime, timedelta
+
+from django.test import Client
+from sandcorp_kit.auth.social import SocialProfile
+from sandcorp_kit.core.clock import FixedClock, use_clock
+from sandcorp_kit.core.context import with_tenant
+from sandcorp_kit.core.models import Membership
+
+from accounts import members
+from accounts.models import Invite
+from accounts.testing import Seat, seat
+
+NEW = "newbie@alpha.example.test"
+T0 = datetime(2026, 12, 1, 9, tzinfo=UTC)
+
+
+def _profile(email: str) -> SocialProfile:
+    return SocialProfile("sandcorp", f"sub-{email}", email, True, issuer="https://idp.example.test")
+
+
+def _state(owner: Seat, email: str) -> str:
+    with with_tenant(owner.tenant):
+        return next(r.state for r in members.roster() if r.email == email)
+
+
+def _invite(owner: Seat) -> Invite:
+    assert (
+        owner.client.post(owner.url("members/"), {"email": NEW, "role": "staff"}).status_code == 303
+    )
+    with with_tenant(owner.tenant):
+        return Invite.objects.get(email=NEW, canceled_at=None)
+
+
+def _login_new() -> Client:
+    user = members.on_first_social_login(_profile(NEW))
+    assert user is not None
+    client = Client()
+    client.force_login(user)
+    return client
+
+
+def test_canceled_invite_cannot_be_accepted(two_tenants: tuple[Seat, Seat]) -> None:
+    a, _ = two_tenants
+    invite = _invite(a)
+    client = _login_new()  # 초대가 걸려 있을 때 계정이 생겼다
+
+    r = a.client.post(a.url("members/"), {"action": "cancel", "email": NEW})
+    assert r.status_code == 303
+    assert "초대를 취소했습니다" in a.client.get(a.url("members/")).content.decode()
+    assert _state(a, NEW) == "초대 취소됨"
+    assert members.open_invites(NEW) == []
+    assert client.post(f"/invites/{invite.pk}/accept/").status_code == 404
+    assert client.get(a.url()).status_code == 403
+
+    assert _invite(a).pk != invite.pk  # 다시 초대하면 새 초대
+    assert _state(a, NEW) == "초대됨"
+
+
+def test_expired_invite_cannot_be_accepted_until_resent(two_tenants: tuple[Seat, Seat]) -> None:
+    a, _ = two_tenants
+    with use_clock(FixedClock(T0)):
+        invite = _invite(a)
+        client = _login_new()
+    with use_clock(FixedClock(T0 + timedelta(days=7, seconds=1))):
+        assert _state(a, NEW) == "초대 만료"
+        assert members.open_invites(NEW) == []
+        assert client.post(f"/invites/{invite.pk}/accept/").status_code == 404
+
+        r = a.client.post(a.url("members/"), {"action": "resend", "email": NEW})
+        assert r.status_code == 303
+        assert _state(a, NEW) == "초대됨"
+        assert client.post(f"/invites/{invite.pk}/accept/").status_code == 303
+    assert Membership.objects.get(user__email=NEW).status == "active"
+
+
+def test_blocked_member_is_out_from_next_request_until_restored(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    a, _ = two_tenants
+    staff = seat("alpha", role=Invite.Role.STAFF)
+    membership = Membership.objects.get(tenant=a.tenant, user=staff.user)
+    assert staff.client.get(a.url()).status_code == 200
+
+    r = a.client.post(a.url("members/"), {"action": "block", "membership": membership.pk})
+    assert r.status_code == 303
+    assert _state(a, staff.user.email) == "막힘"
+    assert staff.client.get(a.url()).status_code == 403
+    again = a.client.post(a.url("members/"), {"email": staff.user.email, "role": "staff"})
+    assert again.status_code == 400 and "막힌 사람입니다." in again.content.decode()
+
+    r = a.client.post(a.url("members/"), {"action": "restore", "membership": membership.pk})
+    assert r.status_code == 303
+    assert _state(a, staff.user.email) == "들어옴"
+    assert staff.client.get(a.url()).status_code == 200
+
+
+def test_self_and_owner_cannot_be_blocked(two_tenants: tuple[Seat, Seat]) -> None:
+    a, _ = two_tenants
+    admin = seat("alpha", role=Invite.Role.ADMIN)
+    own = Membership.objects.get(tenant=a.tenant, user=a.user)
+    mine = Membership.objects.get(tenant=a.tenant, user=admin.user)
+
+    assert (
+        a.client.post(a.url("members/"), {"action": "block", "membership": own.pk}).status_code
+        == 403
+    )
+    assert (
+        admin.client.post(a.url("members/"), {"action": "block", "membership": own.pk}).status_code
+        == 403
+    )
+    assert (
+        admin.client.post(a.url("members/"), {"action": "block", "membership": mine.pk}).status_code
+        == 403
+    )
+    assert set(Membership.objects.filter(tenant=a.tenant).values_list("status", flat=True)) == {
+        "active"
+    }
+    with with_tenant(a.tenant):
+        rows = {r.email: r for r in members.roster(a.user.pk)}
+    assert not rows[a.user.email].block and rows[admin.user.email].block
+
+
+def test_staff_and_other_tenant_admin_cannot_cancel_or_block(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    a, b = two_tenants
+    _invite(a)
+    staff = seat("alpha", role=Invite.Role.STAFF)
+    target = Membership.objects.get(tenant=a.tenant, user=a.user).pk
+    cancel = {"action": "cancel", "email": NEW}
+    block = {"action": "block", "membership": target}
+    restore = {"action": "restore", "membership": target}
+
+    for data in (cancel, block, restore):
+        assert staff.client.post(a.url("members/"), data).status_code == 403
+        assert b.client.post(a.url("members/"), data).status_code == 403
+        assert b.client.post(b.url("members/"), data).status_code == 404
+    assert _state(a, NEW) == "초대됨"
+    assert set(Membership.objects.filter(tenant=a.tenant).values_list("status", flat=True)) == {
+        "active",
+        "invited",
+    }
