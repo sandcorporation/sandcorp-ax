@@ -1,0 +1,391 @@
+{
+ "customers": [
+  {
+   "code": "C001",
+   "name": "박말순",
+   "kind": "농가",
+   "village": "솔내읍",
+   "contact": "박말순",
+   "phone": "010-0000-1001",
+   "sales": "배성호"
+  },
+  {
+   "code": "C002",
+   "name": "푸른골 고추작목반",
+   "kind": "작목반",
+   "village": "가람면",
+   "contact": "노일환",
+   "phone": "010-0000-1002",
+   "sales": "배성호"
+  },
+  {
+   "code": "C003",
+   "name": "가람들 옥수수작목반",
+   "kind": "작목반",
+   "village": "가람면",
+   "contact": "여상철",
+   "phone": "010-0000-1003",
+   "sales": "배성호"
+  },
+  {
+   "code": "C004",
+   "name": "천기봉",
+   "kind": "농가",
+   "village": "두물면",
+   "contact": "천기봉",
+   "phone": "010-0000-1004",
+   "sales": "배성호"
+  },
+  {
+   "code": "C005",
+   "name": "두물 마늘작목반",
+   "kind": "작목반",
+   "village": "두물면",
+   "contact": "표만수",
+   "phone": "010-0000-1005",
+   "sales": "성영업"
+  },
+  {
+   "code": "C006",
+   "name": "편옥자",
+   "kind": "농가",
+   "village": "솔내읍",
+   "contact": "편옥자",
+   "phone": "010-0000-1006",
+   "sales": "성영업"
+  },
+  {
+   "code": "C007",
+   "name": "선우길",
+   "kind": "농가",
+   "village": "청계면",
+   "contact": "선우길",
+   "phone": "010-0000-1007",
+   "sales": "성영업"
+  },
+  {
+   "code": "C008",
+   "name": "청계 딸기공선회",
+   "kind": "작목반",
+   "village": "청계면",
+   "contact": "남궁현",
+   "phone": "010-0000-1008",
+   "sales": "배성호"
+  },
+  {
+   "code": "C009",
+   "name": "탁재열",
+   "kind": "농가",
+   "village": "두물면",
+   "contact": "탁재열",
+   "phone": "010-0000-1009",
+   "sales": "성영업"
+  },
+  {
+   "code": "C010",
+   "name": "반영순",
+   "kind": "농가",
+   "village": "솔내읍",
+   "contact": "반영순",
+   "phone": "010-0000-1010",
+   "sales": "배성호"
+  },
+  {
+   "code": "C011",
+   "name": "김영수",
+   "kind": "농가",
+   "village": "두물면",
+   "contact": "김영수",
+   "phone": "010-0000-1011",
+   "sales": "성영업"
+  },
+  {
+   "code": "C012",
+   "name": "김영수",
+   "kind": "농가",
+   "village": "청계면",
+   "contact": "김영수",
+   "phone": "010-0000-1012",
+   "sales": "배성호"
+  },
+  {
+   "code": "C013",
+   "name": "솔내 친환경작목반",
+   "kind": "작목반",
+   "village": "솔내읍",
+   "contact": "석정희",
+   "phone": "010-0000-1013",
+   "sales": "성영업"
+  },
+  {
+   "code": "C014",
+   "name": "길덕배",
+   "kind": "농가",
+   "village": "가람면",
+   "contact": "길덕배",
+   "phone": "010-0000-1014",
+   "sales": "배성호"
+  },
+  {
+   "code": "C015",
+   "name": "방순임",
+   "kind": "농가",
+   "village": "청계면",
+   "contact": "방순임",
+   "phone": "010-0000-1015",
+   "sales": "성영업"
+  },
+  {
+   "code": "C016",
+   "name": "천기봉(두물)",
+   "kind": "농가",
+   "village": "두물면",
+   "contact": "천기봉",
+   "phone": "010-0000-1004",
+   "sales": "배성호"
+  }
+ ],
+ "products": [
+  {
+   "code": "F01",
+   "name": "들찬 복합비료 21-17-17",
+   "spec": "20kg",
+   "unit": "포",
+   "price": 23000,
+   "aliases": [
+    "복합비료",
+    "복합"
+   ],
+   "pack": null
+  },
+  {
+   "code": "F02",
+   "name": "들찬 NK 웃거름 18-0-16",
+   "spec": "20kg",
+   "unit": "포",
+   "price": 21500,
+   "aliases": [
+    "웃거름",
+    "nk",
+    "엔케이"
+   ],
+   "pack": null
+  },
+  {
+   "code": "F03",
+   "name": "흙살이 가축분퇴비",
+   "spec": "20kg",
+   "unit": "포",
+   "price": 5500,
+   "aliases": [
+    "가축분퇴비",
+    "가축분",
+    "퇴비"
+   ],
+   "pack": null
+  },
+  {
+   "code": "F04",
+   "name": "석회고토",
+   "spec": "20kg",
+   "unit": "포",
+   "price": 6800,
+   "aliases": [
+    "석회고토",
+    "석회",
+    "고토"
+   ],
+   "pack": null
+  },
+  {
+   "code": "P01",
+   "name": "말끔탄 수화제(탄저)",
+   "spec": "500g",
+   "unit": "봉",
+   "price": 14000,
+   "aliases": [
+    "탄저약",
+    "탄저",
+    "말끔탄"
+   ],
+   "pack": null
+  },
+  {
+   "code": "P02",
+   "name": "진딧컷 액상(진딧물)",
+   "spec": "250ml",
+   "unit": "병",
+   "price": 12500,
+   "aliases": [
+    "진딧물약",
+    "진딧물",
+    "진딧컷"
+   ],
+   "pack": null
+  },
+  {
+   "code": "P03",
+   "name": "풀잠 액제(비선택 제초)",
+   "spec": "500ml",
+   "unit": "병",
+   "price": 9800,
+   "aliases": [
+    "제초제",
+    "풀약",
+    "풀잠"
+   ],
+   "pack": null
+  },
+  {
+   "code": "P04",
+   "name": "응애싹 유제(응애)",
+   "spec": "100ml",
+   "unit": "병",
+   "price": 16000,
+   "aliases": [
+    "응애약",
+    "응애"
+   ],
+   "pack": null
+  },
+  {
+   "code": "S01",
+   "name": "청송이 고추종자",
+   "spec": "1200립",
+   "unit": "봉",
+   "price": 48000,
+   "aliases": [
+    "고추종자",
+    "고추씨",
+    "청송이"
+   ],
+   "pack": null
+  },
+  {
+   "code": "S02",
+   "name": "달큰알 옥수수종자",
+   "spec": "2000립",
+   "unit": "봉",
+   "price": 32000,
+   "aliases": [
+    "옥수수종자",
+    "옥수수씨",
+    "옥수수",
+    "달큰알"
+   ],
+   "pack": null
+  },
+  {
+   "code": "M01",
+   "name": "검정 멀칭비닐 0.02x90",
+   "spec": "500m",
+   "unit": "롤",
+   "price": 38000,
+   "aliases": [
+    "검정비닐",
+    "검은비닐",
+    "검정멀칭",
+    "흑색비닐"
+   ],
+   "pack": null
+  },
+  {
+   "code": "M02",
+   "name": "투명 멀칭비닐 0.015x90",
+   "spec": "500m",
+   "unit": "롤",
+   "price": 36000,
+   "aliases": [
+    "투명비닐",
+    "투명멀칭"
+   ],
+   "pack": null
+  },
+  {
+   "code": "M03",
+   "name": "점적테이프",
+   "spec": "1000m",
+   "unit": "롤",
+   "price": 55000,
+   "aliases": [
+    "점적테이프",
+    "점적"
+   ],
+   "pack": null
+  },
+  {
+   "code": "M04",
+   "name": "고추 지주대 120cm",
+   "spec": "100개",
+   "unit": "묶음",
+   "price": 27000,
+   "aliases": [
+    "고추지주대",
+    "지주대",
+    "고추말뚝",
+    "말뚝"
+   ],
+   "pack": {
+    "per": 100,
+    "piece": "개"
+   }
+  },
+  {
+   "code": "M05",
+   "name": "원예용 상토",
+   "spec": "50L",
+   "unit": "포",
+   "price": 8500,
+   "aliases": [
+    "상토"
+   ],
+   "pack": null
+  }
+ ],
+ "vague": [
+  {
+   "pattern": "파란|빨간|노란|하얀|흰|검은 ?거|초록",
+   "candidates": [],
+   "why": "색으로 부른 품목"
+  },
+  {
+   "pattern": "비닐",
+   "candidates": [
+    "M01",
+    "M02"
+   ],
+   "why": "비닐 종류(검정·투명)가 없음"
+  },
+  {
+   "pattern": "비료",
+   "candidates": [
+    "F01",
+    "F02"
+   ],
+   "why": "비료 종류가 없음"
+  },
+  {
+   "pattern": "약",
+   "candidates": [
+    "P01",
+    "P02",
+    "P03",
+    "P04"
+   ],
+   "why": "어느 약인지 없음"
+  },
+  {
+   "pattern": "종자|씨앗|씨",
+   "candidates": [
+    "S01",
+    "S02"
+   ],
+   "why": "종자 종류가 없음"
+  },
+  {
+   "pattern": "그거|이거|저거|그것|같은 ?거|저번 ?거",
+   "candidates": [],
+   "why": "가리키는 말만 있음"
+  }
+ ]
+}

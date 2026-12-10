@@ -55,3 +55,60 @@ class LedgerEntry(TenantScoped):
 
     def __str__(self) -> str:
         return f"{self.at:%Y-%m-%d %H:%M} {self.action}"
+
+
+# ── 기준 자료: 해석기가 쓰는 테넌트별 거래처·품목·애매한 말 ─────────────────────────────
+
+
+class Customer(TenantScoped):
+    code = models.CharField(max_length=32)
+    name = models.CharField(max_length=100)
+    kind = models.CharField(max_length=32, blank=True)
+    village = models.CharField(max_length=100, blank=True)
+    contact = models.CharField(max_length=100, blank=True)
+    phone = models.CharField(max_length=32, blank=True)
+    sales = models.CharField(max_length=100, blank=True)
+
+    class Meta:
+        ordering = ("code",)
+        constraints = [  # noqa: RUF012 — Django Meta
+            models.UniqueConstraint(fields=["tenant", "code"], name="orders_customer_code")
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.code} {self.name}"
+
+
+class Product(TenantScoped):
+    code = models.CharField(max_length=32)
+    name = models.CharField(max_length=200)
+    spec = models.CharField(max_length=100, blank=True)
+    unit = models.CharField(max_length=16)
+    price = models.PositiveIntegerField(null=True, blank=True)
+    aliases = models.JSONField(default=list, blank=True)
+    pack_per = models.PositiveIntegerField(null=True, blank=True)
+    pack_piece = models.CharField(max_length=16, blank=True)
+
+    class Meta:
+        ordering = ("code",)
+        constraints = [  # noqa: RUF012 — Django Meta
+            models.UniqueConstraint(fields=["tenant", "code"], name="orders_product_code")
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.code} {self.name}"
+
+
+class VagueWord(TenantScoped):
+    """하나로 정할 수 없는 말(정규식)과 그 까닭."""
+
+    position = models.PositiveIntegerField(default=0)
+    pattern = models.CharField(max_length=200)
+    candidates = models.JSONField(default=list, blank=True)
+    why = models.CharField(max_length=200)
+
+    class Meta:
+        ordering = ("position", "id")
+
+    def __str__(self) -> str:
+        return self.pattern
