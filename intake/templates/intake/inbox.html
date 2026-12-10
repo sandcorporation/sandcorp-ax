@@ -38,7 +38,7 @@
 </div>
 <ol class="ax-rows">
 {% for r in g.rows %}{% with m=r.card.message %}
-<li><a class="ax-row" href="?m={{ m.id }}"{% if current.card.message.id == m.id %} aria-current="true"{% endif %} aria-label="{{ r.no }}번 {{ r.name }}{% if m.state == 'held' %}, 보류{% endif %}{% for f in r.flags %}, {{ f.text }}{% endfor %}"><span class="ax-row-no ax-mono">{{ r.no }}</span><span style="min-width: 0"><span class="ax-row-top"><span class="ax-row-name">{{ r.name }}</span>{% if m.state == "held" %}<span class="sc-badge sc-badge--warning ax-dot">보류</span>{% endif %}</span><span class="ax-row-sum">{{ r.summary }}</span>{% if r.flags %}<span class="ax-row-flags">{% for f in r.flags %}{% include "intake/_flag.html" %}{% endfor %}</span>{% endif %}</span></a></li>
+<li><a class="ax-row" href="?m={{ m.id }}"{% if current.card.message.id == m.id %} aria-current="true"{% endif %} aria-label="{{ r.no }}번 {{ r.name }}{% if m.state == 'held' %}, 보류{% endif %}{% if r.summary %}, {{ r.summary }}{% endif %}{% for f in r.flags %}, {{ f.text }}{% endfor %}"><span class="ax-row-no ax-mono">{{ r.no }}</span><span style="min-width: 0"><span class="ax-row-top"><span class="ax-row-name">{{ r.name }}</span>{% if m.state == "held" %}<span class="sc-badge sc-badge--warning ax-dot">보류</span>{% endif %}</span><span class="ax-row-sum">{{ r.summary }}</span>{% if r.flags %}<span class="ax-row-flags">{% for f in r.flags %}{% include "intake/_flag.html" %}{% endfor %}</span>{% endif %}</span></a></li>
 {% endwith %}{% endfor %}
 </ol>
 </section>

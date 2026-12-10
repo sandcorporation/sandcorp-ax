@@ -64,6 +64,7 @@ def test_batch_is_split_confirmed_and_timed(two_tenants: tuple[Seat, Seat]) -> N
 
     page = a.client.get(a.url()).content.decode()
     assert page.count('class="ax-row"') == 3 and "상토 삼십포" in page
+    assert 'aria-label="1번 선우길, 원예용 상토 30포"' in page  # 낭독기도 요약(품목)을 읽는다
 
     with use_clock(FixedClock(T0 + timedelta(seconds=20))):
         assert a.client.post(a.url(f"m/{first.id}/"), _form(first)).status_code == 303
