@@ -3,7 +3,8 @@
 시나리오 6(같은 연결로 받은 건 → 같은 스레드)·7(전달로 받은 건 → 새 메일 + 이음 머리)·
 10·11(다시 연결 필요 중 재시도, 다시 연결되면 이어 보냄, 8번째 「연결 끊김」)·
 14(끊음 → 대기 답장 「연결 끊음」, 다시 보내기는 다른 보내는 곳으로만),
-Graph 403 가름, 보낸 뒤 끊김, 반송 매칭.
+Graph 403 가름, 보낸 뒤 끊김, 반송 매칭. 알 수 없음 lookup(#107, 시나리오 13: 보낸편지함
+하나·둘 이상·없음, 읽기 범위 없는 연결은 부르지 않음)과 검토 명령 `fake_reply timeout`.
 
 공급자는 키트 가짜(`FakeServer` — 「가짜 메일함 보기」 `show` 가 있는 검토 환경 서버와 같은 것)이고
 Outbox 는 워커 한 번(`worker.run_once`)씩, 시각은 `FixedClock` 으로 당긴다.
@@ -15,15 +16,17 @@ import email
 import email.policy
 from collections.abc import Iterator
 from email.message import EmailMessage
+from io import StringIO
 from typing import cast
 
 import pytest
+from django.core.management import call_command
 from sandcorp_kit.core import worker
 from sandcorp_kit.core.clock import FixedClock, clock, use_clock
 from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.core.models import Outbox
 from sandcorp_kit.core.outbox import RETRY_MINUTES
-from sandcorp_kit.mailbox.fake_server import FakeServer
+from sandcorp_kit.mailbox.fake_server import Control, FakeServer
 from sandcorp_kit.mailbox.models import MailConnection
 from sandcorp_kit.mailbox.outbound import use_network
 from sandcorp_kit.mailbox.testing import FakeProviders
@@ -289,3 +292,81 @@ def test_graph_bounce_matches_by_recipient_thread_and_hour(admin: Seat, server: 
     )  # fmt: skip
     assert _poll(admin).bounced == 1
     assert _write(admin).status == "bounced"
+
+
+# ── 알 수 없음 lookup(#107, 시나리오 13) ──
+
+
+def _lost(who: Seat, fakes: FakeProviders, *, recorded: bool = True) -> Write:
+    """연결로 보낸 답장이 알 수 없음이 되게. `recorded` 면 공급자는 보냈다(보낸편지함에 있다),
+    아니면 요청을 받고 끊겨 보내지 않았다(키트 `fake-timeout` 과 같은 것)."""
+    _, m = _ready(who, fakes)
+    _confirm(who, m)
+    fakes.tamper["send_reply_lost" if recorded else "send_fail"] = True
+    _work()
+    write = _write(who)
+    assert write.status == "unknown" and len(fakes.sent) == int(recorded)
+    _tick(10)
+    return write
+
+
+def test_unknown_lookup_one_sent_mail_is_sent(admin: Seat, server: FakeServer) -> None:
+    _lost(admin, server.fakes)
+    assert replies.look_unknown() == 1
+    assert _write(admin).status == "sent"
+
+
+def test_unknown_lookup_two_matches_stays_unknown(admin: Seat, server: FakeServer) -> None:
+    fakes = server.fakes
+    _lost(admin, fakes)
+    fakes.put_sent(
+        "help", message_id="<other@example.com>", sent_at=clock().now(), to=(CUSTOMER,),
+        in_reply_to="<q1@example.com>",
+    )  # fmt: skip
+    assert replies.look_unknown() == 1
+    write = _write(admin)
+    assert write.status == "unknown" and write.reply.looked_at == clock().now()
+
+
+def test_unknown_lookup_none_stays_unknown(admin: Seat, server: FakeServer) -> None:
+    fakes = server.fakes
+    _lost(admin, fakes, recorded=False)
+    assert replies.look_unknown() == 1
+    assert _write(admin).status == "unknown" and fakes.sent == []
+
+
+def test_unreadable_connection_never_looks_then_admin_decides(
+    admin: Seat, server: FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fakes = server.fakes
+    _lost(admin, fakes, recorded=False)
+    with with_tenant(admin.tenant):  # 보내기만 허락한 연결(Gmail 과 같다)
+        MailConnection.objects.update(scopes=["offline_access", "User.Read", "Mail.Send"])
+    called: list[object] = []
+    monkeypatch.setattr("sandcorp_kit.mailbox.service.find_sent", lambda *a, **k: called.append(a))
+
+    assert replies.look_unknown() == 1
+    assert called == [] and _write(admin).status == "unknown"
+    assert "직접 보냄 표시" not in _page(admin)
+    _tick(24 * 60)
+    assert replies.look_unknown() == 1 and called == []
+    page = _page(admin)
+    assert "직접 보냄 표시" in page and "답장 다시 보내기" in page
+
+
+def test_review_command_timeout_makes_next_send_unknown(
+    admin: Seat, server: FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def call(_: Control, method: str, path: str, payload: object = None) -> dict[str, object]:
+        answer = server._control(method, path, b"{}")  # 제어 끝점을 HTTP 없이 같은 서버에
+        assert answer.status == 200
+        return {}
+
+    monkeypatch.setattr(Control, "call", call)
+    _, m = _ready(admin, server.fakes)
+    _confirm(admin, m)
+    out = StringIO()
+    call_command("fake_reply", "timeout", "--server", "http://fake.example.test", stdout=out)
+    assert out.getvalue() == "timeout armed\n"
+    _work()
+    assert _write(admin).status == "unknown" and server.fakes.sent == []

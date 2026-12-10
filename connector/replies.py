@@ -464,12 +464,12 @@ def look_unknown() -> int:
     rows = list(
         ReplyMail.unscoped(reason="주기 lookup: 알 수 없는 답장")
         .filter(write__status=W.UNKNOWN, looked_at__lte=now() - LOOK_EVERY)
-        .select_related("tenant")[:LOOK_BATCH]
+        .select_related("tenant", "write__message")[:LOOK_BATCH]
     )
     for reply in rows:
         with with_tenant(reply.tenant):
             try:
-                found: Lookup = mail.service().lookup(f"<{reply.message_id}>")
+                found = _looked(reply, reply.unknown_since or now())
             except Exception:  # 서비스 오류 — 10분 뒤 다시
                 log.warning("답장 %s: lookup 실패", reply.write_id, exc_info=True)
                 found = "unknown"
@@ -478,6 +478,24 @@ def look_unknown() -> int:
                 fields["reason"] = "메일 서비스 조회: 보내지 못함"
             _move(reply.write_id, reply.edition, Looked(found), **fields)
     return len(rows)
+
+
+def _looked(reply: ReplyMail, at: datetime) -> Lookup:
+    """그 판이 보내졌나. 우리 발송 길은 메일 서비스에 우리 `Message-ID` 를, 연결 계정은 그 연결의
+    보낸편지함에서 받는 이 + `In-Reply-To`(답한 받은 메일) + `at` ±1시간으로 찾는다(하나면 보냄).
+    연결 계정은 「보내지 못함」을 가리지 않는다 — 못 찾아도 알 수 없음 그대로(다시 보내지 않음)."""
+    if reply.route != "customer":
+        return mail.service().lookup(f"<{reply.message_id}>")
+    head = MailHead.objects.filter(paste_id=reply.write.message.paste_id).first()
+    theirs = _mid(head.message_id) if head is not None else ""
+    if not theirs:  # 답한 메일을 모르면 받는 이·시각만으로는 가리지 않는다
+        return "unknown"
+    return mailbox_out.look(
+        reply.connection_id,
+        to=reply.to.strip().lower(),
+        in_reply_to=f"<{theirs}>",
+        window=(at - DSN_WINDOW, at + DSN_WINDOW),
+    )
 
 
 @outbox.requeue_check(TOPIC)
@@ -558,7 +576,7 @@ class ReplyHandler:
         write = self._write(row)
         if write is None:
             return outbox.Seen.DONE
-        found = mail.service().lookup(f"<{write.reply.message_id}>")
+        found = _looked(write.reply, now())
         if found == "sent":
             _move(write.pk, write.reply.edition, OutboxMoved("done"))
             return outbox.Seen.DONE

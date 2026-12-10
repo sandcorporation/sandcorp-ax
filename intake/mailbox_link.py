@@ -24,6 +24,7 @@ from sandcorp_kit.mailbox.models import MailConnection
 from sandcorp_kit.perm.check import current_principal
 
 from connector import replies
+from connector.mailbox_out import reads
 from intake.models import MailboxPoll
 from intake.slack_cases import person
 
@@ -51,7 +52,6 @@ SKIP_FOLDERS = frozenset(
     {"sent items", "drafts", "junk email", "deleted items", "outbox", "conversation history"}
     | {"보낸 편지함", "임시 보관함", "정크 메일", "지운 편지함", "보낼 편지함", "대화 기록"}
 )
-READ_SCOPE = "mail.read"
 GAP_SHOWN = timedelta(days=7)  # 끊긴 기간 경고를 보이는 동안
 _DONE: dict[Intent, Done] = {
     "connect": "connected",
@@ -118,7 +118,7 @@ def _connection(line: MailConnection) -> Connection:
         provider=provider,
         address=line.address,
         state=cast(State, line.status),
-        can_read=provider == "microsoft" and READ_SCOPE in {s.lower() for s in line.scopes},
+        can_read=reads(line),
         by=person(user) if user else "",
         by_active=active,
         at=line.connected_at,
