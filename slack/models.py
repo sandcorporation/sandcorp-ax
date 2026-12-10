@@ -33,3 +33,17 @@ class SlackChannels(TenantScoped):
     @classmethod
     def current(cls) -> SlackChannels:
         return cls.objects.first() or cls()
+
+
+class CardDrop(TenantScoped):
+    """2시간 넘게 못 보낸 카드 알림(게시·다시 그리기)을 버린 기록 — 운영자 화면이 센다."""
+
+    at = models.DateTimeField()
+    card_id = models.CharField(max_length=26)
+    topic = models.CharField(max_length=64)
+
+    class Meta:
+        indexes = [models.Index(fields=["tenant", "at"], name="ax_slack_drop_at")]  # noqa: RUF012
+
+    def __str__(self) -> str:
+        return f"{self.topic}:{self.card_id}"

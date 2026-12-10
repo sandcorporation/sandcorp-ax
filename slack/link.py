@@ -16,6 +16,7 @@ from sandcorp_kit.perm.check import current_principal
 from sandcorp_kit.slack import install, posting, service
 from sandcorp_kit.slack.models import SlackInstallation
 
+from intake.slack_cases import person
 from intake.slack_link import Channel, ChannelsUnavailable, Connection, State
 from slack.models import SlackChannels
 
@@ -24,11 +25,6 @@ _STATES: dict[str, State] = {
     SlackInstallation.Status.CONNECTED: "on",
     SlackInstallation.Status.NEEDS_RECONNECT: "revoked",
 }
-
-
-def person(user: object) -> str:
-    full = user.get_full_name() if hasattr(user, "get_full_name") else ""
-    return str(full or (getattr(user, "email", "") or "").split("@")[0])
 
 
 class KitSlack:

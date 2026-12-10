@@ -14,6 +14,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from typing import Any
 
+from django.db import transaction
 from django.db.models import Q
 from sandcorp_kit.ai import service as ai
 from sandcorp_kit.ai.models import AiRun
@@ -26,6 +27,7 @@ from sandcorp_kit.perm.models import RoleAssignment
 
 from accounts import mailing
 from intake import flows
+from intake.card_hooks import cases_ready
 from intake.models import FlowSettings, LedgerEntry, Message, Paste
 
 ADMIN_ROLES = ("owner", "admin")
@@ -140,11 +142,20 @@ def suggest(paste: Paste, principal: Principal) -> int:
     return done
 
 
+def ready(paste: Paste) -> None:
+    """AI 후보 채움이 끝났다(또는 물을 것이 없다) — 확인할 건을 카드에 넣을 자리."""
+    with transaction.atomic():
+        cases_ready(paste.messages.filter(state__in=Message.OPEN).order_by("position"))
+
+
 def queue(paste: Paste, principal: Principal) -> Outbox | None:
-    """붙여넣은 묶음의 AI 후보 채움을 워커 일감으로 — 요청은 AI 를 부르지 않는다."""
+    """붙여넣은 묶음의 AI 후보 채움을 워커 일감으로 — 요청은 AI 를 부르지 않는다.
+
+    물을 것이 없으면 일감 없이 바로 카드 자리(`ready`)로 간다."""
     settings = FlowSettings.current()
     asks = _asks(paste, settings) if settings.ai_enabled else []
     if not asks:
+        ready(paste)
         return None
     payload = {
         "paste": paste.pk,
@@ -165,12 +176,16 @@ class SuggestHandler:
         paste = Paste.objects.filter(pk=row.payload["paste"]).first()
         if paste is not None:
             suggest(paste, _principal(row.payload["principal"]))
+            ready(paste)
 
     def lookup(self, row: Outbox) -> outbox.Seen:
         return outbox.Seen.NOT_FOUND
 
     def failed(self, row: Outbox, error: str) -> None:
-        return None  # 건은 확인 전 그대로 — 확인할 건이 일감 상태로 이유를 보인다
+        # 건은 확인 전 그대로 — 확인할 건이 일감 상태로 이유를 보인다. 카드는 후보 없이 넣는다.
+        paste = Paste.objects.filter(pk=row.payload["paste"]).first()
+        if paste is not None:
+            ready(paste)
 
 
 @dataclass(frozen=True)

@@ -7,7 +7,12 @@ class SlackConfig(AppConfig):
     verbose_name = "Slack 알림"
 
     def ready(self) -> None:
-        from intake import slack_link
+        from intake import card_hooks, slack_link
+        from slack import cards, expiry
         from slack.link import KitSlack
 
         slack_link.use(KitSlack())
+        cards.register()
+        expiry.install()
+        card_hooks.on_card_change(cards.refresh)
+        card_hooks.on_case_ready(cards.post_case)

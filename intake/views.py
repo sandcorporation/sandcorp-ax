@@ -19,7 +19,7 @@ from sandcorp_kit.perm.check import current_principal
 from accounts.access import member_api, member_page
 from connector import writes
 from connector.models import Job, Write
-from intake import ai, confirming, flows, report, services, shell
+from intake import ai, card_hooks, confirming, flows, report, services, shell
 from intake.models import FlowSettings, Handoff, Message, Paste
 
 
@@ -63,11 +63,6 @@ class Group:
     @property
     def done(self) -> int:
         return self.total - len(self.rows) - len(self.dropped)
-
-
-def label_of(message: Message) -> str:
-    """알림·단추 이름에 쓰는 「n번 이름」."""
-    return f"{message.position + 1}번 {flows.of(message).title(flows.Card(message, message.draft))}"
 
 
 def _title(flow: flows.Flow, paste: Paste) -> str:
@@ -193,8 +188,9 @@ def inbox(request: HttpRequest, slug: str) -> HttpResponse:
         return _page(request, PasteForm(), status=409, notice="흐름이 꺼져 있습니다.")
     if request.method == "POST" and form.is_valid():
         assert request.user.is_authenticated
-        paste = services.receive_paste(form.cleaned_data["text"], request.user)
-        ai.queue(paste, current_principal(request))
+        with transaction.atomic():  # 건·AI 일감(없으면 카드 넣기)이 함께 남는다
+            paste = services.receive_paste(form.cleaned_data["text"], request.user)
+            ai.queue(paste, current_principal(request))
         shell.notify(request, f"{paste.messages.count()}건으로 나눴습니다.", focus=True)
         return HttpResponseRedirect(request.path, status=303)
     return _page(request, form, status=400 if request.method == "POST" else 200)
@@ -238,6 +234,7 @@ def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
                     raise services.AlreadyDecided(locked.state)
                 if not flows.of(message).rework(locked, request.POST, action):
                     return HttpResponse(status=400)
+                card_hooks.card_changed(locked)
         else:
             confirming.confirm(message.pk, request.POST, request.user, via="web")
     except services.AlreadyDecided:
@@ -255,7 +252,7 @@ def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
     message.refresh_from_db(fields=["draft", "ai"])  # 확인한 거래처로 알린다
     shell.notify(
         request,
-        f"{label_of(message)} {done}",
+        f"{flows.label_of(message)} {done}",
         undo=message.pk if action == "skip" else "",
         focus=not to_writes,
     )
@@ -289,21 +286,6 @@ WRITE_STATES = {
     "changed": ("바뀜", "neutral"),
     "manual": ("닫힘", "neutral"),
 }
-
-
-def _reason(write: Write) -> str:
-    result = write.job.result if isinstance(write.job.result, dict) else {}
-    if write.status == Write.Status.FAILED:
-        return str(result.get("error") or "도우미가 쓰지 못했습니다.")
-    if write.status == Write.Status.MISMATCH:
-        if result.get("duplicate"):
-            return "엑셀에 겹친 줄이 있어 쓰지 않았습니다."
-        if result.get("missing"):
-            return "엑셀에서 줄을 찾지 못해 쓰지 않았습니다."
-        return "엑셀 줄이 확인한 값과 다릅니다."
-    if write.status == Write.Status.MANUAL:
-        return "엑셀에 직접 넣음 · 되돌릴 수 없음"
-    return ""
 
 
 def _state(write: Write) -> str:
@@ -347,7 +329,7 @@ def _writes_page(request: HttpRequest, status: int = 200, notice: str = "") -> H
         label, tone = WRITE_STATES[state]
         card = flows.Card(w.message, w.message.draft)
         rows.append(
-            WriteRow(w, state, label, tone, flow.title(card), flow.summary(card), _reason(w))
+            WriteRow(w, state, label, tone, flow.title(card), flow.summary(card), writes.reason(w))
         )
     rows.sort(key=lambda r: order.index(r.state))
     stats = [
