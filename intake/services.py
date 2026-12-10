@@ -124,11 +124,13 @@ def hold(message_id: str, by: AbstractBaseUser) -> None:
         action=LedgerEntry.Action.HELD,
     )
     message = Message.objects.select_related("paste").get(pk=message_id)
+    flow = flows.of(message)
+    title = flow.title(flows.Card(message, message.draft))  # 목록 줄 제목과 같은 규칙
     Handoff.objects.create(
         message=message,
         to=Handoff.HELD,
-        customer=str(message.draft.get("sender") or ""),
-        text=flows.of(message).headline(message),
+        customer="" if title == flows.NO_SENDER else title,
+        text=flow.headline(message),
         reason="확인함에서 보류",
     )
 

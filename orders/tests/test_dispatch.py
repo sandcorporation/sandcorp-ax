@@ -232,4 +232,4 @@ def test_both_rows_with_the_same_excel_id_are_on_the_board(
         ("원예용 상토 50L", True, "오전"),
     ]
     page = _board(a, "오전")
-    assert page.count('<span class="sc-badge sc-badge--danger">같은 id 두 줄</span>') == 2
+    assert page.count('<span class="sc-badge sc-badge--danger">엑셀에 겹친 줄</span>') == 2
