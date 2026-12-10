@@ -53,3 +53,8 @@ document.addEventListener("change", (event) => {
   box.querySelector("[data-link-count]").textContent = shown ? ` · 후보 ${shown}건` : "";
   box.querySelector("[data-link-empty]").hidden = shown > 0;
 });
+
+// 인쇄 단추(data-print): 브라우저 인쇄 창을 연다.
+document.addEventListener("click", (event) => {
+  if (event.target instanceof Element && event.target.closest("[data-print]")) window.print();
+});

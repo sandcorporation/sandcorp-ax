@@ -200,6 +200,11 @@ def test_keyboard_only_round_and_print_at_390px(
     expect(page.get_by_role("heading", level=1, name="4/15 오후 배차표")).to_be_visible()
     expect(page.get_by_role("table")).to_contain_text("박말순")
     _no_side_scroll(page)
+    page.evaluate("() => { window.print = () => { document.body.dataset.printed = '1'; }; }")
+    _press(page, page.get_by_role("button", name="인쇄"))
+    expect(page.locator("body")).to_have_attribute("data-printed", "1")
+    page.emulate_media(media="print")
+    expect(page.get_by_role("button", name="인쇄")).to_be_hidden()
 
 
 def test_keyboard_report_month_at_390px(page: Page, live_server: LiveServer) -> None:
