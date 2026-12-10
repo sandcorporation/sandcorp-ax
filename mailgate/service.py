@@ -1,5 +1,9 @@
 """메일 서비스 경계 — 인바운드 해석·서명 검증·보내기·`Message-ID` 조회·반송 이벤트 해석.
 
+받는 길(`InletKind`)과 보내는 길(`OutletKind`)이 둘씩이다. 받기: 전달 웹훅(`forward`)·연결된
+메일함(`mailbox`, OAuth). 보내기: 우리 발송 주소(`ours`)·고객사 메일 계정(`customer`). 어느 길로
+받아도 해석 결과는 같은 `InboundMail` 이다. 어댑터가 구현하지 않은 길은 `NotConnected` 다.
+
 메일 서비스는 아직 정하지 않았다. 앱은 이 인터페이스만 쓰고, 어떤 구현을 쓸지는 키트 Slot
 `mailgate.service`(설정 `MAIL_SERVICE`)가 정한다. 지금 구현은 가짜(`mailgate.fake`) 하나다.
 """
@@ -13,6 +17,11 @@ from typing import Literal, Protocol
 
 type EventKind = Literal["inbound", "delivery"]
 type Lookup = Literal["sent", "failed", "unknown"]
+type InletKind = Literal["forward", "mailbox"]
+type OutletKind = Literal["ours", "customer"]
+
+INLET_LABELS: dict[InletKind, str] = {"forward": "전달 웹훅", "mailbox": "연결 메일함"}
+OUTLET_LABELS: dict[OutletKind, str] = {"ours": "우리 발송 주소", "customer": "고객사 메일 계정"}
 
 
 class BadSignature(Exception):
@@ -29,6 +38,19 @@ class SendRejected(Exception):
 
 class SendUnavailable(Exception):
     """서비스에 닿지 못했다 — 나중에 다시 보낼 수 있다."""
+
+
+class NotConnected(Exception):
+    """고른 받는 길·보내는 길이 이 서비스에 연결되지 않았다 — 저장·보내기를 막는다."""
+
+
+@dataclass(frozen=True, slots=True)
+class Route:
+    """받는 길·보내는 길 하나 — 종류 값·이름·이 서비스에서 쓸 수 있는지."""
+
+    kind: str
+    label: str
+    connected: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,9 +109,22 @@ class OutgoingMail:
     reply_to: str = ""
     headers: Mapping[str, str] = field(default_factory=dict)
     message_id: str = ""
+    via: OutletKind = "ours"
 
 
 class MailService(Protocol):
+    def inlets(self) -> tuple[Route, ...]:
+        """받는 길 전부(`INLET_LABELS` 순서)와 각 길의 연결 여부."""
+        ...
+
+    def outlets(self) -> tuple[Route, ...]:
+        """보내는 길 전부(`OUTLET_LABELS` 순서)와 각 길의 연결 여부."""
+        ...
+
+    def fetch_mailbox(self, account: str) -> list[InboundMail]:
+        """연결된 메일함에서 새 메일을 가져온다. 연결되지 않았으면 `NotConnected`."""
+        ...
+
     def verify(self, headers: Mapping[str, str], body: bytes) -> Signed:
         """원본 바이트로 서명을 확인한다. 틀리면 `BadSignature`."""
         ...
@@ -103,7 +138,10 @@ class MailService(Protocol):
         ...
 
     def send(self, mail: OutgoingMail) -> str:
-        """보내고 그 메일의 `Message-ID` 를 돌려준다. `SendRejected`·`SendUnavailable`."""
+        """`mail.via` 길로 보내고 `Message-ID` 를 돌려준다.
+
+        `SendRejected`·`SendUnavailable`, 연결 안 된 길이면 아무것도 보내지 않고 `NotConnected`.
+        """
         ...
 
     def lookup(self, message_id: str) -> Lookup:
@@ -116,3 +154,20 @@ def service() -> MailService:
     from mailgate.slots import mail_service
 
     return mail_service.resolve()
+
+
+def inlets() -> tuple[Route, ...]:
+    """업무 설정이 고를 수 있는 받는 길 목록 — 설정한 메일 서비스에서 얻는다."""
+    return service().inlets()
+
+
+def outlets() -> tuple[Route, ...]:
+    """업무 설정이 고를 수 있는 보내는 길 목록 — 설정한 메일 서비스에서 얻는다."""
+    return service().outlets()
+
+
+def ensure_connected(*, inlet: str, outlet: str) -> None:
+    """저장 전 확인 — 고른 두 길이 모두 연결돼 있어야 한다. 아니면 `NotConnected`."""
+    for kind, routes in ((inlet, inlets()), (outlet, outlets())):
+        if not any(r.kind == kind and r.connected for r in routes):
+            raise NotConnected(kind)

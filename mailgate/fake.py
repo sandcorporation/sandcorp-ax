@@ -3,6 +3,10 @@
 웹훅 꼴: 본문 JSON `{"type": "inbound"|"delivery", "event_id", "mail"|"events"}`, 머리
 `X-Fake-Mail-Signature: t=<에폭 초>,v1=<hex HMAC-SHA256(키, "<t>." + 본문)>`. 키는 계정 옵션
 `WEBHOOK_SECRET`. 보낸 메일은 `FakeSent` 줄로 남아 다른 프로세스(관리 명령)도 본다.
+
+받는 길은 전달 웹훅, 보내는 길은 우리 발송 주소만 연결돼 있다. 연결 메일함·고객사 메일 계정은
+자리만 있어 `NotConnected` 다. 시험은 `seed_mailbox` 로 메일함에 웹훅과 같은 `mail` 객체를 넣어
+연결 메일함 길의 해석 꼴을 본다.
 """
 
 from __future__ import annotations
@@ -20,12 +24,18 @@ from sandcorp_kit.core.ids import new_ulid
 
 from mailgate.models import FakeSent
 from mailgate.service import (
+    INLET_LABELS,
+    OUTLET_LABELS,
     BadPayload,
     BadSignature,
     DeliveryEvent,
     InboundMail,
+    InletKind,
     Lookup,
+    NotConnected,
     OutgoingMail,
+    OutletKind,
+    Route,
     Signed,
 )
 
@@ -69,9 +79,47 @@ def _date(value: object) -> datetime | None:
         return None
 
 
+def _mail(mail: object) -> InboundMail:
+    """웹훅·메일함이 함께 쓰는 `mail` 객체 → 메일. 칸이 모자라면 `BadPayload`."""
+    if not isinstance(mail, dict):
+        raise BadPayload("mail 이 없다")
+    try:
+        return InboundMail(
+            message_id=str(mail.get("message_id", "")),
+            sender=str(mail["from"]),
+            sender_name=str(mail.get("from_name", "")),
+            to=tuple(str(a) for a in mail["to"]),
+            subject=str(mail.get("subject", "")),
+            date=_date(mail.get("date")),
+            text=str(mail.get("text", "")),
+            html=str(mail.get("html", "")),
+            headers=tuple((str(k), str(v)) for k, v in mail.get("headers", [])),
+            spam=bool(mail.get("spam", False)),
+            spf=mail.get("spf") == "pass",
+            dkim=mail.get("dkim") == "pass",
+            envelope_from=str(mail.get("envelope_from", "")),
+        )
+    except (KeyError, TypeError, ValueError) as e:
+        raise BadPayload("mail 칸이 모자라다") from e
+
+
+# 시험이 채우는 가짜 메일함 — 계정 → 아직 가져가지 않은 `mail` 객체들. 프로세스 안에서만.
+_MAILBOXES: dict[str, list[dict[str, Any]]] = {}
+
+
+def seed_mailbox(account: str, mail: dict[str, Any]) -> None:
+    _MAILBOXES.setdefault(account, []).append(mail)
+
+
+def clear_mailboxes() -> None:
+    _MAILBOXES.clear()
+
+
 class FakeMailService(Adapter):
     name: ClassVar[str] = "fake"
     fake: ClassVar[bool] = True
+    connected_inlets: ClassVar[frozenset[InletKind]] = frozenset({"forward"})
+    connected_outlets: ClassVar[frozenset[OutletKind]] = frozenset({"ours"})
 
     @property
     def secret(self) -> str:
@@ -91,28 +139,23 @@ class FakeMailService(Adapter):
             raise BadPayload("type·event_id 가 없다")
         return Signed(event_id=event_id, at=datetime.fromtimestamp(t, UTC), kind=kind)
 
+    def inlets(self) -> tuple[Route, ...]:
+        return tuple(
+            Route(k, label, k in self.connected_inlets) for k, label in INLET_LABELS.items()
+        )
+
+    def outlets(self) -> tuple[Route, ...]:
+        return tuple(
+            Route(k, label, k in self.connected_outlets) for k, label in OUTLET_LABELS.items()
+        )
+
     def parse_inbound(self, body: bytes) -> InboundMail:
-        mail = _json(body).get("mail")
-        if not isinstance(mail, dict):
-            raise BadPayload("mail 이 없다")
-        try:
-            return InboundMail(
-                message_id=str(mail.get("message_id", "")),
-                sender=str(mail["from"]),
-                sender_name=str(mail.get("from_name", "")),
-                to=tuple(str(a) for a in mail["to"]),
-                subject=str(mail.get("subject", "")),
-                date=_date(mail.get("date")),
-                text=str(mail.get("text", "")),
-                html=str(mail.get("html", "")),
-                headers=tuple((str(k), str(v)) for k, v in mail.get("headers", [])),
-                spam=bool(mail.get("spam", False)),
-                spf=mail.get("spf") == "pass",
-                dkim=mail.get("dkim") == "pass",
-                envelope_from=str(mail.get("envelope_from", "")),
-            )
-        except (KeyError, TypeError, ValueError) as e:
-            raise BadPayload("mail 칸이 모자라다") from e
+        return _mail(_json(body).get("mail"))
+
+    def fetch_mailbox(self, account: str) -> list[InboundMail]:
+        if account not in _MAILBOXES:
+            raise NotConnected("mailbox")
+        return [_mail(m) for m in _MAILBOXES.pop(account)]
 
     def parse_delivery(self, body: bytes) -> list[DeliveryEvent]:
         events = _json(body).get("events")
@@ -133,6 +176,8 @@ class FakeMailService(Adapter):
             raise BadPayload("events 칸이 모자라다") from e
 
     def send(self, mail: OutgoingMail) -> str:
+        if mail.via not in self.connected_outlets:
+            raise NotConnected(mail.via)
         domain = mail.from_addr.rpartition("@")[2] or "example.invalid"
         message_id = mail.message_id or f"<{new_ulid().lower()}@{domain}>"
         FakeSent.objects.create(
