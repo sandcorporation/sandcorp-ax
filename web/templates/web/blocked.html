@@ -1,0 +1,7 @@
+{% extends "web/base.html" %}
+{% block title %}{{ blocked.title }} · AX{% endblock %}
+{% block main %}
+<h1>{{ blocked.title }}</h1>
+<p data-blocked="{{ code }}">{{ blocked.reason }}</p>
+<p><a href="{{ href }}">{{ blocked.action }}</a></p>
+{% endblock %}
