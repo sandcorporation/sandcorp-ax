@@ -1,0 +1,134 @@
+"""설정. 운영 값은 모두 환경 변수로 받는다(키 목록은 `.env.example`)."""
+
+from pathlib import Path
+from typing import Any
+
+from config import env
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+
+DEBUG = env.flag("DJANGO_DEBUG")
+SECRET_KEY = env.text("DJANGO_SECRET_KEY")
+ALLOWED_HOSTS = env.items("DJANGO_ALLOWED_HOSTS")
+CSRF_TRUSTED_ORIGINS = env.items("DJANGO_CSRF_TRUSTED_ORIGINS")
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+SESSION_COOKIE_SECURE = not DEBUG
+CSRF_COOKIE_SECURE = not DEBUG
+SECURE_HSTS_SECONDS = int(env.text("SECURE_HSTS_SECONDS", "0"))
+
+INSTALLED_APPS = [
+    "django.contrib.auth",
+    "django.contrib.contenttypes",
+    "django.contrib.sessions",
+    "sandcorp_kit.core",
+    "sandcorp_kit.audit",
+    "sandcorp_kit.perm",
+    "sandcorp_kit.auth",
+    "sandcorp_kit.usage",
+    "sandcorp_kit.storage",
+    "web",
+]
+
+MIDDLEWARE = [
+    "django.middleware.security.SecurityMiddleware",
+    "sandcorp_kit.auth.middleware.CredentialBoundary",
+    "django.contrib.sessions.middleware.SessionMiddleware",
+    "django.middleware.common.CommonMiddleware",
+    "django.middleware.csrf.CsrfViewMiddleware",
+    "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "django.middleware.clickjacking.XFrameOptionsMiddleware",
+    "sandcorp_kit.audit.middleware.AuditMiddleware",
+    "sandcorp_kit.core.middleware.TenantMiddleware",
+    "sandcorp_kit.perm.effective.ScopeMiddleware",
+    # 경로 표(`USAGE["HTTP"]["ROUTES"]`)의 요청 수 한도 — 테넌트·인증 미들웨어 뒤.
+    "sandcorp_kit.usage.middleware.UsageGuardMiddleware",
+]
+
+ROOT_URLCONF = "config.urls"
+WSGI_APPLICATION = "config.wsgi.application"
+TEMPLATES = [
+    {
+        "BACKEND": "django.template.backends.django.DjangoTemplates",
+        "APP_DIRS": True,
+        "OPTIONS": {"context_processors": ["django.template.context_processors.request"]},
+    }
+]
+
+DATABASES = {
+    "default": {
+        "ENGINE": "django.db.backends.postgresql",
+        "NAME": env.text("DB_NAME", "ax"),
+        "USER": env.text("DB_USER", "ax"),
+        "PASSWORD": env.text("DB_PASSWORD"),
+        "HOST": env.text("DB_HOST", "127.0.0.1"),
+        "PORT": env.text("DB_PORT", "5432"),
+    }
+}
+DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+USE_TZ = True
+TIME_ZONE = "Asia/Seoul"
+LANGUAGE_CODE = "ko-kr"
+
+# 메일은 키트 가드를 거친다.
+EMAIL_BACKEND = "sandcorp_kit.core.mail.GuardedBackend"
+
+# ── 사람 로그인: sandcorp-auth(OIDC) ─────────────────────────────────────────
+LOGIN_URL = "/kit/auth/social/sandcorp/start/"
+_OIDC_ISSUER = env.text("OIDC_ISSUER")
+_OIDC_CLIENT_ID = env.text("OIDC_CLIENT_ID")
+_OIDC_CLIENT_SECRET = env.text("OIDC_CLIENT_SECRET")
+# 발급자·ID·비밀 중 하나라도 비면 로그인 수단이 없다. `redirect_uri` 가 비면 요청 주소로 만든다.
+_LOGIN_PROVIDERS = (
+    {
+        "sandcorp": {
+            "type": "oidc",
+            "issuer": _OIDC_ISSUER,
+            "client_id": _OIDC_CLIENT_ID,
+            "client_secret": _OIDC_CLIENT_SECRET,
+            "redirect_uri": env.text("OIDC_REDIRECT_URI"),
+            "scope": "openid",
+            "id_token_alg": env.text("OIDC_ID_TOKEN_ALG", default="EdDSA"),
+        }
+    }
+    if _OIDC_ISSUER and _OIDC_CLIENT_ID and _OIDC_CLIENT_SECRET
+    else {}
+)
+
+_STORAGE_BACKEND = env.text("STORAGE_BACKEND", "local")
+_STORAGE_OPTIONS = (
+    {
+        "BUCKET": env.text("S3_BUCKET"),
+        "REGION": env.text("S3_REGION"),
+        "ACCESS_KEY_ID": env.text("S3_ACCESS_KEY_ID"),
+        "SECRET_ACCESS_KEY": env.text("S3_SECRET_ACCESS_KEY"),
+        "ENDPOINT_URL": env.text("S3_ENDPOINT_URL"),
+    }
+    if _STORAGE_BACKEND == "s3"
+    else {"ROOT": env.text("STORAGE_LOCAL_ROOT", str(BASE_DIR / "var" / "storage"))}
+)
+
+SANDCORP_KIT: dict[str, Any] = {
+    # 고객사마다 테넌트.
+    "TENANCY": "multi",
+    "AUDIT": {"TRUSTED_PROXIES": env.items("TRUSTED_PROXIES")},
+    "AUTH": {
+        "MODES": ["session"],
+        "KEY_ENCRYPTION_KEY": env.text("KIT_ENCRYPTION_KEY"),
+        "LOGIN_URL": LOGIN_URL,
+        "PROVIDERS": _LOGIN_PROVIDERS,
+    },
+    "OUTBOUND": {"ALLOW": env.items("OUTBOUND_ALLOW")},
+    # 백업 작업이 상태를 적는 파일과 목적지. 비어 있으면 `kit_check --deploy` 가 실패한다.
+    "BACKUP": {
+        "STATUS_FILE": env.text("BACKUP_STATUS_FILE"),
+        "DESTINATION": env.text("BACKUP_DESTINATION"),
+    },
+    "SLOTS": {"storage.backend": _STORAGE_BACKEND},
+    "ADAPTERS": {
+        "storage.backend": {
+            _STORAGE_BACKEND: {
+                "default": {"ID": f"ax-{_STORAGE_BACKEND}", "OPTIONS": _STORAGE_OPTIONS}
+            }
+        }
+    },
+}

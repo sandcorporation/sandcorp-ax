@@ -1,0 +1,221 @@
+# main push → 검사(PR 검사가 같은 내용을 통과했으면 건너뜀) ∥ 이미지 → production 승격. production 브랜치 머리 = 운영 버전.
+# production 은 fast-forward 로만 앞으로 간다(scripts/ci/promote.sh). 배포는 production push 로만 돈다.
+name: release
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    uses: ./.github/workflows/pr-check.yml
+    # pr-check.yml 의 잡이 요청하는 만큼. 취소 잡은 PR 에서만 돌지만 상한은 열어야 한다.
+    permissions:
+      contents: read
+      actions: write
+
+  # 캐시를 저장하는 곳은 여기뿐이다(PR 검사는 복원만). 승격은 이 잡을 기다리지 않는다.
+  cache:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      DB_HOST: 127.0.0.1
+      DB_PORT: "45432"
+      DB_NAME: ax
+      DB_USER: ax
+      DB_PASSWORD: local-only
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - run: bash scripts/ci/db.sh start
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          enable-cache: true
+          save-cache: true
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .mypy_cache
+          key: mypy-${{ hashFiles('uv.lock') }}-${{ github.sha }}
+          restore-keys: mypy-${{ hashFiles('uv.lock') }}-
+      - run: make typecheck
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .mypy_cache
+          key: mypy-${{ hashFiles('uv.lock') }}-${{ github.sha }}
+      - id: pgtpl
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ci-cache/pgtpl.sql
+          key: pgtpl-${{ hashFiles('uv.lock', '*/migrations/**', 'config/settings.py', 'config/settings_test.py') }}
+          lookup-only: true
+      - if: steps.pgtpl.outputs.cache-hit != 'true'
+        run: |
+          bash scripts/ci/db.sh wait
+          uv run --locked python manage.py migrate --noinput --settings=config.settings_test
+          bash scripts/ci/db.sh dump .ci-cache/pgtpl.sql
+      # 키를 여기서 다시 계산하지 않는다 — migrate 가 만든 __pycache__ 가 해시에 섞여 조회 키와 달라진다.
+      - if: steps.pgtpl.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ci-cache/pgtpl.sql
+          key: ${{ steps.pgtpl.outputs.cache-primary-key }}
+
+  # 같은 입력의 이미지가 이미 있으면 굽지 않고 태그만 단다.
+  image-plan:
+    runs-on: ubuntu-latest # docker CLI 가 필요하다
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      inputs: ${{ steps.inputs.outputs.tag }}
+      found: ${{ steps.found.outputs.found }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - id: inputs
+        run: |
+          tag=$(bash scripts/ci/image_inputs.sh)
+          echo "tag=$tag" >>"$GITHUB_OUTPUT"
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: found
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}:${{ steps.inputs.outputs.tag }}
+        run: |
+          if docker buildx imagetools inspect "$IMAGE" >/dev/null 2>&1; then found=true; else found=false; fi
+          echo "$IMAGE found=$found"
+          echo "found=$found" >>"$GITHUB_OUTPUT"
+
+  image-amd64:
+    needs: image-plan
+    if: needs.image-plan.outputs.found != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          platforms: linux/amd64
+          outputs: type=image,name=ghcr.io/${{ github.repository }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=registry,ref=ghcr.io/${{ github.repository }}:buildcache-amd64
+          cache-to: type=registry,ref=ghcr.io/${{ github.repository }}:buildcache-amd64,mode=max,compression=zstd
+
+  image-arm64:
+    needs: image-plan
+    if: needs.image-plan.outputs.found != 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          platforms: linux/arm64
+          outputs: type=image,name=ghcr.io/${{ github.repository }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=registry,ref=ghcr.io/${{ github.repository }}:buildcache-arm64
+          cache-to: type=registry,ref=ghcr.io/${{ github.repository }}:buildcache-arm64,mode=max,compression=zstd
+
+  # 두 아키텍처를 한 태그로 묶거나(새로 구움), 같은 입력의 이미지에 이 커밋의 태그를 단다.
+  image:
+    needs: [image-plan, image-amd64, image-arm64]
+    if: ${{ !cancelled() && needs.image-plan.result == 'success' && !contains(needs.*.result, 'failure') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - env:
+          IMAGE: ghcr.io/${{ github.repository }}
+          SHA: ${{ github.sha }}
+          INPUTS: ${{ needs.image-plan.outputs.inputs }}
+          FOUND: ${{ needs.image-plan.outputs.found }}
+          AMD64: ${{ needs.image-amd64.outputs.digest }}
+          ARM64: ${{ needs.image-arm64.outputs.digest }}
+        run: |
+          if [ "$FOUND" = true ]; then
+            sources=("$IMAGE:$INPUTS")
+          else
+            [ -n "$AMD64" ] && [ -n "$ARM64" ]
+            sources=("$IMAGE@$AMD64" "$IMAGE@$ARM64")
+          fi
+          docker buildx imagetools create -t "$IMAGE:$SHA" -t "$IMAGE:latest" -t "$IMAGE:$INPUTS" "${sources[@]}"
+
+  promote:
+    needs: [check, image]
+    # 검사·이미지 안에서 건너뛴 잡이 있어도 승격이 같이 건너뛰어지지 않게 결과를 직접 본다.
+    if: ${{ !cancelled() && needs.check.result == 'success' && needs.image.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    # 승격은 하나씩. 끊지 않고 줄 세운다.
+    concurrency:
+      group: production-branch
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # 조상 관계를 보려면 이력이 있어야 한다
+      - name: production fast-forward
+        env:
+          SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh auth setup-git
+          bash scripts/ci/promote.sh ff "$SHA"

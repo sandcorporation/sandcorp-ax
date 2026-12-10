@@ -1,0 +1,182 @@
+"""시험 공통.
+
+- 시험 본문(call)의 CPU 시간 한도: `TEST_CPU_LIMIT`(초, 기본 1.0, 0 이면 끔). CI 는 1.5.
+  junit 속성 `cpu_seconds` 를 남긴다. 넘으면 한도를 올리지 말고 원인을 줄인다.
+- 시험 마감: `TEST_DEADLINE`(에폭 초)이 지나면 남은 시험을 돌리지 않고 끝낸다 — 잡 한도에 잘리기
+  전에 junit 을 남긴다.
+- 시험은 바깥 네트워크에 나가지 않는다.
+"""
+
+import os
+import resource
+import time
+from collections.abc import Generator
+
+import pytest
+from django.test import TransactionTestCase
+from pytest_django import DjangoDbBlocker
+
+_CPU_LIMIT_SECONDS = float(os.environ.get("TEST_CPU_LIMIT", "1.0"))
+_DEADLINE = float(os.environ.get("TEST_DEADLINE", "0"))
+_spent_key = pytest.StashKey[float]()
+call_failed_key = pytest.StashKey[bool]()
+_security_writes_seen = 0
+
+
+def _cpu_seconds() -> float:
+    children = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return time.process_time() + children.ru_utime + children.ru_stime
+
+
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    if _DEADLINE and time.time() > _DEADLINE:  # noqa: TID251 — 벽시계 마감
+        pytest.exit("시험 마감(TEST_DEADLINE)을 넘겼다 — 느린 시험을 줄인다", returncode=1)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call(item: pytest.Item) -> Generator[None]:
+    started = _cpu_seconds()
+    try:
+        return (yield)
+    finally:
+        item.stash[_spent_key] = _cpu_seconds() - started
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(
+    item: pytest.Item, call: pytest.CallInfo[None]
+) -> Generator[None, pytest.TestReport, pytest.TestReport]:
+    report = yield
+    if report.when == "call":
+        item.stash[call_failed_key] = report.failed
+    spent = item.stash.get(_spent_key, None)
+    if report.when == "call" and spent is not None:
+        item.user_properties.append(("cpu_seconds", round(spent, 3)))
+        report.user_properties.append(("cpu_seconds", round(spent, 3)))
+        if _CPU_LIMIT_SECONDS > 0 and spent > _CPU_LIMIT_SECONDS and report.passed:
+            report.outcome = "failed"
+            report.longrepr = (
+                f"시험 본문이 CPU {spent:.2f}초를 썼다 — 한도 {_CPU_LIMIT_SECONDS:g}초"
+                " (TEST_CPU_LIMIT). 원인을 찾아 줄인다; 한도를 늘리지 않는다."
+            )
+    return report
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _preload_urlconf() -> None:
+    """첫 요청의 URLconf·스키마 구성 비용을 어느 시험도 혼자 내지 않게 미리 치른다."""
+    from django.urls import get_resolver
+
+    _ = get_resolver().url_patterns
+
+
+def _no_outside(host: str, port: int) -> list[str]:
+    raise OSError(f"시험은 바깥에 나가지 않는다: {host}:{port}")
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _offline() -> Generator[None]:
+    import functools
+
+    from sandcorp_kit.core.outbound import transport
+    from sandcorp_kit.core.outbound.wire import Network
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(transport, "Network", functools.partial(Network, resolver=_no_outside))
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _isolated_kit() -> Generator[None]:
+    """시험마다 키트 등록부·어댑터(메모리 저장소 포함)를 새로 만든다."""
+    from sandcorp_kit.core.ext.testing import isolated
+
+    with isolated():
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _forget_security_log(django_db_blocker: DjangoDbBlocker) -> None:
+    """보안 기록은 별도 연결로 커밋돼 롤백 뒤에도 남는다 — 앞 시험의 것을 지운다."""
+    global _security_writes_seen
+    from sandcorp_kit.audit.security import separate_writes
+    from sandcorp_kit.audit.testing import forget_committed_security_log
+
+    if separate_writes() == _security_writes_seen:
+        return
+    with django_db_blocker.unblock():
+        forget_committed_security_log()
+    _security_writes_seen = separate_writes()
+
+
+# ── transactional 시험의 뒤처리: 쓴 표만 비운다 ─────────────────────────────────────────────
+# Django 는 `transaction=True`·`live_server` 시험 뒤에 모든 표를 TRUNCATE 하고 post_migrate 를 다시
+# 돈다. 여기서는 마이그레이션 직후의 표 내용과 견줘 달라진 표만 비운다. 처음부터 행이 있던 표
+# (ContentType·권한 등)가 달라졌으면 Django 의 전체 flush 로 돌아간다 — 끝 상태는 늘 같다.
+
+
+def _fingerprints(tables: list[str]) -> dict[str, str]:
+    from django.db import connection
+
+    quote = connection.ops.quote_name
+    query = " UNION ALL ".join(
+        f"SELECT %s, coalesce(md5(string_agg(t::text, ',' ORDER BY t::text)), '') "
+        f"FROM {quote(table)} t"
+        for table in tables
+    )
+    with connection.cursor() as cursor:
+        cursor.execute(query, tables)
+        return dict(cursor.fetchall())
+
+
+def _flush_written(baseline: dict[str, str]) -> bool:
+    """달라진 표를 비워 마이그레이션 직후로 되돌렸으면 True."""
+    from django.db import connection
+
+    now = _fingerprints(list(baseline))
+    dirty = [table for table, value in now.items() if value != baseline[table]]
+    if any(baseline[table] for table in dirty):
+        return False
+    if not dirty:
+        return True
+    names = ", ".join(connection.ops.quote_name(table) for table in dirty)
+    with connection.cursor() as cursor:
+        cursor.execute(f"TRUNCATE {names} CASCADE")
+    return _fingerprints(list(baseline)) == baseline
+
+
+_baseline: dict[str, str] = {}
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _fast_flush() -> Generator[None]:
+    # pytest-django 의 DB 뒤처리가 어느 순서로 끝나든 걸려 있게 session 동안 갈아 둔다.
+    full = TransactionTestCase._fixture_teardown  # type: ignore[attr-defined]
+
+    def teardown(case: TransactionTestCase) -> None:
+        if _baseline and _flush_written(_baseline):
+            return
+        full(case)
+        # post_migrate 가 행을 새 id 로 다시 만든다 — 다음 transactional 시험이 새로 기억한다.
+        _baseline.clear()
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(TransactionTestCase, "_fixture_teardown", teardown)
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _remember_migrated_tables(request: pytest.FixtureRequest) -> None:
+    """첫 transactional 시험이 쓰기 전의 표 내용을 기억한다."""
+    marker = request.node.get_closest_marker("django_db")
+    transactional = (marker is not None and marker.kwargs.get("transaction")) or (
+        "live_server" in request.fixturenames
+    )
+    if transactional and not _baseline:
+        request.getfixturevalue("django_db_setup")
+        with request.getfixturevalue("django_db_blocker").unblock():
+            from django.db import connection
+
+            _baseline.update(
+                _fingerprints(connection.introspection.django_table_names(only_existing=True))
+            )

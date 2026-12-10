@@ -1,0 +1,284 @@
+name: pr-check
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  # main(workflow_call)은 커밋마다 따로 — 끊기면 그 sha 의 승격이 없어진다.
+  group: pr-check-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  # 무엇을 돌릴지 고른다. 문서만 바뀐 PR 은 건너뛰고, 초안 PR 은 바뀐 부분의 시험만.
+  # main(release 의 workflow_call, event_name 은 push)은 PR 검사가 같은 내용을 이미 통과했으면 건너뛴다.
+  plan:
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      skip: ${{ steps.changed.outputs.docs_only == 'true' || steps.tested.outputs.tested == 'true' }}
+      tests: ${{ github.event.pull_request.draft && steps.changed.outputs.tests || 'all' }}
+      # 초안 PR 은 e2e 를 건너뛴다(ready_for_review 에서 돈다).
+      e2e: ${{ !github.event.pull_request.draft }}
+    steps:
+      - name: exp/ 갈래 막기
+        if: startsWith(github.head_ref, 'exp/')
+        run: |
+          echo "::error::exp/ 갈래는 실험용이라 병합하지 않는다 — 들이기로 정했으면 평소 갈래에서 PR 을 다시 낸다"
+          exit 1
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # base…head 를 보려면 이력이 있어야 한다
+      # 공개 저장소라 문서만 바뀐 PR 도 본다(호스트·IP·토큰·역할 이름·내부 경로).
+      - name: 공개 저장소 검사
+        run: bash scripts/ci/check_public.sh
+      - id: changed
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          bash scripts/ci/changed.sh "$BASE" "$HEAD" >>"$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+      - id: tested
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: bash scripts/ci/tested.sh "$SHA" | tee -a "$GITHUB_OUTPUT"
+
+  # 캐시는 여기서 복원만 한다. 저장은 main 의 release.yml(cache 잡)만.
+  lint:
+    needs: plan
+    if: needs.plan.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          enable-cache: true
+          save-cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .mypy_cache
+          key: mypy-${{ hashFiles('uv.lock') }}-${{ github.event.pull_request.base.sha || github.sha }}
+          restore-keys: mypy-${{ hashFiles('uv.lock') }}-
+      - run: make lint ci-lint typecheck
+      - run: bash scripts/ci/promote_test.sh
+      - run: bash scripts/ci/changed_test.sh
+      - run: bash scripts/ci/tested_test.sh
+      - run: bash scripts/ci/check_public_test.sh
+
+  test:
+    needs: plan
+    if: needs.plan.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TEST_CPU_LIMIT: "1.5"
+      # make 를 거치지 않는 「바뀐 시험」도 같은 DB 로 붙는다.
+      DB_PORT: "45432"
+      DB_PASSWORD: local-only
+      TESTS: ${{ needs.plan.outputs.tests }}
+    steps:
+      # 첫 단계에서 DB 를 띄워 설치와 겹친다. 스크립트가 필요해 체크아웃이 먼저다.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        if: env.TESTS != 'none'
+        with:
+          persist-credentials: false
+      - name: DB·Chrome 띄우기(백그라운드)와 시험 마감
+        if: env.TESTS != 'none'
+        run: |
+          echo "TEST_DEADLINE=$(($(date +%s) + 570))" >>"$GITHUB_ENV" # 잡 한도 10분보다 앞
+          bash scripts/ci/db.sh start
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        if: env.TESTS != 'none'
+        with:
+          enable-cache: true
+          save-cache: false
+      - id: pgtpl
+        if: env.TESTS != 'none'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ci-cache/pgtpl.sql
+          key: pgtpl-${{ hashFiles('uv.lock', '*/migrations/**', 'config/settings.py', 'config/settings_test.py') }}
+      - name: DB 기다리기와 설정 확인
+        if: env.TESTS != 'none'
+        run: bash scripts/ci/db.sh wait
+      - name: 템플릿 DB 되살리기
+        if: env.TESTS != 'none' && steps.pgtpl.outputs.cache-hit == 'true'
+        run: |
+          bash scripts/ci/db.sh restore .ci-cache/pgtpl.sql
+          echo "TEST_DB_TEMPLATE=ax_template" >>"$GITHUB_ENV"
+      - name: 전체 시험
+        if: env.TESTS == 'all'
+        run: make test PYTEST_ARGS="-m 'not e2e' --assert=plain --random-order --durations=10 --junitxml=junit.xml"
+      - name: 바뀐 시험(초안 PR)
+        if: env.TESTS != 'all' && env.TESTS != 'none'
+        run: |
+          read -ra files <<<"$TESTS"
+          uv run --locked pytest -q -m "not e2e" --assert=plain --junitxml=junit.xml "${files[@]}"
+      - name: 느린 시험 요약
+        if: always() && env.TESTS != 'none'
+        run: python3 scripts/ci/junit_report.py junit.xml | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: 실패 자료 올리기
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-failure
+          path: |
+            junit.xml
+            test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # 진짜 브라우저(러너에 깔린 Chrome, 내려받지 않는다)로 띄운 서버를 본다. 시험 하나 3초, 재시도 없음.
+  e2e:
+    needs: plan
+    if: needs.plan.outputs.skip != 'true' && needs.plan.outputs.e2e == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TEST_CPU_LIMIT: "1.5"
+      DB_PORT: "45432"
+      DB_PASSWORD: local-only
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: DB·Chrome 띄우기(백그라운드)와 시험 마감
+        run: |
+          echo "TEST_DEADLINE=$(($(date +%s) + 570))" >>"$GITHUB_ENV" # 잡 한도 10분보다 앞
+          bash scripts/ci/db.sh start
+          # 새 러너의 첫 Chrome 기동(약 10초)을 시험이 혼자 내지 않게 미리 띄운다.
+          (timeout 40 google-chrome --headless=new --disable-gpu --dump-dom about:blank >/dev/null 2>&1 &)
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          enable-cache: true
+          save-cache: false
+      - id: pgtpl
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ci-cache/pgtpl.sql
+          key: pgtpl-${{ hashFiles('uv.lock', '*/migrations/**', 'config/settings.py', 'config/settings_test.py') }}
+      - name: DB 기다리기와 설정 확인
+        run: bash scripts/ci/db.sh wait
+      - name: 템플릿 DB 되살리기
+        if: steps.pgtpl.outputs.cache-hit == 'true'
+        run: |
+          bash scripts/ci/db.sh restore .ci-cache/pgtpl.sql
+          echo "TEST_DB_TEMPLATE=ax_template" >>"$GITHUB_ENV"
+      - name: e2e(Playwright)
+        run: uv run --locked pytest -q -m e2e --assert=plain --junitxml=junit.xml
+      - name: e2e 요약
+        if: always()
+        run: python3 scripts/ci/junit_report.py junit.xml | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: 실패 자료 올리기(추적 파일)
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-failure
+          path: |
+            junit.xml
+            test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # 실패하면 나머지 잡을 기다리지 않고 실행을 취소한다(PR 에서만). 잡 안 단계에서 취소하면 실패한 잡 자신이
+  # cancelled 로 닫히므로 뒤따르는 잡으로 둔다. 포크 PR 은 토큰이 읽기 전용이라 끝까지 돈다.
+  cancel-on-fail-lint:
+    needs: lint
+    if: always() && needs.lint.result == 'failure' && github.event_name == 'pull_request'
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run cancel "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" || echo "::warning::실행을 취소하지 못했다"
+
+  cancel-on-fail-test:
+    needs: test
+    if: always() && needs.test.result == 'failure' && github.event_name == 'pull_request'
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run cancel "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" || echo "::warning::실행을 취소하지 못했다"
+
+  cancel-on-fail-e2e:
+    needs: e2e
+    if: always() && needs.e2e.result == 'failure' && github.event_name == 'pull_request'
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run cancel "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" || echo "::warning::실행을 취소하지 못했다"
+
+  # 필수 검사로 걸 이름. 건너뛰기로 했으면 앞 잡이 없어도 초록, 아니면 모두 success 여야 초록.
+  pr-check:
+    needs: [plan, lint, test, e2e]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # always() — 기본 success() 로 건너뛰면 취소된 실행에서 이 잡이 초록이 된다.
+      - name: 판정
+        if: always()
+        env:
+          PLAN: ${{ needs.plan.result }}
+          SKIP: ${{ needs.plan.outputs.skip }}
+          LINT: ${{ needs.lint.result }}
+          TEST: ${{ needs.test.result }}
+          E2E: ${{ needs.e2e.result }}
+          WANT_E2E: ${{ needs.plan.outputs.e2e }}
+        run: |
+          echo "plan=$PLAN skip=$SKIP lint=$LINT test=$TEST e2e=$E2E(want=$WANT_E2E)"
+          [ "$PLAN" = success ] || exit 1
+          [ "$SKIP" = true ] && exit 0
+          [ "$LINT" = success ] && [ "$TEST" = success ] || exit 1
+          # 초안 PR 만 e2e 를 건너뛴다. 그 밖에는 e2e 도 success 여야 한다.
+          [ "$WANT_E2E" != true ] || [ "$E2E" = success ]
+      # 통과 증거: lint·전체 시험·e2e 가 통과한 PR 실행만, 시험한 병합 커밋의 트리를 이름에 남긴다
+      # (scripts/ci/tested.sh 가 읽는다).
+      - id: full
+        if: >-
+          github.event_name == 'pull_request' && needs.plan.outputs.tests == 'all'
+          && needs.lint.result == 'success' && needs.test.result == 'success'
+          && needs.e2e.result == 'success'
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - id: tree
+        if: steps.full.outcome == 'success'
+        run: |
+          tree=$(git rev-parse 'HEAD^{tree}')
+          echo "tree=$tree" >>"$GITHUB_OUTPUT"
+          echo "$tree" >"$RUNNER_TEMP/pr-check-passed"
+      - if: steps.full.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pr-check-passed-${{ steps.tree.outputs.tree }}
+          path: ${{ runner.temp }}/pr-check-passed
+          retention-days: 30
+          overwrite: true

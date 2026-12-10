@@ -1,0 +1,28 @@
+# 운영 compose. 값은 배포 폴더의 .env(키 이름은 .env.example)에서 받는다. DB 는 바깥(DB_HOST)에 있다.
+name: sandcorp-ax
+services:
+  web:
+    image: ${APP_IMAGE:?APP_IMAGE 가 없다}
+    env_file: .env
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${WEB_PORT:-8000}:8000"
+    volumes:
+      - storage:/app/var
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+  worker:
+    image: ${APP_IMAGE:?APP_IMAGE 가 없다}
+    env_file: .env
+    restart: unless-stopped
+    command: ["python", "manage.py", "kit_worker"]
+    volumes:
+      - storage:/app/var
+
+volumes:
+  storage:
