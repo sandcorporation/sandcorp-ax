@@ -15,7 +15,7 @@ from django.contrib.auth.base_user import AbstractBaseUser
 from django.http import QueryDict
 
 from axhelper.loop import norm
-from connector import snapshots
+from connector import snapshots, writes
 from intake import flows
 from intake.models import Message
 from orders import ai, dispatch, parser, reference, services
@@ -101,12 +101,21 @@ def write_cells(line: OrderLine, sheet: dict[str, Any] | None) -> dict[str, Any]
     return {k: v for k, v in full.items() if k != "id" and norm(v) != norm(sheet.get(k))}
 
 
-def _write_line(line: OrderLine, sheet: dict[str, Any] | None) -> dict[str, Any]:
-    """일감의 줄 하나. 사본과 다른 칸만 실은 줄은 「있는 줄만」 — 엑셀에서 사라졌으면 덧붙이지 않고
-    불일치(`missing`)로 멈춘다. 반쪽 줄을 맨 아래에 더하지 않는다."""
-    out: dict[str, Any] = {"id": line.ref, "cells": write_cells(line, sheet)}
-    if sheet is not None:
-        out["update_only"] = True
+def write_lines(lines: Sequence[OrderLine]) -> list[dict[str, Any]]:
+    """쓰기 일감의 줄들. 「있는 줄만」(`update_only`) 규칙은 여기 한 곳에서 정한다(#108·#109).
+
+    사본에 있는 줄(다른 칸만 싣는다)이나 이미 엑셀에 한 번 쓴 줄은 「있는 줄만」 — 엑셀에서
+    사라졌으면 덧붙이지 않고 불일치(`missing`)로 멈춘다. 한 번도 안 쓴 새 줄만 덧붙인다."""
+    refs = [x.ref for x in lines]
+    sheet = snapshots.values(services.SHEET, refs)
+    done = writes.written(refs)
+    out: list[dict[str, Any]] = []
+    for line in lines:
+        row = sheet.get(line.ref)
+        item: dict[str, Any] = {"id": line.ref, "cells": write_cells(line, row)}
+        if row is not None or line.ref in done:
+            item["update_only"] = True
+        out.append(item)
     return out
 
 
@@ -338,9 +347,7 @@ class OrderFlow(flows.Flow):
         return True
 
     def write_rows(self, ids: Sequence[str]) -> list[dict[str, Any]]:
-        lines = OrderLine.objects.filter(ref__in=list(ids)).order_by("ref")
-        sheet = snapshots.values(services.SHEET, [x.ref for x in lines])
-        return [_write_line(x, sheet.get(x.ref)) for x in lines]
+        return write_lines(list(OrderLine.objects.filter(ref__in=list(ids)).order_by("ref")))
 
     def on_snapshot(self, sheet: str, rows: list[dict[str, Any]]) -> None:
         if sheet in ("customers", "products"):
