@@ -48,7 +48,7 @@ def test_operator_defines_a_flow_saved_off_with_an_inbound_address(
     a, b = two_tenants
     ops = _operator()
     page = ops.get("/ops/tenants/alpha/defs/new/").content.decode()
-    assert "연결 메일함 · 연결 안 됨" in page and "고객사 메일 계정 · 연결 안 됨" in page
+    assert "연결 안 됨" not in page  # 메일함 길은 메일 서비스 연결을 보지 않는다(#132)
 
     r = ops.post("/ops/tenants/alpha/defs/new/", _post())
     assert r.status_code == 303 and r["Location"] == "/ops/tenants/alpha/defs/quote_mail/"
@@ -79,7 +79,7 @@ def test_definition_errors_point_at_their_fields(two_tenants: tuple[Seat, Seat])
     ops = _operator()
     bad = _post(
         key="orders",
-        inlets=["mailbox"],
+        inlets=["imap"],
         fname=["보낸 곳", "보낸 곳"],
         fvalues=["", ""],
     )
@@ -87,7 +87,7 @@ def test_definition_errors_point_at_their_fields(two_tenants: tuple[Seat, Seat])
     page = r.content.decode()
     assert r.status_code == 400 and "고칠 칸 4개" in page
     assert 'aria-describedby="e-key"' in page and "「orders」는 코드 업무" in page
-    assert 'aria-describedby="e-inlets"' in page and "연결 메일함: 연결 안 됨" in page
+    assert 'aria-describedby="e-inlets"' in page and "고를 수 없는 길입니다." in page
     assert 'aria-describedby="e-fn1"' in page  # 둘째 칸 이름 겹침
     assert 'aria-invalid="true" aria-describedby="e-fv1"' not in page
     assert 'aria-describedby="e-fv1" aria-invalid="true"' in page  # 값 목록 비었음

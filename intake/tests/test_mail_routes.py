@@ -47,13 +47,6 @@ def _mailbox(who: Seat, fakes: FakeProviders) -> dict[str, str]:
     return {"mailbox": line(who).pk, "folder": ASK}
 
 
-@pytest.fixture(autouse=True)
-def _all_connected(monkeypatch: pytest.MonkeyPatch) -> None:
-    """메일함 연결(kit `mailbox`)이 아직 없으니 가짜 서비스가 모든 길을 연결된 것으로 준다."""
-    monkeypatch.setattr(FakeMailService, "connected_inlets", frozenset({"forward", "mailbox"}))
-    monkeypatch.setattr(FakeMailService, "connected_outlets", frozenset({"ours", "customer"}))
-
-
 def _operator() -> Client:
     client = Client()
     user = User.objects.create(username="ops@example.test", email="ops@example.test", is_staff=True)
@@ -116,6 +109,26 @@ def test_scenario_16_admin_sees_only_allowed_routes(db: None, fakes: FakeProvide
     assert r.status_code == 303
     s = _settings(admin)
     assert (s.mail_route, s.reply_route) == ("mailbox", "customer")
+
+
+def test_mailbox_routes_skip_the_mail_service_check(
+    db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """메일함 길은 메일 서비스 연결과 상관없이 허용하고, 메일 서비스 길은 연결을 본다(#132)."""
+    monkeypatch.setattr(FakeMailService, "connected_inlets", frozenset())
+    monkeypatch.setattr(FakeMailService, "connected_outlets", frozenset())
+    admin = seat("alpha", role="admin")
+    ops = _operator()
+
+    r = ops.post("/ops/tenants/alpha/defs/new/", _def())
+    assert r.status_code == 400
+    assert "전달 웹훅: 연결 안 됨" in r.content.decode()
+
+    r = ops.post("/ops/tenants/alpha/defs/new/", _def(inlets=["mailbox"], outlets=["customer"]))
+    assert r.status_code == 303
+    with with_tenant(admin.tenant):
+        d = FlowDef.objects.get(key=KEY)
+    assert (d.inlets, d.outlets) == (["mailbox"], ["customer"])
 
 
 def test_scenario_16_route_in_use_cannot_be_removed(db: None, fakes: FakeProviders) -> None:

@@ -2,8 +2,10 @@
 
 정의는 테넌트 소속이고 우리 운영자만 만든다. 고친 정의는 그 뒤 받는 건부터(`Paste.spec`).
 받는 곳·보내는 곳 아래에 관리자가 고를 수 있는 메일 길(허용 받기·보내기 경로)을 고른다. 길 목록은
-메일 서비스가 준다(`mailgate.service.inlets`·`outlets`). 연결되지 않은 길은 「연결 안 됨」으로 고를
-수 없고, 관리자 설정이 지금 쓰는 길은 허용에서 뺄 수 없다.
+메일 서비스가 준다(`mailgate.service.inlets`·`outlets`). 메일 서비스 길(`forward`·`ours`)이 연결되지
+않았으면 「연결 안 됨」으로 고를 수 없다. 메일함 길(받기 `mailbox`·보내기 `customer`)은 테넌트
+관리자가 메일 연결(키트 `mailbox`)로 쓰는 길이라 메일 서비스 연결과 상관없이 고른다(명세 #101).
+관리자 설정이 지금 쓰는 길은 허용에서 뺄 수 없다.
 """
 
 from __future__ import annotations
@@ -33,6 +35,9 @@ TYPES = (("short", "짧은 글"), ("long", "긴 글"), ("list", "값 목록"))
 NOT_CONNECTED = "연결 안 됨"
 SAVED_KEY = "ax_def_saved"
 
+
+MAILBOX_ROUTES = frozenset({"mailbox", "customer"})
+"""메일함 길 — 연결은 관리자 메일 연결 화면 몫이라 정의 단계에서 막지 않는다."""
 
 IN_USE = "「{label}」 길은 관리자 설정이 쓰고 있어 뺄 수 없습니다."
 
@@ -64,16 +69,20 @@ def _configured() -> bool:
     return bool(getattr(settings, "AX_MAIL_SERVICE", ""))
 
 
+def _choice(r: mail.Route) -> Choice:
+    return Choice(r.kind, r.label, r.connected or r.kind in MAILBOX_ROUTES)
+
+
 def inlets() -> list[Choice]:
     """허용 받기 경로 후보(`InletKind`)."""
     routes = _routes(mail.inlets() if _configured() else None, mail.INLET_LABELS)
-    return [Choice(r.kind, r.label, r.connected) for r in routes]
+    return [_choice(r) for r in routes]
 
 
 def outlets() -> list[Choice]:
     """허용 보내기 경로 후보(`OutletKind`)."""
     routes = _routes(mail.outlets() if _configured() else None, mail.OUTLET_LABELS)
-    return [Choice(r.kind, r.label, r.connected) for r in routes]
+    return [_choice(r) for r in routes]
 
 
 @dataclass
