@@ -121,7 +121,7 @@ def parse(text: str, today: str) -> list[parser.Draft]:
     ref, rows, memory = reference.current(), ledger_rows(), unit_memory()
     return [
         parser.parse(ref, part, today=today, ledger=rows, unit_memory=memory)
-        for part in parser.split_paste(text)
+        for part in parser.split_paste(text, ref)
     ]
 
 

@@ -314,6 +314,22 @@ def match_customers(ref: Reference, name: str) -> list[Customer]:
     return hits
 
 
+def names_in(ref: Reference, text: str) -> list[Customer]:
+    """글 안에 목록 이름 그대로 있는 거래처(AI·짐작 없이). 더 긴 이름 안의 이름은 뺀다."""
+    hits = [c for c in ref.customers if c.name and c.name in text]
+    return [h for h in hits if not any(h.name in o.name and h.name != o.name for o in hits)]
+
+
+def customer_in_text(ref: Reference, text: str) -> CustomerPick | None:
+    hits = names_in(ref, text)
+    if not hits:
+        return None
+    if len(hits) == 1:
+        return CustomerPick(hits[0].code, [], f"글 안의 거래처 이름 「{hits[0].name}」")
+    names = "·".join(dict.fromkeys(h.name for h in hits))
+    return CustomerPick(None, [h.code for h in hits], f"글 안의 거래처 이름 「{names}」 — 고르세요")
+
+
 def resolve_customer(ref: Reference, name: str) -> CustomerPick:
     hits = match_customers(ref, name)
     if len(hits) == 1:
@@ -526,8 +542,27 @@ def clean_paste(raw: str) -> Pasted:
     return Pasted("\n".join(body), uniq[0] if uniq else None, uniq, day, time)
 
 
-def split_paste(raw: str) -> list[str]:
-    """여러 메시지를 보낸 사람·시각으로 나눈다. 같은 사람이 10분 안에 이어 보낸 것은 하나."""
+def _split_blocks(raw: str, ref: Reference) -> list[str]:
+    """머리줄 없는 붙여넣기: 빈 줄로 나뉜 문단 가운데 앞 문자와 다른 거래처 이름(목록 그대로)이 있는
+    문단에서 새 문자가 시작한다. 이름 없는 문단은 앞 문자에 붙는다(한 문자 안의 빈 줄)."""
+    groups: list[tuple[frozenset[str], list[str]]] = []
+    for block in re.split(r"\n[ \t]*\n", raw.strip()):
+        names = frozenset(c.name for c in names_in(ref, block))
+        if groups and not (names and groups[-1][0] and names != groups[-1][0]):
+            key, blocks = groups[-1]
+            groups[-1] = (key or names, [*blocks, block])
+        else:
+            groups.append((names, [block]))
+    if len(groups) < 2:
+        return [raw]
+    return ["\n\n".join(blocks) for _, blocks in groups]
+
+
+def split_paste(raw: str, ref: Reference | None = None) -> list[str]:
+    """여러 메시지를 보낸 사람·시각으로 나눈다. 같은 사람이 10분 안에 이어 보낸 것은 하나.
+
+    보낸 사람 머리줄이 없으면(문자 복사) `ref` 의 거래처 이름으로 빈 줄 문단을 나눈다.
+    """
 
     @dataclass
     class Chunk:
@@ -554,7 +589,7 @@ def split_paste(raw: str) -> list[str]:
         elif cur is not None:
             cur.lines.append(line)
         elif line.strip():
-            return [raw]
+            return _split_blocks(raw, ref) if ref is not None else [raw]
     if len(chunks) < 2:
         return [raw]
     return [(c.header + "\n" if c.header else "") + "\n".join(c.lines).strip() for c in chunks]
@@ -963,6 +998,8 @@ def parse(
         more=bool(RE_MORE.search(body_text)),
         unit_memory=dict(unit_memory or {}),
     )
+    if draft.customer.code is None and not draft.customer.candidates:
+        draft.customer = customer_in_text(ref, body_text) or draft.customer
     if len(pasted.senders) > 1:
         draft.warnings.append(
             f"보낸 사람이 여럿({'·'.join(pasted.senders)}) — 한 사람 것만 붙이세요"
