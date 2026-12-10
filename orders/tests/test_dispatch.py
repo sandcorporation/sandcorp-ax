@@ -199,3 +199,17 @@ def test_board_defaults_to_next_delivery_day(two_tenants: tuple[Seat, Seat]) -> 
     assert 'name="day" value="2026-04-17"' in page
     with with_tenant(a.tenant), use_clock(FixedClock(T0)):
         assert dispatch.next_day(date(2026, 4, 18)) == date(2026, 4, 19)  # 잡힌 날 없으면 내일
+
+
+def test_board_skips_delivery_dates_that_are_not_dates(two_tenants: tuple[Seat, Seat]) -> None:
+    a, _ = two_tenants
+    rows = [
+        {"row": 2, "id": "XL1", "values": SHEET_ROW | {"delivery_date": "4/15"}},
+        {"row": 3, "id": "XL2", "values": SHEET_ROW | {"delivery_date": "내일"}},
+    ]
+    with with_tenant(a.tenant):
+        snapshots.receive("orders", "h", rows)
+    with use_clock(FixedClock(T0)):
+        r = a.client.get(a.url("dispatch/"))
+    assert r.status_code == 200
+    assert 'name="day" value="2026-04-15"' in r.content.decode()  # 잡힌 날 없으면 내일
