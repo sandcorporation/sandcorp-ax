@@ -27,6 +27,7 @@ INSTALLED_APPS = [
     "sandcorp_kit.usage",
     "sandcorp_kit.storage",
     "sandcorp_kit.ai",
+    "sandcorp_kit.jobs",
     "web",
     "accounts",
     "intake",
