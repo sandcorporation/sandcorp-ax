@@ -212,6 +212,34 @@ def test_reconnect_success_sends_waiting_reply_right_away(admin: Seat, server: F
     assert (write.status, write.reply.reason) == ("sent", "") and len(fakes.sent) == 1
 
 
+def test_hasten_leaves_leased_other_connection_and_other_tenant_rows(
+    admin: Seat, server: FakeServer
+) -> None:
+    line, m = _ready(admin, server.fakes)
+    _confirm(admin, m)
+    server.fakes.tamper.update(send_status=403, graph_code="ErrorAccessDenied")
+    _work()
+    row = _row(_write(admin))
+    later = row.due_at
+    assert later > clock().now()
+
+    other = seat("beta", role="admin")
+    with with_tenant(other.tenant):  # 다른 테넌트 문맥 — 같은 연결 id 라도 당기지 않는다
+        assert replies.hasten(line.pk) == 0
+    with with_tenant(admin.tenant):
+        assert replies.hasten("other-connection") == 0  # 다른 연결
+        Outbox.objects.filter(pk=row.pk).update(locked_until=clock().now())  # 임대 중
+        assert replies.hasten(line.pk) == 0
+    row.refresh_from_db()
+    assert row.due_at == later
+
+    Outbox.objects.filter(pk=row.pk).update(locked_until=None)
+    with with_tenant(admin.tenant):
+        assert replies.hasten(line.pk) == 1
+    row.refresh_from_db()
+    assert row.due_at == clock().now()
+
+
 def test_reconnect_needed_eighth_failure_is_dead_lost(admin: Seat, server: FakeServer) -> None:
     fakes = server.fakes
     line, m = _ready(admin, fakes)
