@@ -305,9 +305,10 @@ def _unknown_gate(write: Write, *, admin: bool, sure: bool) -> None:
 
 def _connected(connection_id: str) -> bool:
     """보내는 곳으로 고른 연결이 있고 지금 연결됨인가 — 끊기·다시 연결 필요면 다시 보내지 않는다."""
-    return bool(connection_id) and MailConnection.objects.filter(
-        pk=connection_id, status="connected"
-    ).exists()
+    return (
+        bool(connection_id)
+        and MailConnection.objects.filter(pk=connection_id, status="connected").exists()
+    )
 
 
 @transaction.atomic
@@ -445,8 +446,7 @@ def _bounced(report: DsnReport) -> ReplyMail | None:
         return None
     around = (report.received_at - DSN_WINDOW, report.received_at + DSN_WINDOW)
     rows = list(
-        ReplyMail.objects.annotate(to_lower=Lower("to"))
-        .filter(
+        ReplyMail.objects.annotate(to_lower=Lower("to")).filter(
             to_lower__in=to,
             sent_at__range=around,
             write__message__paste__mail__message_id=answered,

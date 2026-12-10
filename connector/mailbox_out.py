@@ -102,8 +102,9 @@ def look(
     conversation_id: str | None = None,
     window: tuple[datetime, datetime],
 ) -> mail.Lookup:
-    """보낸편지함에서 받는 이 + `In-Reply-To`(또는 `conversationId`) + 보낸 시각 창으로 찾는다. 하나면 `sent`, 없거나 둘
-    이상이면 판정하지 않고 `unknown`. 읽을 수 없는 연결이면 부르지 않는다(`unknown`)."""
+    """보낸편지함에서 받는 이 + `In-Reply-To`(또는 `conversationId`) + 보낸 시각 창으로 찾는다.
+    하나면 `sent`, 없거나 둘 이상이면 판정하지 않고 `unknown`. 읽을 수 없는 연결이면 부르지
+    않는다(`unknown`)."""
     line = MailConnection.objects.filter(pk=connection_id).first() if connection_id else None
     if line is None or not reads(line):
         return "unknown"
