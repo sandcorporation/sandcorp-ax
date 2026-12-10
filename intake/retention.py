@@ -2,7 +2,8 @@
 
 남기는 것: 건(`Paste`·`Message` 줄과 단계·시각), 원장(`LedgerEntry`) 줄의 action·시각·actor 와
 칸 값이 아닌 키(`LEDGER_KEEP`), 받은 메일 머리의 보낸 이 해시·중복 키·시각, 답장 쓰기의 상태·시각·판
-번호. 그 건의 AI 실행(`AiRun`)은 입력·출력을 비운다. 걸러낸 줄은 7일, 전달 확인 메일은 보관
+번호, 넘길 일(`Handoff`) 줄의 넘길 곳·까닭·시각·처리함. 그 건의 AI 실행(`AiRun`)은 입력·출력을
+비우고, 넘길 일은 고객·본문을 비운다. 걸러낸 줄은 7일, 전달 확인 메일은 보관
 기한이 지나면 줄째 지운다. 주기 작업은 `intake.jobs.mail_retention`.
 """
 
@@ -19,7 +20,7 @@ from sandcorp_kit.core.clock import now
 
 from connector.models import ReplyMail, Write
 from intake.mail_settings import KEEP_DAYS
-from intake.models import LedgerEntry, MailHead, Message, Paste
+from intake.models import Handoff, LedgerEntry, MailHead, Message, Paste
 from mailgate.inbound import RECENT
 from mailgate.models import FilteredMail, ForwardingConfirmation
 
@@ -75,7 +76,8 @@ def purge() -> Purged:
 
 
 def _pastes(cutoff: datetime) -> int:
-    """메일로 받은 건의 원문과 건마다의 원문·초안 본문·AI 후보, 원장 칸 값, AI 실행 입력·출력."""
+    """메일로 받은 건의 원문과 건마다의 원문·초안 본문·AI 후보, 넘길 일의 고객·본문, 원장 칸 값,
+    AI 실행 입력·출력."""
     old = Paste.objects.filter(source=Paste.Source.MAIL, pasted_at__lt=cutoff)
     messages = Message.objects.filter(paste__in=old).filter(
         ~Q(text="") | ~Q(ai={}) | Q(draft__has_key="text")
@@ -83,6 +85,9 @@ def _pastes(cutoff: datetime) -> int:
     for m in messages.only("pk", "draft"):
         draft = {k: m.draft[k] for k in DRAFT_KEEP if k in m.draft}
         Message.objects.filter(pk=m.pk).update(text="", draft=draft, ai={})
+    Handoff.objects.filter(message__paste__in=old).exclude(customer="", text="").update(
+        customer="", text=""
+    )
     _ledger(old)
     ids = Message.objects.filter(paste__in=old).values_list("pk", flat=True)
     runs = AiRun.objects.filter(input_ref__in=[f"message:{pk}" for pk in ids])

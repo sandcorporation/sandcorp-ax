@@ -17,7 +17,7 @@ from connector.models import ReplyMail, Write
 from connector.tests.test_reply_failures import _sent
 from connector.tests.test_reply_mail import _case
 from intake import retention
-from intake.models import LedgerEntry, MailHead, Message, Paste
+from intake.models import Handoff, LedgerEntry, MailHead, Message, Paste
 from intake.tests import test_mail_in
 from intake.tests.test_mail_in import CUSTOMER, KEY, T0, _mail, _post
 from mailgate.models import FilteredMail, ForwardingConfirmation
@@ -147,3 +147,28 @@ def test_old_ledger_lines_lose_field_values_and_ai_run_its_input_and_output(
         assert LedgerEntry.objects.get(action=A.REPLY_RESENT).data == {"edition": 1}
         run.refresh_from_db()
         assert (run.input_text, run.output, run.status) == ("", None, AiRun.Status.OK)
+
+
+def test_old_handoff_loses_customer_and_text_line_and_state_stay(desk: tuple[Seat, Seat]) -> None:
+    """넘길 일 줄은 남기되(넘길 곳·까닭·시각·처리함) 고객·본문은 90일이 지나면 비운다."""
+    a, _ = desk
+    write = _sent(a)
+    with with_tenant(a.tenant):
+        h = Handoff.objects.create(
+            message=write.message, at=T0, to="배송", customer="홍길동", text="상토 3포 보내 주세요",
+            reason="배송 문의", done_at=T0 + DAY, done_by=a.user,
+        )  # fmt: skip
+
+    _run(a, T0 + 89 * DAY)
+    with with_tenant(a.tenant):
+        h.refresh_from_db()
+        assert (h.customer, h.text) == ("홍길동", "상토 3포 보내 주세요")
+
+    _run(a, T0 + 91 * DAY)
+    with with_tenant(a.tenant):
+        h.refresh_from_db()
+        assert (h.customer, h.text) == ("", "")
+        assert (h.to, h.reason, h.at, h.done_at, h.done_by_id) == (
+            "배송", "배송 문의", T0, T0 + DAY, a.user.pk
+        )  # fmt: skip
+        assert Handoff.objects.count() == 1
