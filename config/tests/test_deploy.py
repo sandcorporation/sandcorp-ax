@@ -68,7 +68,8 @@ def _env_example() -> dict[str, str]:
 
 def test_every_setting_and_compose_key_is_listed_in_env_example() -> None:
     read = set(re.findall(r'env\.(?:text|flag|items)\("([A-Z0-9_]+)"', _SETTINGS.read_text()))
-    compose = set(re.findall(r"\$\{([A-Z0-9_]+)", (_ROOT / "docker-compose.prod.yml").read_text()))
+    prod = (_ROOT / "docker-compose.prod.yml").read_text()
+    compose = set(re.findall(r"(?<!\$)\$\{([A-Z0-9_]+)", prod))  # $${..} 는 컨테이너 셸 몫
     keys = _env_example()
     assert read | compose <= set(keys)
     assert set(keys.values()) == {""}  # 키 이름만 둔다
@@ -138,10 +139,11 @@ def test_outside_images_are_pinned_by_digest() -> None:
     dockerfile = _images("Dockerfile", r"^(?:FROM|COPY --from=)\s*(\S*[:/]\S*)")
     compose = _images("compose.yaml", r"^\s*image:\s*(\S+)")
     ci_db = _images("scripts/ci/db.sh", r"^image=(\S+)")
-    assert (len(dockerfile), len(compose), len(ci_db)) == (3, 1, 1)
-    for image in dockerfile + compose + ci_db:
+    prod_db = _images("docker-compose.prod.yml", r"^\s*image:\s*([^$\s]+)$")
+    assert (len(dockerfile), len(compose), len(ci_db), len(prod_db)) == (3, 1, 1, 1)
+    for image in dockerfile + compose + ci_db + prod_db:
         assert re.search(r":[\w.-]+@sha256:[0-9a-f]{64}$", image), image
-    assert compose == ci_db  # 로컬과 CI 의 DB 가 같다
+    assert compose == ci_db == prod_db  # 로컬·CI·운영의 DB 가 같다
     buildkit = _images(".github/workflows/release.yml", r"driver-opts: image=(\S+)")
     assert buildkit
     for image in buildkit:
