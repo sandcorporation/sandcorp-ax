@@ -7,13 +7,17 @@ import json
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Protocol
 from urllib.parse import urlencode
 
 from axhelper import __version__
 
 # (메서드, 주소, 본문, 머리) → (상태, 본문). 운영은 `axhelper.transport.urllib_transport`.
 Transport = Callable[[str, str, bytes, dict[str, str]], tuple[int, bytes]]
+
+
+class Poster(Protocol):
+    def post(self, path: str, data: dict[str, Any], *, compress: bool = False) -> Any: ...
 
 
 class ServerError(Exception):

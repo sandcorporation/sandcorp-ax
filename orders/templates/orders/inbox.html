@@ -32,6 +32,7 @@ legend { font-weight:600; }
 {% block main %}
 <h1>확인함</h1>
 {% if snapshot %}<p class="muted">사본 <time datetime="{{ snapshot.read_at|date:'c' }}">{{ snapshot.read_at|date:'n/j H:i' }}</time> 읽음{% if mismatches %} · <span class="warn">같은 id 두 줄 {{ mismatches }}줄</span>{% endif %}</p>{% endif %}
+{% if notice %}<p role="alert" class="bad">{{ notice }}</p>{% endif %}
 {% if flow.enabled %}<form method="post" class="stack" aria-label="붙여넣기">
 {% csrf_token %}
 {{ form.as_div }}
@@ -150,7 +151,9 @@ legend { font-weight:600; }
 {% if decided %}
 <ul>{% for m in decided %}
 <li><time datetime="{{ m.decided_at|date:'c' }}">{{ m.decided_at|date:'n/j H:i' }}</time> {{ m.get_state_display }} — <span class="paste-text">{{ m.text|truncatechars:60 }}</span>{% if m.state == "skipped" %}
-<form method="post" action="{% url 'orders:decide' slug=tenant.slug message_id=m.id %}" class="inline">{% csrf_token %}<button type="submit" name="action" value="restore" class="plain" aria-label="{{ m.draft.sender|default:'보낸 사람 없음' }} 되살리기">되살리기</button></form>{% endif %}</li>
+<form method="post" action="{% url 'orders:decide' slug=tenant.slug message_id=m.id %}" class="inline">{% csrf_token %}<button type="submit" name="action" value="restore" class="plain" aria-label="{{ m.draft.sender|default:'보낸 사람 없음' }} 되살리기">되살리기</button></form>{% endif %}{% with w=m.excel_write %}{% if w %}
+<span class="chip{% if w.status == 'failed' or w.status == 'mismatch' %} warn{% endif %}">엑셀 {{ w.get_status_display }}</span>{% if w.status != "done" and w.status != "manual" %}
+<form method="post" action="{% url 'orders:decide' slug=tenant.slug message_id=m.id %}" class="inline">{% csrf_token %}{% if w.status != "waiting" %}<button type="submit" name="action" value="resend" class="plain" aria-label="{{ m.draft.sender|default:'보낸 사람 없음' }} 엑셀에 다시 보내기">다시 보내기</button> {% endif %}<button type="submit" name="action" value="manual" class="plain" title="되돌릴 수 없음" aria-label="{{ m.draft.sender|default:'보낸 사람 없음' }} 엑셀에 직접 넣음">엑셀에 직접 넣음</button></form>{% endif %}{% endif %}{% endwith %}</li>
 {% endfor %}</ul>
 {% else %}<p>확인한 글이 없습니다.</p>{% endif %}
 {% endblock %}

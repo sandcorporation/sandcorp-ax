@@ -75,7 +75,7 @@ class Migration(migrations.Migration):
                         choices=[
                             ("customers", "거래처"),
                             ("products", "품목"),
-                            ("orders", "주문대장"),
+                            ("orders", "주문장부"),
                         ],
                         max_length=16,
                     ),

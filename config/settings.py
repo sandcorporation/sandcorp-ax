@@ -123,6 +123,8 @@ ROLES = {
 
 # 연결 도우미 기계 자격을 내는 인증 서버(client_credentials). 비어 있으면 도우미 끝점이 닫힌다.
 AX_HELPER_ISSUER = env.text("HELPER_TOKEN_ISSUER")
+# 검토 환경 전용: 엑셀 파일에 바로 쓰는 가짜 도우미 명령(`fake_helper`). 운영에서는 비운다.
+AX_FAKE_HELPER = env.flag("FAKE_HELPER")
 _HELPER_ISSUERS = (
     [
         {

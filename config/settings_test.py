@@ -14,6 +14,7 @@ PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
 
 TEST_ISSUER = "https://idp.example.test"
 AX_HELPER_ISSUER = "https://machines.example.test"
+AX_FAKE_HELPER = True
 HELPER_AUDIENCE = "https://ax.example.test/helper/"
 
 SANDCORP_KIT = {

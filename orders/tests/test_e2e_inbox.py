@@ -99,3 +99,25 @@ def test_keyboard_only_hold_drop_restore(page: Page, live_server: LiveServer, st
     page.keyboard.press("Enter")
     expect(page.get_by_role("article", name="선우길 · 새 주문")).to_be_visible()
     _no_side_scroll(page)
+
+
+def test_keyboard_only_manual_excel_close(page: Page, live_server: LiveServer, staff: Seat) -> None:
+    assert staff.client.post(staff.url(), {"text": BATCH}).status_code == 303
+    page.context.add_cookies(
+        [{"name": "sessionid", "value": staff.client.cookies["sessionid"].value,
+          "url": live_server.url}]
+    )  # fmt: skip
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(staff.url())
+    first = page.get_by_role("article", name="선우길 · 새 주문")
+    expect(first.get_by_role("button", name="확인")).to_be_focused()
+    page.keyboard.press("Enter")
+
+    done = page.get_by_role("listitem").filter(has_text="상토 삼십포")
+    expect(done).to_contain_text("엑셀 대기")
+    close = done.get_by_role("button", name="선우길 엑셀에 직접 넣음")
+    close.focus()
+    page.keyboard.press("Enter")
+    expect(done).to_contain_text("엑셀 직접 넣음")
+    expect(done.get_by_role("button")).to_have_count(0)
+    _no_side_scroll(page)

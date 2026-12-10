@@ -144,3 +144,21 @@ def test_people_and_machines_do_not_cross(two_tenants: tuple[Seat, Seat], idp: F
         assert helper.get(path).status_code == 302, path  # 기계 자격은 로그인이 아니다
     unknown = _helper(idp, "pc-nobody")
     assert _post(unknown, "/helper/jobs/claim", {}).status_code == 401
+
+
+def test_begin_before_write_only_for_current_owner(
+    two_tenants: tuple[Seat, Seat], idp: FakeIssuer
+) -> None:
+    a, _ = two_tenants
+    _register(a, "pc-alpha")
+    with with_tenant(a.tenant):
+        job = jobs.create(Job.Kind.WRITE, {"sheet": "orders", "lines": []})
+    with use_clock(FixedClock(T0)):
+        helper = _helper(idp, "pc-alpha")
+        got = _post(helper, "/helper/jobs/claim", {}).json()["jobs"][0]
+        assert _post(helper, f"/helper/jobs/{job.id}/begin", {"attempt": 2}).status_code == 409
+        r = _post(helper, f"/helper/jobs/{job.id}/begin", {"attempt": got["attempt"]})
+        assert r.json()["status"] == "writing"
+    with use_clock(FixedClock(T0 + timedelta(minutes=3))):  # 쓰는 중 기한 지남 → 결과 모름
+        again = _post(helper, "/helper/jobs/claim", {}).json()["jobs"][0]
+        assert (again["attempt"], again["payload"]["resume"]) == (2, True)

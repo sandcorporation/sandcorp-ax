@@ -109,6 +109,11 @@ class LedgerEntry(TenantScoped):
         RESTORED = "restored", "되살림"
         AI_SUGGESTED = "ai_suggested", "AI 후보"
         AI_LIMITED = "ai_limited", "AI 한도 넘음"
+        EXCEL_DONE = "excel_done", "엑셀 씀"
+        EXCEL_FAILED = "excel_failed", "엑셀 쓰기 실패"
+        EXCEL_MISMATCH = "excel_mismatch", "엑셀 불일치"
+        EXCEL_RESENT = "excel_resent", "엑셀 다시 보냄"
+        EXCEL_MANUAL = "excel_manual", "엑셀에 직접 넣음"
 
     at = models.DateTimeField(default=now)
     action = models.CharField(max_length=32, choices=Action.choices)

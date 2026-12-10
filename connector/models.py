@@ -11,7 +11,7 @@ from sandcorp_kit.core.models import TenantScoped
 class Sheet(models.TextChoices):
     CUSTOMERS = "customers", "거래처"
     PRODUCTS = "products", "품목"
-    ORDERS = "orders", "주문대장"
+    ORDERS = "orders", "주문장부"
 
 
 class Snapshot(TenantScoped):
@@ -53,12 +53,16 @@ class Job(TenantScoped):
 
     class Kind(models.TextChoices):
         READ = "read", "지금 읽기"
+        WRITE = "write", "엑셀 쓰기"
 
     class Status(models.TextChoices):
         OPEN = "open", "대기"
         LEASED = "leased", "집힘"
+        WRITING = "writing", "쓰는 중"
         DONE = "done", "끝남"
         FAILED = "failed", "실패"
+        MISMATCH = "mismatch", "불일치"
+        CLOSED = "closed", "닫힘"
 
     id = models.CharField(primary_key=True, max_length=26, default=new_ulid, editable=False)
     kind = models.CharField(max_length=16, choices=Kind.choices)
@@ -91,3 +95,25 @@ class Helper(TenantScoped):
 
     def __str__(self) -> str:
         return self.client_id
+
+
+class Write(TenantScoped):
+    """확인한 주문 하나의 엑셀 쓰기 상태. 일감이 끝날 때마다 따라 바뀐다(`connector.writes`)."""
+
+    class Status(models.TextChoices):
+        WAITING = "waiting", "대기"
+        DONE = "done", "완료"
+        FAILED = "failed", "실패"
+        MISMATCH = "mismatch", "불일치"
+        MANUAL = "manual", "직접 넣음"
+
+    message = models.OneToOneField(
+        "orders.Message", on_delete=models.PROTECT, related_name="excel_write"
+    )
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.WAITING)
+    job = models.ForeignKey(Job, on_delete=models.PROTECT, related_name="+")
+    lines = models.JSONField(default=list)  # 쓸 줄 id 들
+    updated_at = models.DateTimeField(default=now)
+
+    def __str__(self) -> str:
+        return f"{self.message_id}:{self.status}"

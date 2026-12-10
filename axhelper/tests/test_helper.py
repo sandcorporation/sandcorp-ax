@@ -115,7 +115,7 @@ def test_unknown_job_fails_and_disabled_credential_stops(
     clients.register(a.tenant, "pc-alpha", principal=system_principal("test", "cli"))
     helper = _helper(idp, "pc-alpha", _book(), [])
     with with_tenant(a.tenant):
-        job = Job.objects.create(kind="write", payload={})
+        job = Job.objects.create(kind="mystery", payload={})
     assert helper.tick() == 1
     with with_tenant(a.tenant):
         job.refresh_from_db()

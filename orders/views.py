@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from django import forms
+from django.db import transaction
 from django.http import (
     HttpRequest,
     HttpResponse,
@@ -18,7 +19,7 @@ from sandcorp_kit.core.context import current_tenant
 from sandcorp_kit.perm.check import Allowed, check, current_principal
 
 from accounts.access import member_api, member_page
-from connector import snapshots
+from connector import snapshots, writes
 from orders import ai, parser, reference, services
 from orders.models import FlowSettings, Message, Paste
 
@@ -92,7 +93,11 @@ def _groups(ref: parser.Reference, failed: Card | None = None) -> list[Group]:
 
 
 def _page(
-    request: HttpRequest, form: PasteForm, failed: Card | None = None, status: int = 200
+    request: HttpRequest,
+    form: PasteForm,
+    failed: Card | None = None,
+    status: int = 200,
+    notice: str = "",
 ) -> HttpResponse:
     ref = reference.current()
     groups = _groups(ref, failed)
@@ -106,10 +111,13 @@ def _page(
         "failed": failed,
         "ref": ref,
         "kinds": parser.KIND_LABEL,
-        "decided": Message.objects.exclude(state__in=Message.OPEN).order_by("-decided_at")[:20],
+        "decided": Message.objects.exclude(state__in=Message.OPEN)
+        .select_related("excel_write")
+        .order_by("-decided_at")[:20],
         "median": services.median_seconds_per_message(),
         "snapshot": snapshots.last_read(),
         "mismatches": snapshots.mismatch_count(),
+        "notice": notice,
     }
     return render(request, "orders/inbox.html", context, status=status)
 
@@ -127,7 +135,13 @@ def inbox(request: HttpRequest, slug: str) -> HttpResponse:
     return _page(request, form, status=400 if request.method == "POST" else 200)
 
 
-STEPS = {"skip": services.skip, "hold": services.hold, "restore": services.restore}
+STEPS = {
+    "skip": services.skip,
+    "hold": services.hold,
+    "restore": services.restore,
+    "resend": writes.resend,
+    "manual": writes.manual,
+}
 
 
 @member_page("orders.confirm")
@@ -142,9 +156,13 @@ def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
         if action in STEPS:
             STEPS[action](message.pk, request.user)
         else:
-            services.confirm(message.pk, _edits(request.POST), request.user)
+            with transaction.atomic():
+                services.confirm(message.pk, _edits(request.POST), request.user)
+                writes.enqueue(message.pk)
     except services.AlreadyDecided:
         return HttpResponseRedirect(back, status=303)
+    except (writes.StillWriting, writes.NotOpen) as e:
+        return _page(request, PasteForm(), status=409, notice=str(e))
     except parser.MissingFields as e:
         draft = services.apply_edits(services.current_draft(message), _edits(request.POST))
         card = Card(
