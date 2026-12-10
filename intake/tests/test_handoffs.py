@@ -52,3 +52,42 @@ def test_held_handoff_customer_follows_list_title(two_tenants: tuple[Seat, Seat]
     with with_tenant(a.tenant):
         assert Handoff.objects.get(message=m).customer == "박말순"
     assert "거래처 없음" not in a.client.get(a.url("handoffs/")).content.decode()
+
+
+def test_marked_done_can_be_undone(two_tenants: tuple[Seat, Seat]) -> None:
+    """처리함 표시 뒤 알림과 되돌리기, 처리한 건 목록에서도 되돌린다(#95)."""
+    a, b = two_tenants
+    _load(a)
+    with use_clock(FixedClock(T0)):
+        a.client.post(a.url(), {"text": BATCH})
+        first, _, _ = _messages(a)
+        a.client.post(a.url(f"m/{first.id}/"), {"action": "hold"})
+    with with_tenant(a.tenant):
+        held = Handoff.objects.get(message=first)
+    form = {"id": str(held.pk)}
+    reopen = (
+        '<input type="hidden" name="id" value="%d">'
+        '<button type="submit" name="action" value="reopen"'
+    )
+
+    with use_clock(FixedClock(T0)):
+        a.client.post(a.url("handoffs/"), form)
+    page = a.client.get(a.url("handoffs/")).content.decode()
+    assert "보류 선우길 처리함으로 표시했습니다." in page
+    assert page.count(reopen % held.pk) == 2  # 알림과 처리한 줄
+    assert ">되돌리기</button>" in page
+
+    assert b.client.post(b.url("handoffs/"), form | {"action": "reopen"}).status_code == 404
+    assert a.client.post(a.url("handoffs/"), form | {"action": "reopen"}).status_code == 303
+    with with_tenant(a.tenant):
+        held.refresh_from_db()
+    assert (held.done_at, held.done_by) == (None, None)
+    page = a.client.get(a.url("handoffs/")).content.decode()
+    assert "보류 선우길 처리함 표시를 되돌렸습니다." in page
+    assert reopen % held.pk not in page and ">처리함 표시</button>" in page
+
+    with use_clock(FixedClock(T0)):
+        a.client.post(a.url("handoffs/"), form)
+    a.client.get(a.url("handoffs/"))  # 알림은 한 번만
+    page = a.client.get(a.url("handoffs/")).content.decode()
+    assert page.count(reopen % held.pk) == 1  # 처리한 건 목록에서도

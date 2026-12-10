@@ -49,6 +49,7 @@ class Line:
     row: parser.DispatchRow
     round: str
     unwritten: bool
+    pending: bool = False  # 앱에서 고쳤고 엑셀엔 아직 — 앱 값을 보인다
     driver: str = ""
 
 
@@ -91,6 +92,7 @@ def next_day(today: date) -> date:
 
 def board(day: date) -> Board:
     rows, sheet = services.ledger(twins=True)
+    pending = services.unsynced(rows, sheet)
     chosen = picks()
     named = printing.drivers()
     lines = [
@@ -98,6 +100,7 @@ def board(day: date) -> Board:
             d,
             round_of(parser.Row(id=d["id"], received_at="", seq=d["seq"]), chosen),
             d["id"] not in sheet,
+            d["id"] in pending,
             named.get(d["id"]) or d["driver"],
         )
         for d in parser.dispatch_rows(reference.current(), rows, day.isoformat())
@@ -144,7 +147,7 @@ def print_round(day: date, round_: str, by: AbstractBaseUser) -> Printout:
         raise NothingToLoad(round_)
     ids = [x.row["id"] for x in lines]
     rows: list[dict[str, Any]] = [
-        {**x.row, "driver": x.driver, "unwritten": x.unwritten} for x in lines
+        {**x.row, "driver": x.driver, "unwritten": x.unwritten, "pending": x.pending} for x in lines
     ]
     return printing.print_group(FLOW, day, round_, ids, rows, by)
 

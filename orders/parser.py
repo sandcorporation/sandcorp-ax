@@ -506,6 +506,19 @@ def delivery_from(text: str, base: str) -> tuple[str, str]:
     return add_days(base, (_DAY[m[2]] - _weekday(base) + 7) % 7), ""
 
 
+_RELATIVE = re.compile(r"(오늘|내일|모레|글피)(?!\s*\()")
+_AHEAD = {"오늘": 0, "내일": 1, "모레": 2, "글피": 3}
+
+
+def dated(text: str, base: str) -> str:
+    """상대 날짜 낱말 곁에 받은 날 기준 실제 날짜를 붙인다 — `내일` → `내일(4/15)`."""
+    try:
+        date.fromisoformat(base)
+    except ValueError:
+        return text
+    return _RELATIVE.sub(lambda m: f"{m[1]}({md(add_days(base, _AHEAD[m[1]]))})", text)
+
+
 # ── 카톡 붙여넣기 정리(PC 카톡 복사 형식) ─────────────────────────────────────────────────
 
 _DATE_LINE = re.compile(r"^-+\s*(\d{4})년 (\d{1,2})월 (\d{1,2})일.*-+\s*$")
@@ -1297,7 +1310,7 @@ def dispatch_rows(ref: Reference, ledger: Sequence[Row], day: str) -> list[Dispa
                 "phone": c.phone if c else "",
                 "item": row_item_label(ref, r),
                 "qty": f"{_n(r.qty)}{r.unit or ''}",
-                "note": " / ".join(x for x in (r.note, r.check) if x),
+                "note": dated(" / ".join(x for x in (r.note, r.check) if x), r.received_at),
                 "alert": r.alert or "",
                 "cancelled": r.status == CANCELLED,
                 "twin": r.mismatch,
