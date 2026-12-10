@@ -28,6 +28,6 @@ def broken(mail: InboundMail) -> None:
 
 
 def gated_inbound(mail: InboundMail) -> None:
-    """받는 주소 단계(옛 주소 거름) 뒤에만 남긴다 — #90 이 진짜 갈고리를 꽂기 전 자리."""
+    """받는 주소 단계(옛 주소 거름) 뒤에만 남긴다 — 진짜 갈고리는 `intake.mail_in.receive`."""
     if not inbound.drop_if_retired(mail):
         record_inbound(mail)

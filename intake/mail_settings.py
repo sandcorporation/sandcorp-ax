@@ -19,7 +19,7 @@ from sandcorp_kit.core.context import current_tenant
 from intake.models import FlowDef, FlowSettings
 from mailgate import inbound
 from mailgate import service as mail
-from mailgate.models import FilteredMail, InboundAddress
+from mailgate.models import FilteredMail, ForwardingConfirmation, InboundAddress
 from mailgate.triage import DAILY_LIMIT, Reason
 
 KEEP_DAYS = 90
@@ -49,6 +49,7 @@ class MailPanel:
     filtered: list[FilteredRow]
     inquiry: str
     staff: str  # 줄마다 주소 하나
+    confirmation: ForwardingConfirmation | None = None
     mail_route: str = ""
     reply_route: str = ""
     errors: dict[str, str] = field(default_factory=dict)
@@ -141,6 +142,7 @@ def panel(d: FlowDef, settings: FlowSettings, draft: Mapping[str, str] | None = 
         _rows(inbound.recent_filtered(d.key)),
         inquiry,
         staff,
+        inbound.last_confirmation(d.key),
         *routes,
     )
 

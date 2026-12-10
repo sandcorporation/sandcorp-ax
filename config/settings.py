@@ -153,9 +153,9 @@ AX_MAIL_SERVICE = env.text("MAIL_SERVICE")
 AX_MAIL_INBOUND_DOMAIN = env.text("MAIL_INBOUND_DOMAIN")
 # 답장을 보내는 우리 주소(보낸 이 이름은 고객사 이름).
 AX_MAIL_FROM = env.text("MAIL_FROM")
-# 웹훅 다음 단계(받는 주소 → 테넌트 → 거름 → 저장, 반송 처리).
+# 웹훅 다음 단계: 인바운드는 받는 주소 → 테넌트 → 거름 → 건(`intake.mail_in`), 반송 처리.
 AX_MAIL_HOOKS = {
-    "inbound": "mailgate.hooks.drop_inbound",
+    "inbound": "intake.mail_in.receive",
     "delivery": "mailgate.hooks.drop_delivery",
 }
 _MAIL_SLOTS = {"mailgate.service": AX_MAIL_SERVICE} if AX_MAIL_SERVICE else {}

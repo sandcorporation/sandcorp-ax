@@ -48,6 +48,8 @@ class Command(BaseCommand):
         inbound.add_argument("--from", dest="sender", default="customer@example.com")
         inbound.add_argument("--subject", default="문의드립니다")
         inbound.add_argument("--text", default="안녕하세요. 주문 건으로 문의드립니다.")
+        inbound.add_argument("--via", default="", help="자동 전달한 문의 주소")
+        inbound.add_argument("--in-reply-to", default="", help="재답장이 잇는 Message-ID")
         outbox = sub.add_parser("outbox")
         outbox.add_argument("--limit", type=int, default=20)
 
@@ -68,6 +70,8 @@ class Command(BaseCommand):
             subject=options["subject"],
             text=options["text"],
             at=at,
+            via=options["via"],
+            in_reply_to=options["in_reply_to"],
         )
         secret = "wrong-" + svc.secret if options["kind"] == "bad-signature" else svc.secret
         headers = sign(secret, body, at)

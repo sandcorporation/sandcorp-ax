@@ -18,6 +18,9 @@ from intake.models import FlowDef, Message
 
 PURPOSE = "intake.config_fill"
 KIND_FIELD = "분류"
+# 메일로 받은 문의에서 보낸 이로 미리 채우는 칸(이름으로 찾는다). 수동 전달이면 비운다.
+CUSTOMER_NAME = ("고객 이름", "고객", "이름")
+CUSTOMER_MAIL = ("고객 메일", "고객 이메일", "메일", "이메일")
 
 prompts.default_prompt(
     PURPOSE,
@@ -65,6 +68,19 @@ class ConfigFlow(flows.Flow):
     def kind_field(self) -> flows.Field | None:
         lists = [f for f in self.fields if f.choices]
         return next((f for f in lists if f.label == KIND_FIELD), None) or next(iter(lists), None)
+
+    def _named(self, labels: tuple[str, ...]) -> flows.Field | None:
+        by_label = {f.label: f for f in self.fields if not f.choices}
+        return next((by_label[n] for n in labels if n in by_label), None)
+
+    def customer(self, name: str, mail: str) -> dict[str, str]:
+        """보낸 이로 채울 고객 칸 — 칸 「고객 이름」·「고객 메일」(없으면 비슷한 이름)."""
+        out = {}
+        for labels, value in ((CUSTOMER_NAME, name), (CUSTOMER_MAIL, mail)):
+            found = self._named(labels)
+            if found is not None and value:
+                out[found.name] = value
+        return out
 
     def drafts(self, text: str, today: str) -> list[tuple[str, dict[str, Any]]]:
         draft = {"sender": "", "at": today, "kind": "", "text": text}

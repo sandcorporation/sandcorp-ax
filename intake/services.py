@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from statistics import median
+from typing import Any
 
 from django.contrib.auth.models import AbstractBaseUser
 from django.db import transaction
@@ -20,18 +21,33 @@ class AlreadyDecided(Exception):
 
 
 @transaction.atomic
-def receive_paste(text: str, by: AbstractBaseUser, flow: flows.Flow) -> Paste:
-    """그 업무가 글을 건마다 나눠 초안을 만든다. DB 업무면 지금 정의를 묶음에 남긴다."""
-    paste = Paste.objects.create(text=text, pasted_by_id=by.pk, flow=flow.key, spec=dict(flow.spec))
+def receive_paste(
+    text: str,
+    by: AbstractBaseUser | None,
+    flow: flows.Flow,
+    *,
+    source: str = Paste.Source.PASTE,
+    extra: Mapping[str, Any] | None = None,
+) -> Paste:
+    """그 업무가 글을 건마다 나눠 초안을 만든다. DB 업무면 지금 정의를 묶음에 남긴다.
+
+    메일로 받은 건은 `by` 가 없고(`pasted_by` 빈 값), `extra` 를 초안마다 덮어 둔다(보낸 이 등).
+    """
+    by_id = by.pk if by is not None else None
+    paste = Paste.objects.create(
+        text=text, pasted_by_id=by_id, flow=flow.key, spec=dict(flow.spec), source=source
+    )
     made = flow.drafts(text, timezone.localdate(paste.pasted_at).isoformat())
     for i, (original, draft) in enumerate(made):
-        Message.objects.create(paste=paste, position=i, text=original, draft=draft)
+        Message.objects.create(
+            paste=paste, position=i, text=original, draft={**draft, **(extra or {})}
+        )
     LedgerEntry.objects.create(
         at=paste.pasted_at,
         action=LedgerEntry.Action.PASTED,
-        actor_id=by.pk,
+        actor_id=by_id,
         paste=paste,
-        data={"chars": len(text), "messages": len(made)},
+        data={"chars": len(text), "messages": len(made), "source": source},
     )
     return paste
 

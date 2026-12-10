@@ -208,10 +208,26 @@ FORWARDING_SENDER = "forwarding-noreply@google.com"
 
 
 def inbound_body(
-    kind: str, *, to: str, sender: str, subject: str, text: str, at: datetime
+    kind: str,
+    *,
+    to: str,
+    sender: str,
+    subject: str,
+    text: str,
+    at: datetime,
+    via: str = "",
+    in_reply_to: str = "",
 ) -> bytes:
-    """검토용 인바운드 한 통의 웹훅 본문(`KINDS` 중 하나). 이벤트 id 는 새로 만든다."""
+    """검토용 인바운드 한 통의 웹훅 본문(`KINDS` 중 하나). 이벤트 id 는 새로 만든다.
+
+    `via` 는 자동 전달한 문의 주소(envelope 발신자·`X-Forwarded-For`), `in_reply_to` 는 고객
+    재답장이 잇는 `Message-ID`(`In-Reply-To`·`References`).
+    """
     headers: list[tuple[str, str]] = []
+    if via:
+        headers.append(("X-Forwarded-For", f"{via} {to}"))
+    if in_reply_to:
+        headers += [("In-Reply-To", in_reply_to), ("References", in_reply_to)]
     spam = False
     if kind == "fwd":
         subject = f"Fwd: {subject}"
@@ -238,7 +254,7 @@ def inbound_body(
         "spam": spam,
         "spf": "pass",
         "dkim": "pass",
-        "envelope_from": sender,
+        "envelope_from": via or sender,
     }
     payload = {"type": "inbound", "event_id": new_ulid(), "mail": mail}
     return json.dumps(payload, ensure_ascii=False).encode()

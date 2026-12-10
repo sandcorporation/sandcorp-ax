@@ -19,7 +19,7 @@ from accounts.access import member_api, member_page
 from connector import writes
 from connector.models import Job, Write
 from intake import ai, confirming, flows, report, services, shell
-from intake.models import FlowSettings, Handoff, Message, Paste
+from intake.models import FlowSettings, Handoff, MailHead, Message, Paste
 
 
 class PasteForm(forms.Form):
@@ -176,8 +176,22 @@ def _page(
             "ok_label": flow.ok_label(card),
             "kind_tone": flow.kind_tones.get(str(_kind(card)), "neutral"),
             "kind_label": flow.kinds.get(str(_kind(card)), ""),
+            **_mail(flow, card.message),
         }
     return render(request, "intake/inbox.html", context, status=status)
+
+
+def _mail(flow: flows.Flow, message: Message) -> dict[str, object]:
+    """메일로 받은 건의 원 메일 머리와 바로 앞 건 링크(고객 재답장)."""
+    head = MailHead.objects.filter(paste_id=message.paste_id).first()
+    if head is None:
+        return {}
+    previous = ""
+    if head.previous_id is not None:
+        before = Message.objects.filter(paste__mail__pk=head.previous_id).first()
+        if before is not None:
+            previous = f"{shell.flow_url('inbox', flow)}?m={before.pk}"
+    return {"mail": head, "previous_url": previous}
 
 
 def _kind(card: flows.Card) -> object:

@@ -139,7 +139,7 @@ def test_routes_migration_back_and_forward() -> None:
         FlowDef.objects.create(key="p", name="p", inlets=["forward"], fields=[])
         FlowSettings.objects.create(flow="m", mail_route="mailbox", reply_route="customer")
     executor = MigrationExecutor(connection)
-    executor.migrate([("intake", "0009_mail_settings")])
+    executor.migrate([("intake", "0010_mail_in")])
     with connection.cursor() as c:
         c.execute("SELECT key, inlet, outlet FROM intake_flowdef ORDER BY key")
         assert c.fetchall() == [("m", "mailbox", "customer"), ("p", "", "")]

@@ -24,7 +24,7 @@ UPDATE intake_flowdef SET
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("intake", "0009_mail_settings"),
+        ("intake", "0010_mail_in"),
     ]
 
     operations = [

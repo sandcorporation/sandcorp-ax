@@ -14,12 +14,18 @@ from sandcorp_kit.core.models import TenantScoped
 
 
 class Paste(TenantScoped):
-    """직원이 붙여넣은 글 한 묶음(원문 그대로)과 그것을 받은 흐름."""
+    """받은 글 한 묶음(원문 그대로)과 그것을 받은 흐름 — 직원이 붙여넣었거나 메일로 왔다."""
+
+    class Source(models.TextChoices):
+        PASTE = "paste", "붙여넣기"
+        MAIL = "mail", "메일"
 
     id = models.CharField(primary_key=True, max_length=26, default=new_ulid, editable=False)
     flow = models.CharField(max_length=32, blank=True)
+    source = models.CharField(max_length=8, choices=Source.choices, default=Source.PASTE)
     text = models.TextField()
     pasted_at = models.DateTimeField(default=now)
+    # 붙여넣은 직원. 메일로 받은 건은 빈 값.
     pasted_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+"
     )
@@ -31,6 +37,40 @@ class Paste(TenantScoped):
 
     def __str__(self) -> str:
         return self.id
+
+
+class MailHead(TenantScoped):
+    """메일로 받은 건(`Paste` 1:1)의 받은 메일 머리. 같은 메일은 (테넌트, `dedupe`)가 한 번만.
+
+    `dedupe` 는 `Message-ID`, 없으면 (From·Date·제목·본문)의 해시다. `previous` 는 고객 재답장이
+    이은 바로 앞 건(`In-Reply-To`·`References` 가 가리키는 받은 메일 가운데 가장 새것).
+    """
+
+    paste = models.OneToOneField(Paste, on_delete=models.PROTECT, related_name="mail")
+    dedupe = models.CharField(max_length=64)
+    message_id = models.CharField(max_length=300, blank=True, db_index=True)
+    sender = models.CharField(max_length=320)
+    sender_name = models.CharField(max_length=200, blank=True)
+    sender_hash = models.CharField(max_length=64)
+    to = models.JSONField(default=list)
+    subject = models.CharField(max_length=998, blank=True)
+    date = models.DateTimeField(null=True, blank=True)
+    in_reply_to = models.CharField(max_length=998, blank=True)
+    references = models.TextField(blank=True)
+    manual = models.BooleanField(default=False)  # 직원이 손으로 전달 — 고객 칸 빈 채
+    received_at = models.DateTimeField(default=now, db_index=True)
+    previous = models.ForeignKey(
+        "self", null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
+
+    class Meta:
+        constraints = [  # noqa: RUF012 — Django Meta
+            models.UniqueConstraint(fields=["tenant", "dedupe"], name="intake_mail_head_dedupe")
+        ]
+        indexes = [models.Index(fields=["tenant", "sender_hash", "received_at"])]  # noqa: RUF012
+
+    def __str__(self) -> str:
+        return f"{self.sender} {self.subject}"
 
 
 class Message(TenantScoped):

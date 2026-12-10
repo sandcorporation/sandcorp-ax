@@ -66,3 +66,19 @@ class FilteredMail(TenantScoped):
 
     def __str__(self) -> str:
         return f"{self.flow} {self.reason} {self.at:%m-%d %H:%M}"
+
+
+class ForwardingConfirmation(TenantScoped):
+    """받은 전달 확인 메일 — 코드와 링크만 남긴다(건 없음). `linked` 는 허용 도메인 링크일 때."""
+
+    flow = models.CharField(max_length=32)
+    at = models.DateTimeField(default=now)
+    code = models.CharField(max_length=40, blank=True)
+    link = models.CharField(max_length=2000, blank=True)
+    linked = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ("-at", "-id")
+
+    def __str__(self) -> str:
+        return f"{self.flow} {self.code}"
