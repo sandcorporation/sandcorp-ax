@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from typing import Any
 
 from django.core import mail
 from django.test import RequestFactory, override_settings
@@ -66,6 +67,55 @@ def test_blanks_skip_filled_and_forbidden_fields() -> None:
     assert ai.candidates(ref, ["customer"], {"customer": "X99", "lines": []}) == {}
 
 
+def _big(n: int) -> dict[str, Any]:
+    """기본 자료에 거래처·품목을 n개씩 더한 큰 장부."""
+    data: dict[str, Any] = json.loads(DATA.read_text())
+    data["customers"] += [
+        {**data["customers"][i % 16], "code": f"X{i:04}", "phone": f"010-0001-{i:04}"}
+        for i in range(n)
+    ]
+    data["products"] += [
+        {**data["products"][i % 15], "code": f"Y{i:04}", "aliases": []} for i in range(n)
+    ]
+    return data
+
+
+def test_shortlist_is_capped_whatever_the_ledger_size() -> None:
+    ref = parser.reference_from_dict(_big(2000))
+    draft = parser.parse(ref, "[모르는이] [오전 9:00] 그 약 두개", today="2026-04-14")
+    wanted = ai.blanks(draft, [])
+    assert wanted == ["customer", "item:0"]
+    short = ai.shortlist(ref, draft, wanted)
+    assert len(short.customers) <= ai.CUSTOMER_LIMIT
+    assert 0 < len(short.products[0]) <= ai.PRODUCT_LIMIT
+    # 약 별칭이 있는 품목이 앞에 온다.
+    assert set(short.products[0]) & {"P01", "P02", "P04"}
+    body = ai._variables(ref, draft, wanted, short)["lists"]
+    assert body.count("\n") <= ai.CUSTOMER_LIMIT + ai.PRODUCT_LIMIT + 6
+
+
+def test_no_candidates_no_question() -> None:
+    ref = parser.reference_from_dict(json.loads(DATA.read_text()))
+    draft = parser.parse(ref, "[ㅁㅁ] [오전 9:00] ㅋㅋ 3개", today="2026-04-14")
+    wanted = [w for w in ai.blanks(draft, []) if w != "qty:0"]
+    short = ai.shortlist(ref, draft, wanted)
+    assert ai._answerable(wanted, short) == []
+
+
+def test_request_body_is_capped_with_a_big_ledger(two_tenants: tuple[Seat, Seat]) -> None:
+    a, _ = two_tenants
+    with with_tenant(a.tenant):
+        reference.replace(_big(300))
+    fake = FakeProvider().script(*(_answer({"lines": []}) for _ in range(3)))
+    _paste(a, fake)
+    assert fake.requests  # 같은 이름이 많아 파서가 비운 칸이 늘어도
+    for request in fake.requests:
+        body = request.messages[-1].content
+        codes = [w for w in body.split() if w[:1] in "XYCFPSM" and w[1:].isdigit()]
+        assert len(codes) <= ai.CUSTOMER_LIMIT + ai.PRODUCT_LIMIT
+    assert _messages(a)[0].draft["customer"]["code"] is None  # 확인 필요로 남는다
+
+
 def test_candidates_only_for_blanks_and_cost_in_ledger(two_tenants: tuple[Seat, Seat]) -> None:
     a, b = two_tenants
     _load(a)
@@ -76,10 +126,10 @@ def test_candidates_only_for_blanks_and_cost_in_ledger(two_tenants: tuple[Seat, 
     )
     _paste(a, fake)
     assert len(fake.requests) == 2  # 다 채워진 3건은 묻지 않는다
-    # 물을 칸에 필요한 목록만: 1건(거래처·수량)은 거래처 목록만, 2건(품목)은 품목 목록만.
+    # 물을 칸에 필요한 후보만: 1건(거래처·수량)은 거래처 후보만, 2건(품목)은 품목 후보만.
     asked_customer, asked_item = (r.messages[-1].content for r in fake.requests)
-    assert "거래처 목록" in asked_customer and "품목 목록" not in asked_customer
-    assert "품목 목록" in asked_item and "거래처 목록" not in asked_item
+    assert "거래처 후보" in asked_customer and "품목 후보" not in asked_customer
+    assert "품목 후보" in asked_item and "거래처 후보" not in asked_item
     first, second, third = _messages(a)
     assert first.ai == {"customer": ["C001"], "lines": {"0": {"qty": 5}}}
     product = second.draft["lines"][0]
