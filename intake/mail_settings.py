@@ -107,6 +107,12 @@ class MailPanel:
         return "mailbox" in self.d.inlets or any(c.value == "customer" for c in self.outlets)
 
     @property
+    def offers_inlet(self) -> bool:
+        """받기 경로에 연결 메일함이 있나 — 있으면 폴더 칸을 늘 그린다(경로를 고른 자리에서 바로
+        쓰게, 스크립트는 다른 경로일 때 숨기기만 한다)."""
+        return "mailbox" in self.d.inlets
+
+    @property
     def uses_mailbox(self) -> bool:
         return self.mail_route == "mailbox" or self.reply_route == "customer"
 
@@ -282,17 +288,30 @@ def _default(route: str, choices: list[RouteChoice]) -> str:
     return route if route in values else (values[0] if values else "")
 
 
+def _preselect(connections: list[Connection]) -> str:
+    """아직 연결을 안 골랐을 때 골라 둘 연결 — 받기 되는 Outlook, 없으면 연결된 것, 없으면 첫 것.
+    폴더 칸이 고른 자리에서 바로 차도록. 그 연결을 쓰는 경로로 저장할 때만 설정에 남는다."""
+    order = sorted(
+        connections,
+        key=lambda c: (c.state != "connected", not (c.provider == "microsoft" and c.can_read)),
+    )
+    return order[0].id if order else ""
+
+
 def panel(d: FlowDef, settings: FlowSettings, draft: Mapping[str, str] | None = None) -> MailPanel:
     inquiry = settings.inquiry_address
     staff = "\n".join(settings.staff_addresses)
     ins, outs = allowed(d)
     routes = _default(settings.mail_route, ins), _default(settings.reply_route, outs)
-    mailbox_id, folder_id = settings.mailbox_id, settings.mailbox_folder_id
+    connections = mailbox_link.connections()
+    mailbox_id = settings.mailbox_id or _preselect(connections)
+    folder_id = settings.mailbox_folder_id
     only = settings.mailbox_inquiry_only
     if draft is not None:
         inquiry, staff = draft.get("inquiry", ""), draft.get("staff", "")
         routes = draft.get("mail_route", routes[0]), draft.get("reply_route", routes[1])
-        mailbox_id, folder_id = draft.get("mailbox", ""), draft.get("folder", "")
+        # 폴더 칸이 꺼져(목록 없음) 안 실려 왔으면 저장된 폴더를 그대로 둔다
+        mailbox_id, folder_id = draft.get("mailbox", ""), draft.get("folder", folder_id)
         only = "inquiry_only" in draft
     filtered = inbound.recent_filtered(d.key)
     return MailPanel(
@@ -307,7 +326,7 @@ def panel(d: FlowDef, settings: FlowSettings, draft: Mapping[str, str] | None = 
         mailbox_id,
         folder_id,
         only,
-        connections=mailbox_link.connections(),
+        connections=connections,
         stale_forward=sum(f.reason == Reason.ROUTE_CHANGED for f in filtered),
     )
 

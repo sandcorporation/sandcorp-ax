@@ -217,3 +217,5 @@ a.sc-chip.ax-seg-opt{text-decoration:none}
 [tabindex="-1"]:focus-visible{outline:2px solid var(--color-focus);outline-offset:2px}
 .mb-fields{display:flex;flex-direction:column;gap:var(--space-3)}
 .mb-fields>.sc-panel-title{margin:0}
+.mb-inlet{display:flex;flex-direction:column;gap:var(--space-3)}
+.mb-inlet[hidden]{display:none}

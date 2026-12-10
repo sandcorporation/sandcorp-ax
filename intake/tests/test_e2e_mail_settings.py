@@ -1,6 +1,7 @@
 """흐름 설정 메일 칸 e2e: 키보드만으로 경로·연결·폴더·주소 저장, 복사·다시 발급 창,
 390px 가로 스크롤 없음(#89·#103). 받는 주소·직원 주소 도움말은 칸 설명으로 읽힌다(#128).
-켜기 오류 뒤 초점은 문의 주소 칸, 폴더 오류 뒤엔 폴더 칸(#147),
+연결 메일함을 고르면 연결·폴더 칸이 바로 보여 한 번 저장으로 끝난다(#157).
+켜기 오류 뒤 초점은 문의 주소 칸(#147),
 저장·켜기 뒤엔 누른 단추에 남는다(#130)."""
 
 from __future__ import annotations
@@ -66,15 +67,26 @@ def test_keyboard_only_mail_panel_at_390px(
     expect(form.get_by_role("textbox", name="직원 주소")).to_have_accessible_description(
         "한 줄에 하나 · 이 주소에서 전달한 메일은 고객 칸 없이 건이 됨"
     )
+    folder = form.get_by_role("combobox", name="폴더")
+    expect(folder).to_be_hidden()  # 전달 웹훅으로 받는 동안
     form.get_by_role("radio", name="전달 웹훅").focus()
     page.keyboard.press("ArrowDown")
     expect(form.get_by_role("radio", name="연결 메일함")).to_be_focused()
     expect(form.get_by_role("radio", name="연결 메일함")).to_be_checked()
+    expect(folder).to_be_visible()  # 고른 자리에서 바로 — 저장 실패를 거치지 않는다(#157)
     page.keyboard.press("Tab")
     expect(form.get_by_role("radio", name="우리 발송 주소")).to_be_focused()
     page.keyboard.press("Tab")
-    expect(form.get_by_role("combobox", name="연결")).to_be_focused()
+    connection = form.get_by_role("combobox", name="연결")
+    expect(connection).to_be_focused()
+    expect(connection).to_have_accessible_description("보내기 · 받기")  # 하나뿐인 연결을 골라 둠
+    page.keyboard.press("Tab")
+    expect(folder).to_be_focused()
     page.keyboard.press("ArrowDown")
+    page.keyboard.press("Tab")
+    expect(
+        form.get_by_role("checkbox", name="To·Cc·Delivered-To 에 문의 주소가 있는 메일만")
+    ).to_be_focused()
     page.keyboard.press("Tab")
     expect(form.get_by_role("textbox", name="문의 주소")).to_be_focused()
     page.keyboard.type("help@example.com")
@@ -83,19 +95,7 @@ def test_keyboard_only_mail_panel_at_390px(
     page.keyboard.type("kim@example.com")
     page.keyboard.press("Tab")
     expect(form.get_by_role("button", name="저장")).to_be_focused()
-    page.keyboard.press("Enter")
-
-    folder = form.get_by_role("combobox", name="폴더")  # 연결을 고르면 폴더 칸이 열린다
-    expect(folder).to_have_accessible_description("폴더를 고르세요.")
-    expect(folder).to_be_focused()  # 폴더 오류로 저장 실패 → 폴더 칸으로(#147)
-    expect(page.get_by_role("alert")).to_have_text(["폴더를 고르세요."])
-    page.keyboard.press("ArrowDown")
-    page.keyboard.press("Tab")
-    expect(
-        form.get_by_role("checkbox", name="To·Cc·Delivered-To 에 문의 주소가 있는 메일만")
-    ).to_be_focused()
-    form.get_by_role("button", name="저장").focus()
-    page.keyboard.press("Enter")
+    page.keyboard.press("Enter")  # 저장 한 번
     expect(page.locator(".sc-savebar-text")).to_have_text("저장했습니다")
     expect(form.get_by_role("radio", name="연결 메일함")).to_be_checked()  # 저장 뒤 다시 그린 화면
     expect(form.get_by_role("combobox", name="폴더")).to_have_value(INBOX)

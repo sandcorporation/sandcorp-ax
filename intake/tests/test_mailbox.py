@@ -315,6 +315,41 @@ def test_save_error_focuses_the_first_wrong_mailbox_field(
         assert body.count("data-focus") == 1 and body.count('role="alert"') == 1, extra
 
 
+def test_mailbox_route_folder_shows_up_front_and_survives_route_round_trip(
+    admin: Seat, fakes: FakeProviders
+) -> None:
+    """연결 메일함 경로의 연결·폴더 칸은 다른 경로일 때도 그려져(스크립트가 숨기기만) 한 번 저장으로
+    끝나고, 경로를 바꿨다 돌아와도 저장된 폴더가 남는다(#157)."""
+    connect(admin, fakes)
+    with_read(admin, fakes)
+    help_id = line(admin).pk
+    _mail_flow(admin)  # 전달 웹훅 · 연결 고르지 않음
+    body = admin.client.get(admin.url(FLOW)).content.decode()
+    assert f'<option value="{help_id}" selected>{HELP.mail} · Outlook</option>' in body
+    assert '<div class="mb-inlet" data-route="mailbox">' in body
+    assert f'<option value="{ASK}">문의</option>' in body
+
+    post = {"action": "mail_save", "flow": "ask", "inquiry": HELP.mail, "staff": "",
+            "reply_route": "ours", "mailbox": help_id, "folder": ASK,
+            "inquiry_only": "1"}  # fmt: skip
+    r = admin.client.post(admin.url(FLOW), post | {"mail_route": "forward"})
+    assert r.status_code == 303 and _settings(admin).mailbox_id == ""  # 골라 두기만 한 연결
+    r = admin.client.post(admin.url(FLOW), post | {"mail_route": "mailbox"})
+    assert r.status_code == 303  # 저장 한 번
+    assert (_settings(admin).mailbox_id, _settings(admin).mailbox_folder_id) == (help_id, ASK)
+
+    r = admin.client.post(admin.url(FLOW), post | {"mail_route": "forward", "folder": ""})
+    assert r.status_code == 303 and _settings(admin).mailbox_folder_id == ASK
+    body = admin.client.get(admin.url(FLOW)).content.decode()
+    assert f'<option value="{ASK}" selected>문의</option>' in body
+    back = {k: v for k, v in post.items() if k != "folder"} | {"mail_route": "mailbox"}
+    r = admin.client.post(admin.url(FLOW), back | {"inquiry": "x"})  # 폴더 칸이 안 실려 와도
+    assert f'<option value="{ASK}" selected>문의</option>' in r.content.decode()
+    r = admin.client.post(admin.url(FLOW), post | {"mail_route": "mailbox"})
+    s = _settings(admin)
+    assert (s.mail_route, s.mailbox_folder_id, s.mailbox_folder_name) == ("mailbox", ASK, "문의")
+
+
 def test_extend_with_other_account_is_refused(admin: Seat, fakes: FakeProviders) -> None:
     connect(admin, fakes)
     body = with_read(admin, fakes, account="sales")
