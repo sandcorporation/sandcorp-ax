@@ -18,6 +18,7 @@ from sandcorp_kit.core.context import current_tenant
 from sandcorp_kit.perm.check import Allowed, check, current_principal
 
 from accounts.access import member_api, member_page
+from connector import snapshots
 from orders import ai, parser, reference, services
 from orders.models import FlowSettings, Message, Paste
 
@@ -107,6 +108,8 @@ def _page(
         "kinds": parser.KIND_LABEL,
         "decided": Message.objects.exclude(state__in=Message.OPEN).order_by("-decided_at")[:20],
         "median": services.median_seconds_per_message(),
+        "snapshot": snapshots.last_read(),
+        "mismatches": snapshots.mismatch_count(),
     }
     return render(request, "orders/inbox.html", context, status=status)
 

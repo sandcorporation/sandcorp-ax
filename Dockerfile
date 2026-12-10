@@ -14,6 +14,9 @@ COPY --from=build /opt/venv /opt/venv
 COPY manage.py ./
 COPY config ./config
 COPY web ./web
+COPY accounts ./accounts
+COPY orders ./orders
+COPY connector ./connector
 # 운영 이미지에는 dev 의존(pytest 등)이 없다.
 RUN python -c 'import django, sandcorp_kit' && ! python -c 'import pytest' 2>/dev/null
 RUN useradd --system --uid 10001 app && mkdir -p /app/var && chown app /app/var

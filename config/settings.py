@@ -30,6 +30,7 @@ INSTALLED_APPS = [
     "web",
     "accounts",
     "orders",
+    "connector",
 ]
 
 MIDDLEWARE = [
@@ -39,6 +40,8 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    # 연결 도우미의 기계 자격(Bearer) — 보호 경로(`/helper/`)만 읽는다. 테넌트 해석 앞.
+    "sandcorp_kit.auth.resource.BearerMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "sandcorp_kit.audit.middleware.AuditMiddleware",
     "sandcorp_kit.core.middleware.TenantMiddleware",
@@ -114,7 +117,23 @@ ROLES = {
         ],
     },
     "staff": {"name": "직원", "scopes": ["orders.*"]},
+    # 연결 도우미 기계 자격(사람 아님). 도우미 끝점만.
+    "helper": {"name": "연결 도우미", "scopes": ["helper.run"]},
 }
+
+# 연결 도우미 기계 자격을 내는 인증 서버(client_credentials). 비어 있으면 도우미 끝점이 닫힌다.
+AX_HELPER_ISSUER = env.text("HELPER_TOKEN_ISSUER")
+_HELPER_ISSUERS = (
+    [
+        {
+            "iss": AX_HELPER_ISSUER,
+            "jwks_uri": env.text("HELPER_JWKS_URI"),
+            "audience": env.text("HELPER_AUDIENCE"),
+        }
+    ]
+    if AX_HELPER_ISSUER
+    else []
+)
 
 _STORAGE_BACKEND = env.text("STORAGE_BACKEND", "local")
 _STORAGE_OPTIONS = (
@@ -136,15 +155,18 @@ _AI_PRICE = {"input": "0.10", "output": "0.50", "cached": "0.01"}
 SANDCORP_KIT: dict[str, Any] = {
     # 고객사마다 테넌트.
     "TENANCY": "multi",
-    # 직원 화면은 `/t/<slug>/`, 기계(연결 도우미)는 토큰 claim.
+    # 직원 화면은 `/t/<slug>/`, 연결 도우미는 서버가 기계 자격에서 정한다.
     "TENANT_RESOLVERS": [
         "sandcorp_kit.core.tenancy.from_token_claim",
         "accounts.tenancy.from_path",
+        "connector.tenancy.from_client",
     ],
     "PERM": {"ROLES": ROLES},
     "AUDIT": {"TRUSTED_PROXIES": env.items("TRUSTED_PROXIES")},
     "AUTH": {
-        "MODES": ["session"],
+        "MODES": ["session", "resource_server"] if _HELPER_ISSUERS else ["session"],
+        "TRUSTED_ISSUERS": _HELPER_ISSUERS,
+        "PROTECTED_PATHS": ["/helper/"],
         "KEY_ENCRYPTION_KEY": env.text("KIT_ENCRYPTION_KEY"),
         "LOGIN_URL": LOGIN_URL,
         "PROVIDERS": _LOGIN_PROVIDERS,

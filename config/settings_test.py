@@ -13,6 +13,8 @@ CSRF_COOKIE_SECURE = False
 PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
 
 TEST_ISSUER = "https://idp.example.test"
+AX_HELPER_ISSUER = "https://machines.example.test"
+HELPER_AUDIENCE = "https://ax.example.test/helper/"
 
 SANDCORP_KIT = {
     **SANDCORP_KIT,
@@ -20,6 +22,14 @@ SANDCORP_KIT = {
     "AUTH": {
         **SANDCORP_KIT["AUTH"],
         "KEY_ENCRYPTION_KEY": "test-only-key-encryption-key",
+        "MODES": ["session", "resource_server"],
+        "TRUSTED_ISSUERS": [
+            {
+                "iss": AX_HELPER_ISSUER,
+                "jwks_uri": f"{AX_HELPER_ISSUER}/jwks",
+                "audience": HELPER_AUDIENCE,
+            }
+        ],
         "PROVIDERS": {
             "sandcorp": {
                 "type": "oidc",

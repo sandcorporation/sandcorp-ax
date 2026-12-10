@@ -31,6 +31,7 @@ legend { font-weight:600; }
 {% endblock %}
 {% block main %}
 <h1>확인함</h1>
+{% if snapshot %}<p class="muted">사본 <time datetime="{{ snapshot.read_at|date:'c' }}">{{ snapshot.read_at|date:'n/j H:i' }}</time> 읽음{% if mismatches %} · <span class="warn">같은 id 두 줄 {{ mismatches }}줄</span>{% endif %}</p>{% endif %}
 {% if flow.enabled %}<form method="post" class="stack" aria-label="붙여넣기">
 {% csrf_token %}
 {{ form.as_div }}

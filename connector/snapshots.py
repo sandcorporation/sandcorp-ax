@@ -1,0 +1,94 @@
+"""도우미가 보낸 시트 사본을 받는다. 읽은 시각은 서버 시각, 같은 id 두 줄은 둘 다 불일치."""
+
+from __future__ import annotations
+
+from collections import Counter
+from dataclasses import dataclass
+from typing import Any
+
+from django.db import transaction
+from sandcorp_kit.core.clock import now
+from sandcorp_kit.core.errors import InvalidArgs
+
+from connector.models import Sheet, Snapshot, SnapshotRow
+from orders import reference
+
+MAX_ROWS = 50_000
+MAX_BYTES = 5 * 1024 * 1024
+
+
+@dataclass(frozen=True, slots=True)
+class Received:
+    snapshot: Snapshot
+    unchanged: bool
+    mismatches: list[str]
+
+
+def _rows(raw: object) -> list[tuple[int, str, dict[str, Any]]]:
+    if not isinstance(raw, list) or len(raw) > MAX_ROWS:
+        raise InvalidArgs(f"rows 는 {MAX_ROWS}줄 이하 목록이어야 한다")
+    rows = []
+    for item in raw:
+        if not isinstance(item, dict) or not isinstance(item.get("values"), dict):
+            raise InvalidArgs("줄마다 row·id·values 가 있어야 한다")
+        rows.append((int(item["row"]), str(item.get("id") or "").strip(), item["values"]))
+    return rows
+
+
+@transaction.atomic
+def receive(sheet: str, digest: str, raw_rows: object | None) -> Received:
+    """`raw_rows` 가 None 이면 해시만 보낸 것 — 마지막 사본과 같을 때만 읽은 시각을 새로 한다."""
+    if sheet not in Sheet.values:
+        raise InvalidArgs(f"모르는 시트: {sheet}")
+    if not digest or len(digest) > 64:
+        raise InvalidArgs("digest 가 필요하다")
+    snapshot = Snapshot.objects.select_for_update().filter(sheet=sheet).first()
+    if raw_rows is None:
+        if snapshot is None or snapshot.digest != digest:
+            raise InvalidArgs("본문 없이 보낼 수 있는 것은 마지막 사본과 같은 해시뿐이다")
+        snapshot.read_at = now()
+        snapshot.save(update_fields=["read_at"])
+        return Received(snapshot, True, _mismatches(snapshot))
+    rows = _rows(raw_rows)
+    if snapshot is None:
+        snapshot = Snapshot(sheet=sheet)
+    snapshot.read_at, snapshot.digest, snapshot.row_count = now(), digest, len(rows)
+    snapshot.save()
+    snapshot.rows.all().delete()
+    counts = Counter(key for _, key, _ in rows if key)
+    SnapshotRow.objects.bulk_create(
+        SnapshotRow(
+            snapshot=snapshot,
+            tenant=snapshot.tenant,
+            row=row,
+            key=key,
+            values=values,
+            mismatch=counts[key] > 1,
+        )
+        for row, key, values in rows
+    )
+    if sheet in (Sheet.CUSTOMERS, Sheet.PRODUCTS):
+        clean = [values | {"code": key} for _, key, values in rows if key and counts[key] == 1]
+        try:
+            reference.replace_part(sheet, clean)
+        except (KeyError, TypeError, ValueError) as e:  # 필요한 칸이 빠진 줄
+            raise InvalidArgs(f"{sheet} 줄에 빠진 칸이 있다: {e}") from e
+    return Received(snapshot, False, _mismatches(snapshot))
+
+
+def _mismatches(snapshot: Snapshot) -> list[str]:
+    keys = snapshot.rows.filter(mismatch=True).values_list("key", flat=True)
+    return sorted(set(keys))
+
+
+def writable(sheet: str, key: str) -> bool:
+    """그 id 로 써도 되는가 — 마지막 사본에 같은 id 두 줄이 있으면 쓰지 않는다."""
+    return not SnapshotRow.objects.filter(snapshot__sheet=sheet, key=key, mismatch=True).exists()
+
+
+def last_read() -> Snapshot | None:
+    return Snapshot.objects.order_by("-read_at").first()
+
+
+def mismatch_count() -> int:
+    return SnapshotRow.objects.filter(mismatch=True).count()
