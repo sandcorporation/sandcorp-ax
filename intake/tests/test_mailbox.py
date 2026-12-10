@@ -58,6 +58,11 @@ def admin(db: None) -> Seat:
     return seat("alpha", role="admin")
 
 
+def said(title: str) -> str:
+    """메일 연결 화면 결과 알림의 제목(초점 자리 설명으로 붙는 id 와 함께, #179)."""
+    return f'<strong id="mb-note-t">{title}</strong>'
+
+
 def _mail_flow(who: Seat, key: str = "ask", name: str = "문의 응대", **kw: object) -> None:
     with with_tenant(who.tenant):
         FlowDef.objects.create(
@@ -115,7 +120,7 @@ def test_scenario_1_connect_outlook_and_gmail(admin: Seat, fakes: FakeProviders)
     assert "Outlook 연결은 보내기부터 잇고, 받기는 연결 뒤 [받기 권한 더하기]로 더합니다." in body
 
     body = connect(admin, fakes)
-    assert f"<strong>연결됨: {HELP.mail}</strong>" in body and 'role="status"' in body
+    assert said(f"연결됨: {HELP.mail}") in body and 'role="status"' in body
     assert 'id="mb-h" tabindex="-1" data-focus' in body
     assert '<span class="sc-badge sc-badge--success">연결됨</span>' in body
     assert "<dt>범위</dt><dd>보내기</dd>" in body and "받지 않음" in body
@@ -125,7 +130,7 @@ def test_scenario_1_connect_outlook_and_gmail(admin: Seat, fakes: FakeProviders)
     assert "<dd>alpha 상사 관리자" not in body and "admin" in body  # 연결한 사람(메일 앞부분)
 
     body = connect(admin, fakes, provider="google", account="cs")
-    assert f"<strong>연결됨: {CS.mail}</strong>" in body
+    assert said(f"연결됨: {CS.mail}") in body
     assert f'aria-label="{CS.mail} 받기 권한 더하기"' not in body
     body = with_read(admin, fakes)
     assert "받기는 권한을 더해야 합니다" not in body and "받기 권한 더하기</button>" not in body
@@ -139,7 +144,7 @@ def test_scenario_1_2_failures_say_why(admin: Seat, fakes: FakeProviders) -> Non
         return connect(admin, fakes, **choice)  # type: ignore[arg-type]
 
     def title(reason: str) -> str:
-        return f"<strong>{mailbox_page.FAILURES[reason][0]}</strong>"
+        return said(mailbox_page.FAILURES[reason][0])
 
     assert title("cancelled") in failed(deny=True)
     assert title("scope_missing") in failed(partial=True)
@@ -147,7 +152,7 @@ def test_scenario_1_2_failures_say_why(admin: Seat, fakes: FakeProviders) -> Non
     assert title("provider_error") in failed()
 
     body = failed(admin_consent="65001")
-    assert "<strong>회사 관리자 승인이 필요합니다</strong>" in body and 'role="alert"' in body
+    assert said("회사 관리자 승인이 필요합니다") in body and 'role="alert"' in body
     assert 'aria-label="관리자 동의 주소 복사"' in body and "adminconsent" in body
 
     r = admin.client.post(admin.url(PAGE), {"action": "connect", "provider": "microsoft"})
@@ -158,7 +163,7 @@ def test_scenario_1_2_failures_say_why(admin: Seat, fakes: FakeProviders) -> Non
     assert title("already_connected") in failed()
     beta = seat("beta", role="admin")
     body = connect(beta, fakes)  # 다른 회사에 연결된 계정
-    assert "<strong>이 계정은 연결할 수 없습니다</strong>" in body
+    assert said("이 계정은 연결할 수 없습니다") in body
     with with_tenant(beta.tenant):
         assert not MailConnection.objects.exists()
 
@@ -186,21 +191,21 @@ def test_two_tabs_connect_two_tenants_at_once(admin: Seat, fakes: FakeProviders)
     assert tab_a.status_code == tab_b.status_code == redo.status_code == 303
 
     body = returned(beta, fakes.authorize(tab_b["Location"], account="sales"))  # 늦게 연 탭 먼저
-    assert f"<strong>연결됨: {SALES.mail}</strong>" in body and 'href="/t/beta/' in body
+    assert said(f"연결됨: {SALES.mail}") in body and 'href="/t/beta/' in body
     body = returned(admin, fakes.authorize(tab_a["Location"], account="help"))
-    assert f"<strong>연결됨: {HELP.mail}</strong>" in body and 'href="/t/alpha/' in body
+    assert said(f"연결됨: {HELP.mail}") in body and 'href="/t/alpha/' in body
     assert line(beta, SALES.mail).tenant_id == beta.tenant.pk
     assert line(admin).tenant_id == admin.tenant.pk
 
     body = returned(admin, fakes.authorize(redo["Location"], account="help"))  # 남은 시작 하나
-    assert f"<strong>{mailbox_page.FAILURES['already_connected'][0]}</strong>" in body
+    assert said(mailbox_page.FAILURES["already_connected"][0]) in body
 
     r = admin.client.post(admin.url(PAGE), {"action": "reconnect", "id": line(admin).pk})
     r2 = beta.client.post(beta.url(PAGE), {"action": "read", "id": line(beta, SALES.mail).pk})
     body = returned(admin, fakes.authorize(r["Location"], account="help"))
-    assert f"<strong>다시 연결됨: {HELP.mail}</strong>" in body and 'href="/t/alpha/' in body
+    assert said(f"다시 연결됨: {HELP.mail}") in body and 'href="/t/alpha/' in body
     body = returned(beta, fakes.authorize(r2["Location"], account="sales"))
-    assert f"<strong>받기 권한을 더했습니다: {SALES.mail}</strong>" in body
+    assert said(f"받기 권한을 더했습니다: {SALES.mail}") in body
     assert "Mail.Read" in line(beta, SALES.mail).scopes
 
 
@@ -275,7 +280,7 @@ def test_scenario_3_add_read_then_pick_folder(admin: Seat, fakes: FakeProviders)
 
     read = {"action": "mailbox_read", "flow": "ask", "mailbox": help_id}
     body = go(admin, fakes, read, path=FLOW)
-    assert f"<strong>받기 권한을 더했습니다: {HELP.mail}</strong>" in body
+    assert f'<strong id="ml-ask-note-t">받기 권한을 더했습니다: {HELP.mail}</strong>' in body
     assert 'name="folder" aria-describedby="ml-ask-folder-m" data-focus' in body
     assert f'<option value="{ASK}">문의</option>' in body
     assert SENT not in body  # 보낸 편지함은 고를 수 없다
@@ -362,7 +367,7 @@ def test_mailbox_route_folder_shows_up_front_and_survives_route_round_trip(
 def test_extend_with_other_account_is_refused(admin: Seat, fakes: FakeProviders) -> None:
     connect(admin, fakes)
     body = with_read(admin, fakes, account="sales")
-    assert "<strong>처음 연결한 계정으로만 다시 연결할 수 있습니다</strong>" in body
+    assert said("처음 연결한 계정으로만 다시 연결할 수 있습니다") in body
     assert "Mail.Read" not in line(admin).scopes
 
 
@@ -391,11 +396,11 @@ def test_scenario_10_11_revoked_mails_admins_once_then_same_account_only(
     assert mailbox_page.REASONS["invalid_grant"] in body and " · 멈춤" in body
     pk = line(admin).pk
     body = go(admin, fakes, {"action": "reconnect", "id": pk}, account="sales")
-    assert "<strong>처음 연결한 계정으로만 다시 연결할 수 있습니다</strong>" in body
+    assert said("처음 연결한 계정으로만 다시 연결할 수 있습니다") in body
     assert line(admin).status == "needs_reconnect"
 
     body = go(admin, fakes, {"action": "reconnect", "id": pk})
-    assert f"<strong>다시 연결됨: {HELP.mail}</strong>" in body
+    assert said(f"다시 연결됨: {HELP.mail}") in body
     assert line(admin).status == "connected" and line(admin).pk == pk
 
     _invalidate(admin, fakes, commits)  # 같은 날 또 — 메일은 하루 한 번
@@ -556,7 +561,7 @@ def test_scenario_15_leaver_keeps_connection_with_warning(
     assert f'aria-label="{HELP.mail} 다시 연결"' in body
     assert line(other).status == "connected"
     body = go(other, fakes, {"action": "reconnect", "id": line(other).pk})
-    assert f"<strong>다시 연결됨: {HELP.mail}</strong>" in body
+    assert said(f"다시 연결됨: {HELP.mail}") in body
 
 
 def test_connect_page_needs_session_and_callback_has_no_tenant_path(admin: Seat) -> None:

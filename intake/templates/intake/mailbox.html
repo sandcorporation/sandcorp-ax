@@ -2,8 +2,7 @@
 {% block main %}
 <div class="sc-page-head"><div><h1 class="sc-page-head-title">{{ page_title }}</h1></div>
 <div class="sc-page-head-actions ax-acts">{% for p, label in providers %}<form method="post">{% csrf_token %}<input type="hidden" name="provider" value="{{ p }}"><button type="submit" name="action" value="connect" class="sc-btn sc-btn--secondary">{{ label }}</button></form>{% endfor %}</div></div>
-{% if notice %}<div {% if notice.tone == "error" %}role="alert" class="sc-alert sc-alert--error ax-alert mb-note"{% else %}role="status" class="sc-alert ax-alert mb-note"{% endif %}>{% include "web/_icon.html" with name="info" %}<div><strong>{{ notice.title }}</strong>{% if notice.text %}<p>{{ notice.text }}</p>{% endif %}
-{% if notice.consent_url %}<div class="ax-addr"><span class="ax-mono">{{ notice.consent_url }}</span><button type="button" class="sc-btn sc-btn--secondary sc-btn--sm" data-copy="{{ notice.consent_url }}" aria-label="관리자 동의 주소 복사">복사</button></div>{% endif %}</div></div>{% endif %}
+{% include "intake/_notice.html" with n=notice nid="mb-note" cls="mb-note" %}
 <h2 class="sc-panel-title mb-count" id="mb-h" tabindex="-1"{% if notice or toast.focus %} data-focus{% endif %}>연결 <span class="ax-mono ax-muted">{{ cards|length }}</span></h2>
 {% if cards %}<div class="mb-list">
 {% for card in cards %}{% with c=card.c %}<section class="sc-panel" aria-labelledby="mb-{{ c.id }}-h">

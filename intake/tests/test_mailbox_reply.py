@@ -212,7 +212,7 @@ def test_reconnect_success_sends_waiting_reply_right_away(admin: Seat, server: F
     fakes.tamper.clear()
 
     body = go(admin, fakes, {"action": "reconnect", "id": line.pk})  # 화면에서 다시 연결
-    assert f"<strong>다시 연결됨: {HELP.mail}</strong>" in body
+    assert f'<strong id="mb-note-t">다시 연결됨: {HELP.mail}</strong>' in body
     assert _row(_write(admin)).due_at == clock().now()
     _work()  # 시각을 당기지 않는다 — 다음 재시도(최대 720분)를 기다리지 않는다
     write = _write(admin)

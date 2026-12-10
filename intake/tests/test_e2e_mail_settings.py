@@ -3,11 +3,14 @@
 연결 메일함을 고르면 연결·폴더 칸이 바로 보여 한 번 저장으로 끝난다(#157).
 켜기 오류 뒤 초점은 문의 주소 칸(#147),
 저장·켜기 뒤엔 누른 단추에 남고 결과 알림이 그 단추의 설명으로 읽힌다(#130·#172).
-저장 오류 뒤 연결을 바꿔도 폴더 칸이 따라온다(#168)."""
+저장 오류 뒤 연결을 바꿔도 폴더 칸이 따라온다(#168).
+메일 연결에서 돌아온 결과 알림도 초점 받은 제목·폴더 칸의 설명으로 읽힌다(#179)."""
 
 from __future__ import annotations
 
+import re
 from collections.abc import Generator
+from dataclasses import asdict
 
 import pytest
 from playwright.sync_api import Page, expect
@@ -15,7 +18,8 @@ from pytest_django.live_server_helper import LiveServer
 from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat, seat
-from intake import slack_link
+from intake import mailbox_link, mailbox_page, slack_link
+from intake.mailbox_link import Outcome
 from intake.models import FlowDef, FlowSettings
 from intake.tests.mailbox_kit import ASK, CS, INBOX, connect, line, providers, stored, with_read
 from intake.tests.slack_fake import FakeSlack
@@ -189,3 +193,33 @@ def test_connection_change_after_save_error_redraws_folder(
     expect(form.get_by_role("combobox", name="폴더")).to_have_value(ASK)
     wide = page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
     assert wide <= 0, f"가로 스크롤 {wide}px"
+
+
+@pytest.mark.parametrize(
+    "got",
+    [Outcome("connected", address=CS.mail), Outcome("read_added", address=CS.mail)],
+    ids=lambda o: o.done,
+)
+def test_returned_notice_describes_focus(
+    page: Page, live_server: LiveServer, admin: Seat, got: Outcome
+) -> None:
+    with with_tenant(admin.tenant):
+        FlowSettings.objects.filter(flow="quote_mail").update(
+            mail_route="mailbox", mailbox_id=line(admin).pk
+        )
+    page.context.add_cookies(
+        [{"name": "sessionid", "value": admin.client.cookies["sessionid"].value,
+          "url": live_server.url}]
+    )  # fmt: skip
+    session = admin.client.session
+    session[mailbox_link.OUTCOME_KEY] = {admin.tenant.slug: asdict(got)}
+    session.save()
+    page.goto(admin.url("settings/flow/?flow=quote_mail"))
+    form = page.get_by_role("form", name="견적 문의 경로·주소")
+    spot = (
+        form.get_by_role("combobox", name="폴더") if got.done == "read_added"
+        else page.get_by_role("heading", name="메일 연결")
+    )  # fmt: skip
+    expect(spot).to_be_focused()
+    title = mailbox_page.notice(got).title
+    expect(spot).to_have_accessible_description(re.compile("^" + re.escape(title)))
