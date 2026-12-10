@@ -1,6 +1,6 @@
 {% extends "web/base.html" %}
-{% block title %}{{ printout.day|date:'n/j' }} {{ printout.round }} 배차표 · {{ tenant.name }} · AX{% endblock %}
-{% block nav %}{% include "orders/_tabs.html" with tab="dispatch" %}{% endblock %}
+{% block title %}{{ printout.day|date:'n/j' }} {{ printout.group }} 배차표 · {{ tenant.name }} · AX{% endblock %}
+{% block nav %}{% include "intake/_tabs.html" with tab="dispatch" %}{% endblock %}
 {% block head %}
 <style>
 .sheet { list-style:none; padding:0; margin:0; }
@@ -12,7 +12,7 @@
 {% endblock %}
 {% block main %}
 {% if earlier %}<p class="muted">이전 출력 {% for p in earlier %}<time datetime="{{ p.at|date:'c' }}">{{ p.at|date:'n/j H:i' }}</time>{% if not forloop.last %} · {% endif %}{% endfor %}</p>{% endif %}
-<h1>{{ printout.day|date:'n/j' }} {{ printout.round }} 배차표</h1>
+<h1>{{ printout.day|date:'n/j' }} {{ printout.group }} 배차표</h1>
 <p>출력 <time datetime="{{ printout.at|date:'c' }}">{{ printout.at|date:'n/j H:i' }}</time> · {{ items|length }}건</p>
 {% if items %}<ol class="sheet" aria-label="배차 주문">{% for r in items %}
 <li{% if r.cancelled %} class="cancelled"{% endif %}>

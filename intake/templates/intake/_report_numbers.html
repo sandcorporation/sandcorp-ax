@@ -1,4 +1,4 @@
-{% load orders_tags %}<dl aria-label="{{ r.month|date:'Y-m' }} 숫자">
+{% load intake_tags %}<dl aria-label="{{ r.month|date:'Y-m' }} 숫자">
 <dt>처리 건수</dt><dd>{{ r.confirmed }}건 <small>버림 {{ r.skipped }}건</small></dd>
 <dt>건당 확인 시간</dt><dd>{{ r.seconds|seconds }}</dd>
 <dt>쓰기 실패·불일치</dt><dd>{{ r.failed }}건 · {{ r.mismatch }}건</dd>

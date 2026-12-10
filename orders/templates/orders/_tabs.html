@@ -1,7 +1,0 @@
-<span>{{ tenant.name }}</span>
-<a href="{% url 'orders:inbox' slug=tenant.slug %}"{% if tab == "inbox" %} aria-current="page"{% endif %}>확인함</a>
-<a href="{% url 'orders:handoffs' slug=tenant.slug %}"{% if tab == "handoffs" %} aria-current="page"{% endif %}>넘길 일</a>
-<a href="{% url 'orders:prices' slug=tenant.slug %}"{% if tab == "prices" %} aria-current="page"{% endif %}>단가 확인</a>
-<a href="{% url 'orders:dispatch' slug=tenant.slug %}"{% if tab == "dispatch" %} aria-current="page"{% endif %}>배차</a>
-{% if can_manage %}<a href="{% url 'orders:report' slug=tenant.slug %}"{% if tab == "report" %} aria-current="page"{% endif %}>보고서</a>
-<a href="{% url 'accounts:members' slug=tenant.slug %}">직원</a>{% endif %}

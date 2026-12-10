@@ -1,0 +1,4 @@
+{% load intake_tags %}{% for f in flow_def.fields %}
+<label for="{{ m.id }}-{{ f.name }}">{{ f.label }}</label>
+<input id="{{ m.id }}-{{ f.name }}" name="{{ f.name }}" value="{{ d|get:f.name|default_if_none:'' }}"{% if f.name in card.missing %} class="missing" aria-invalid="true"{% endif %}>
+{% endfor %}

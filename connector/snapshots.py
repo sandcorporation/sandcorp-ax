@@ -10,8 +10,8 @@ from django.db import transaction
 from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.errors import InvalidArgs
 
-from connector.models import Sheet, Snapshot, SnapshotRow
-from orders import reference
+from connector.models import Snapshot, SnapshotRow
+from intake import flows
 
 MAX_ROWS = 50_000
 MAX_BYTES = 5 * 1024 * 1024
@@ -38,7 +38,8 @@ def _rows(raw: object) -> list[tuple[int, str, dict[str, Any]]]:
 @transaction.atomic
 def receive(sheet: str, digest: str, raw_rows: object | None) -> Received:
     """`raw_rows` 가 None 이면 해시만 보낸 것 — 마지막 사본과 같을 때만 읽은 시각을 새로 한다."""
-    if sheet not in Sheet.values:
+    takers = flows.for_sheet(sheet)
+    if not takers:
         raise InvalidArgs(f"모르는 시트: {sheet}")
     if not digest or len(digest) > 64:
         raise InvalidArgs("digest 가 필요하다")
@@ -67,12 +68,12 @@ def receive(sheet: str, digest: str, raw_rows: object | None) -> Received:
         )
         for row, key, values in rows
     )
-    if sheet in (Sheet.CUSTOMERS, Sheet.PRODUCTS):
-        clean = [values | {"code": key} for _, key, values in rows if key and counts[key] == 1]
-        try:
-            reference.replace_part(sheet, clean)
-        except (KeyError, TypeError, ValueError) as e:  # 필요한 칸이 빠진 줄
-            raise InvalidArgs(f"{sheet} 줄에 빠진 칸이 있다: {e}") from e
+    clean = [values | {"code": key} for _, key, values in rows if key and counts[key] == 1]
+    try:
+        for flow in takers:
+            flow.on_snapshot(sheet, clean)
+    except (KeyError, TypeError, ValueError) as e:  # 필요한 칸이 빠진 줄
+        raise InvalidArgs(f"{sheet} 줄에 빠진 칸이 있다: {e}") from e
     return Received(snapshot, False, _mismatches(snapshot))
 
 

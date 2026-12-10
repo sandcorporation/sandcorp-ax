@@ -1,0 +1,158 @@
+"""확인함 틀의 일: 붙여넣기 → 건별 초안 → 확인·보류·버림·되살림 → 원장."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from statistics import median
+
+from django.contrib.auth.models import AbstractBaseUser
+from django.db import transaction
+from django.http import QueryDict
+from django.utils import timezone
+from sandcorp_kit.core.clock import now
+
+from intake import flows
+from intake.models import Handoff, LedgerEntry, Message, Paste
+
+
+class AlreadyDecided(Exception):
+    pass
+
+
+@transaction.atomic
+def receive_paste(text: str, by: AbstractBaseUser) -> Paste:
+    """문맥 테넌트의 흐름이 글을 건마다 나눠 초안을 만든다."""
+    flow = flows.current()
+    paste = Paste.objects.create(text=text, pasted_by_id=by.pk, flow=flow.key)
+    made = flow.drafts(text, timezone.localdate(paste.pasted_at).isoformat())
+    for i, (original, draft) in enumerate(made):
+        Message.objects.create(paste=paste, position=i, text=original, draft=draft)
+    LedgerEntry.objects.create(
+        at=paste.pasted_at,
+        action=LedgerEntry.Action.PASTED,
+        actor_id=by.pk,
+        paste=paste,
+        data={"chars": len(text), "messages": len(made)},
+    )
+    return paste
+
+
+@transaction.atomic
+def confirm(message_id: str, post: QueryDict, by: AbstractBaseUser) -> flows.Confirmed:
+    """확인: 빈 칸이 있으면 흐름이 `flows.Missing` 을 낸다."""
+    message = Message.objects.select_for_update().select_related("paste").get(pk=message_id)
+    if message.state not in Message.OPEN:
+        raise AlreadyDecided(message.state)
+    result = flows.of(message).confirm(message, post, by)
+    message.state, message.decided_at, message.decided_by_id = (
+        Message.State.CONFIRMED,
+        now(),
+        by.pk,
+    )
+    message.save()
+    for h in result.handoffs:
+        Handoff.objects.create(
+            message=message, at=message.decided_at, to=h.to, customer=h.customer,
+            text=h.text, reason=h.reason,
+        )  # fmt: skip
+    LedgerEntry.objects.create(
+        at=message.decided_at,
+        action=LedgerEntry.Action.CONFIRMED,
+        actor_id=by.pk,
+        paste_id=message.paste_id,
+        message=message,
+        data={
+            **result.data,
+            "writes": result.writes,
+            "done": result.done,
+            "handoffs": [{"to": h.to, "reason": h.reason} for h in result.handoffs],
+        },
+    )
+    return result
+
+
+def _step(
+    message_id: str,
+    by: AbstractBaseUser,
+    *,
+    from_: tuple[str, ...],
+    to: str,
+    action: str,
+) -> None:
+    message = Message.objects.select_for_update().get(pk=message_id)
+    if message.state not in from_:
+        raise AlreadyDecided(message.state)
+    decided = to in (Message.State.CONFIRMED, Message.State.SKIPPED)
+    message.state = to
+    message.decided_at, message.decided_by_id = (now(), by.pk) if decided else (None, None)
+    message.save()
+    LedgerEntry.objects.create(
+        action=action, actor_id=by.pk, paste_id=message.paste_id, message=message
+    )
+
+
+@transaction.atomic
+def skip(message_id: str, by: AbstractBaseUser) -> None:
+    """버림 — 확인함에서 빠지고 묶음의 「버림 n」에서 되살릴 수 있다."""
+    _step(
+        message_id,
+        by,
+        from_=Message.OPEN,
+        to=Message.State.SKIPPED,
+        action=LedgerEntry.Action.SKIPPED,
+    )
+
+
+@transaction.atomic
+def hold(message_id: str, by: AbstractBaseUser) -> None:
+    """보류 — 확인함에 남아 나중에 확인한다."""
+    _step(
+        message_id,
+        by,
+        from_=(Message.State.PENDING,),
+        to=Message.State.HELD,
+        action=LedgerEntry.Action.HELD,
+    )
+
+
+@transaction.atomic
+def restore(message_id: str, by: AbstractBaseUser) -> None:
+    """버린 건을 확인함으로 되살린다."""
+    _step(
+        message_id,
+        by,
+        from_=(Message.State.SKIPPED,),
+        to=Message.State.PENDING,
+        action=LedgerEntry.Action.RESTORED,
+    )
+
+
+# ── 건당 확인 시간 ───────────────────────────────────────────────────────────────────────
+
+
+def seconds_per_message(paste: Paste) -> float | None:
+    """(붙여넣기 ~ 마지막 확인) ÷ 확인한 건수, 원장 시각으로.
+
+    버린 건은 세지 않고, 보류했던 건은 확인된 시점에 센다. 아직 남은 건이 있으면 None.
+    """
+    messages = list(paste.messages.exclude(state=Message.State.SKIPPED))
+    if not messages or any(m.state != Message.State.CONFIRMED for m in messages):
+        return None
+    pasted = LedgerEntry.objects.filter(paste=paste, action=LedgerEntry.Action.PASTED).first()
+    last = (
+        LedgerEntry.objects.filter(
+            paste=paste, action=LedgerEntry.Action.CONFIRMED, message__in=messages
+        )
+        .order_by("at")
+        .last()
+    )
+    if pasted is None or last is None:
+        return None
+    return (last.at - pasted.at).total_seconds() / len(messages)
+
+
+def median_seconds_per_message(pastes: Iterable[Paste] | None = None) -> float | None:
+    """문맥 테넌트의 다 끝난 묶음들(`pastes`, 기본 전부)의 건당 확인 시간 중앙값."""
+    chosen = Paste.objects.all() if pastes is None else pastes
+    values = [v for p in chosen if (v := seconds_per_message(p)) is not None]
+    return median(values) if values else None

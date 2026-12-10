@@ -162,3 +162,22 @@ def test_begin_before_write_only_for_current_owner(
     with use_clock(FixedClock(T0 + timedelta(minutes=3))):  # 쓰는 중 기한 지남 → 결과 모름
         again = _post(helper, "/helper/jobs/claim", {}).json()["jobs"][0]
         assert (again["attempt"], again["payload"]["resume"]) == (2, True)
+
+
+def test_begin_and_result_with_other_tenant_job_are_404(
+    two_tenants: tuple[Seat, Seat], idp: FakeIssuer
+) -> None:
+    a, b = two_tenants
+    _register(a, "pc-alpha")
+    _register(b, "pc-bravo")
+    with with_tenant(b.tenant):
+        theirs = jobs.create(Job.Kind.WRITE, {"sheet": "orders", "lines": []})
+    with use_clock(FixedClock(T0)):
+        got = _post(_helper(idp, "pc-bravo"), "/helper/jobs/claim", {}).json()["jobs"][0]
+        mine = _helper(idp, "pc-alpha")
+        body = {"attempt": got["attempt"]}
+        assert _post(mine, f"/helper/jobs/{theirs.id}/begin", body).status_code == 404
+        done = body | {"ok": True, "result": {"rows": 1}}
+        assert _post(mine, f"/helper/jobs/{theirs.id}/result", done).status_code == 404
+    with with_tenant(b.tenant):
+        assert Job.objects.get().status == "leased"  # B 의 일감은 그대로

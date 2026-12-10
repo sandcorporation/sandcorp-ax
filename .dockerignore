@@ -5,6 +5,7 @@
 !config
 !web
 !accounts
+!intake
 !orders
 !connector
 **/__pycache__

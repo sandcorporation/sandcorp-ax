@@ -1,24 +1,23 @@
-"""확인함의 일: 붙여넣기 → 건별 초안 → 확인(또는 넘김) → 원장."""
+"""주문 흐름의 일: 장부(엑셀 사본 + 확인 주문 줄), 초안 만들기·고치기, 확인 결과 저장."""
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
-from statistics import median
 from typing import Any
 
 from django.contrib.auth.models import AbstractBaseUser
-from django.db import transaction
 from django.utils import timezone
-from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.ids import new_ulid
 
 from connector import snapshots
-from connector.models import Sheet
+from intake import flows, printing
+from intake.models import Message, Paste
 from orders import parser, reference
-from orders.models import DispatchMark, Handoff, LedgerEntry, Message, OrderLine, Paste, UnitMemory
+from orders.models import OrderLine, UnitMemory
+
+SHEET = "orders"  # 엑셀 주문장부 — 어댑터 시트 키
 
 
 def _who(user: AbstractBaseUser) -> str:
@@ -27,7 +26,7 @@ def _who(user: AbstractBaseUser) -> str:
 
 def _line_row(x: OrderLine) -> parser.Row:
     return parser.Row(
-        id=x.id,
+        id=x.ref,
         received_at=x.received_on.isoformat(),
         at=x.at,
         by=x.by,
@@ -43,8 +42,6 @@ def _line_row(x: OrderLine) -> parser.Row:
         status=x.status,
         check=x.asked,
         note=x.note,
-        printed=x.printed,
-        alert=x.alert,
     )
 
 
@@ -88,23 +85,20 @@ def ledger() -> tuple[list[parser.Row], set[str]]:
     """해석기 장부와 엑셀 사본에서 온 줄 id.
 
     장부 = 엑셀 주문장부 사본(id 가 있는 줄) + 아직 사본에 없는 확인 주문 줄. 출력 여부와
-    「출력 뒤 변경」 표시는 엑셀이 아니라 여기서 남긴 값(배차 표시·확인 주문 줄)을 겹친다.
+    「출력 뒤 변경」 표시는 엑셀이 아니라 출력 틀(`intake.printing`)에 남긴 값을 겹친다.
     """
     rows: dict[str, parser.Row] = {}
-    for key, values in snapshots.rows(Sheet.ORDERS):
+    for key, values in snapshots.rows(SHEET):
         row = _sheet_row(key, values)
         if row is not None:
             rows.setdefault(key, row)
     sheet = set(rows)
     for line in OrderLine.objects.all():
-        if line.id in rows:
-            rows[line.id].printed = line.printed
-            rows[line.id].alert = line.alert
-        else:
-            rows[line.id] = _line_row(line)
-    printed = DispatchMark.objects.filter(line_id__in=list(rows), printed_at__isnull=False)
-    for line_id in printed.values_list("line_id", flat=True):
+        rows.setdefault(line.ref, _line_row(line))
+    for line_id in printing.printed(rows):
         rows[line_id].printed = True
+    for line_id, text in printing.changes(rows).items():
+        rows[line_id].alert = text
     return list(rows.values()), sheet
 
 
@@ -116,32 +110,17 @@ def unit_memory() -> dict[str, parser.UnitMemo]:
     return {m.key: parser.UnitMemo(m.unit, m.ratio) for m in UnitMemory.objects.all()}
 
 
-def drafts(paste: Paste) -> list[parser.Draft]:
+def parse(text: str, today: str) -> list[parser.Draft]:
     """붙여넣은 글을 메시지별로 나눠 문맥 테넌트의 기준 자료로 초안을 만든다."""
     ref, rows, memory = reference.current(), ledger_rows(), unit_memory()
-    today = timezone.localdate(paste.pasted_at).isoformat()
     return [
         parser.parse(ref, part, today=today, ledger=rows, unit_memory=memory)
-        for part in parser.split_paste(paste.text)
+        for part in parser.split_paste(text)
     ]
 
 
-@transaction.atomic
-def receive_paste(text: str, by: AbstractBaseUser) -> Paste:
-    paste = Paste.objects.create(text=text, pasted_by_id=by.pk)
-    made = drafts(paste)
-    for i, draft in enumerate(made):
-        Message.objects.create(
-            paste=paste, position=i, text=draft.original, draft=parser.draft_to_dict(draft)
-        )
-    LedgerEntry.objects.create(
-        at=paste.pasted_at,
-        action=LedgerEntry.Action.PASTED,
-        actor_id=by.pk,
-        paste=paste,
-        data={"chars": len(text), "messages": len(made)},
-    )
-    return paste
+def drafts(paste: Paste) -> list[parser.Draft]:
+    return parse(paste.text, timezone.localdate(paste.pasted_at).isoformat())
 
 
 # ── 확인 ─────────────────────────────────────────────────────────────────────────────────
@@ -167,10 +146,6 @@ class Edits:
     dup_ok: dict[int, list[str]]
 
 
-class AlreadyDecided(Exception):
-    pass
-
-
 def current_draft(message: Message) -> parser.Draft:
     """저장한 초안에 지금의 장부(확인한 주문)을 다시 맞춘다."""
     ref, rows = reference.current(), ledger_rows()
@@ -182,6 +157,7 @@ def current_draft(message: Message) -> parser.Draft:
 
 def apply_edits(draft: parser.Draft, edits: Edits) -> parser.Draft:
     ref, rows = reference.current(), ledger_rows()
+    known = {r.id for r in rows}  # 폼이 보낸 줄 id 는 이 테넌트 장부에 있는 것만
     if edits.kind != draft.kind:
         parser.set_kind(ref, draft, edits.kind, rows)
     if edits.customer != draft.customer.code:
@@ -195,12 +171,12 @@ def apply_edits(draft: parser.Draft, edits: Edits) -> parser.Draft:
             if line.qty_raw is not None:
                 parser.apply_unit(ref, line, draft)
         line.qty, line.unit = edit.qty, edit.unit or None
-        line.dup_ok = edits.dup_ok.get(i, [])
+        line.dup_ok = [x for x in edits.dup_ok.get(i, []) if x in known]
     if edits.lines:
         draft.lines = draft.lines[: len(edits.lines)]
     draft.delivery_date = edits.delivery_date
     draft.note = edits.note
-    draft.selected_links = edits.selected_links
+    draft.selected_links = [x for x in edits.selected_links if x in known]
     return draft
 
 
@@ -225,21 +201,15 @@ def _save(row: parser.Row, message: Message) -> OrderLine:
         "status": row.status,
         "note": row.note[:500],
         "asked": row.check[:1000],
-        "printed": row.printed,
-        "alert": row.alert,
     }
     line, _ = OrderLine.objects.update_or_create(
-        id=row.id, defaults=fields, create_defaults={**fields, "message": message}
+        ref=row.id, defaults=fields, create_defaults={**fields, "message": message}
     )
     return line
 
 
-@transaction.atomic
-def confirm(message_id: str, edits: Edits, by: AbstractBaseUser) -> list[str]:
-    """확인: 빈 칸이 있으면 `parser.MissingFields`. 돌려주는 값은 한 일 목록."""
-    message = Message.objects.select_for_update().get(pk=message_id)
-    if message.state not in Message.OPEN:
-        raise AlreadyDecided(message.state)
+def confirm(message: Message, edits: Edits, by: AbstractBaseUser) -> flows.Confirmed:
+    """확인: 빈 칸이 있으면 `parser.MissingFields`. 더하거나 고친 줄을 저장한다."""
     ref, rows = reference.current(), ledger_rows()
     draft = apply_edits(current_draft(message), edits)
     message.draft = parser.draft_to_dict(draft)
@@ -248,124 +218,23 @@ def confirm(message_id: str, edits: Edits, by: AbstractBaseUser) -> list[str]:
     added: list[str] = []
     for row in result.added:
         row.id = new_ulid()
-        added.append(_save(row, message).id)
+        added.append(_save(row, message).ref)
     for row in result.changed:
         _save(row, message)
-    message.state, message.decided_at, message.decided_by_id = (
-        Message.State.CONFIRMED,
-        now(),
-        by.pk,
-    )
-    message.save()
+    for row in [*result.added, *result.changed]:
+        if row.alert:
+            printing.mark_changed(row.id, row.alert)
     for key, memo in result.state.unit_memory.items():
         if state.unit_memory.get(key) != memo:
             UnitMemory.objects.update_or_create(
                 key=key, defaults={"unit": memo.unit, "ratio": float(memo.ratio)}
             )
-    for h in result.state.handoffs:
-        Handoff.objects.create(
-            message=message, at=message.decided_at, to=h.to, customer=h.customer,
-            text=h.text, reason=h.reason,
-        )  # fmt: skip
-    LedgerEntry.objects.create(
-        at=message.decided_at,
-        action=LedgerEntry.Action.CONFIRMED,
-        actor_id=by.pk,
-        paste_id=message.paste_id,
-        message=message,
-        data={
-            "kind": draft.kind,
-            "added": added,
-            "changed": [r.id for r in result.changed],
-            "done": result.done,
-            "handoffs": [{"to": h.to, "reason": h.reason} for h in result.state.handoffs],
-        },
+    changed = [r.id for r in result.changed]
+    return flows.Confirmed(
+        data={"kind": draft.kind, "added": added, "changed": changed},
+        writes=[*added, *changed],
+        handoffs=[
+            flows.HandoffNote(h.to, h.customer, h.text, h.reason) for h in result.state.handoffs
+        ],
+        done=result.done,
     )
-    return result.done
-
-
-def _step(
-    message_id: str,
-    by: AbstractBaseUser,
-    *,
-    from_: tuple[str, ...],
-    to: str,
-    action: str,
-) -> None:
-    message = Message.objects.select_for_update().get(pk=message_id)
-    if message.state not in from_:
-        raise AlreadyDecided(message.state)
-    decided = to in (Message.State.CONFIRMED, Message.State.SKIPPED)
-    message.state = to
-    message.decided_at, message.decided_by_id = (now(), by.pk) if decided else (None, None)
-    message.save()
-    LedgerEntry.objects.create(
-        action=action, actor_id=by.pk, paste_id=message.paste_id, message=message
-    )
-
-
-@transaction.atomic
-def skip(message_id: str, by: AbstractBaseUser) -> None:
-    """버림 — 확인함에서 빠지고 묶음의 「버림 n」에서 되살릴 수 있다."""
-    _step(
-        message_id,
-        by,
-        from_=Message.OPEN,
-        to=Message.State.SKIPPED,
-        action=LedgerEntry.Action.SKIPPED,
-    )
-
-
-@transaction.atomic
-def hold(message_id: str, by: AbstractBaseUser) -> None:
-    """보류 — 확인함에 남아 나중에 확인한다."""
-    _step(
-        message_id,
-        by,
-        from_=(Message.State.PENDING,),
-        to=Message.State.HELD,
-        action=LedgerEntry.Action.HELD,
-    )
-
-
-@transaction.atomic
-def restore(message_id: str, by: AbstractBaseUser) -> None:
-    """버린 건을 확인함으로 되살린다."""
-    _step(
-        message_id,
-        by,
-        from_=(Message.State.SKIPPED,),
-        to=Message.State.PENDING,
-        action=LedgerEntry.Action.RESTORED,
-    )
-
-
-# ── 건당 확인 시간 ───────────────────────────────────────────────────────────────────────
-
-
-def seconds_per_message(paste: Paste) -> float | None:
-    """(붙여넣기 ~ 마지막 확인) ÷ 확인한 건수, 원장 시각으로.
-
-    버린 건은 세지 않고, 보류했던 건은 확인된 시점에 센다. 아직 남은 건이 있으면 None.
-    """
-    messages = list(paste.messages.exclude(state=Message.State.SKIPPED))
-    if not messages or any(m.state != Message.State.CONFIRMED for m in messages):
-        return None
-    pasted = LedgerEntry.objects.filter(paste=paste, action=LedgerEntry.Action.PASTED).first()
-    last = (
-        LedgerEntry.objects.filter(
-            paste=paste, action=LedgerEntry.Action.CONFIRMED, message__in=messages
-        )
-        .order_by("at")
-        .last()
-    )
-    if pasted is None or last is None:
-        return None
-    return (last.at - pasted.at).total_seconds() / len(messages)
-
-
-def median_seconds_per_message(pastes: Iterable[Paste] | None = None) -> float | None:
-    """문맥 테넌트의 다 끝난 묶음들(`pastes`, 기본 전부)의 건당 확인 시간 중앙값."""
-    chosen = Paste.objects.all() if pastes is None else pastes
-    values = [v for p in chosen if (v := seconds_per_message(p)) is not None]
-    return median(values) if values else None

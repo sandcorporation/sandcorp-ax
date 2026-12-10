@@ -1,0 +1,165 @@
+"""주문 접수 흐름: 확인함 틀(`intake`)에 꽂는 자리.
+
+초안 칸(거래처·품목·수량·배송일), 파서, 후보(거래처·품목·「저번 거」·중복·단가), 변경·취소,
+배송 문의 답, 엑셀 주문장부 쓰기 칸과 원래 줄(id) 찾기, 배차(출력)를 맡는다.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import Any
+
+from django.contrib.auth.base_user import AbstractBaseUser
+from django.http import QueryDict
+
+from intake import flows
+from intake.models import Message
+from orders import ai, dispatch, parser, reference, services
+from orders.models import OrderLine
+
+
+@dataclass(frozen=True)
+class Answer:
+    """배송 문의에 답할 정보(읽기 전용): 주문, 배송일, 회차."""
+
+    order: str
+    delivery: str
+    round: str
+
+
+def _number(raw: str) -> parser.Number | None:
+    try:
+        return parser.number(raw) if raw.strip() else None
+    except ValueError:
+        return None
+
+
+def edits(post: QueryDict) -> services.Edits:
+    """확인함에서 사람이 고른·고친 값."""
+    kind = post.get("kind", "other")
+    count = int(post.get("lines", "0") or 0)
+    return services.Edits(
+        kind=kind if kind in parser.KIND_LABEL else "other",  # type: ignore[arg-type]
+        customer=post.get("customer") or None,
+        lines=[
+            services.LineEdit(
+                code=post.get(f"code-{i}") or None,
+                qty=_number(str(post.get(f"qty-{i}", ""))),
+                unit=str(post.get(f"unit-{i}", "")).strip() or None,
+            )
+            for i in range(min(count, 20))
+        ],
+        delivery_date=str(post.get("delivery_date", "")),
+        note=str(post.get("note", "")).strip(),
+        selected_links=post.getlist("link"),
+        dup_ok={i: post.getlist(f"dup-{i}") for i in range(min(count, 20))},
+    )
+
+
+def _md(ymd: str) -> str:
+    return parser.md(ymd) if ymd else "—"
+
+
+def cells(line: OrderLine) -> dict[str, Any]:
+    """엑셀 주문장부 한 줄의 칸들(서버 칸 이름 → 값). 도우미 설정이 칸 이름을 열에 잇는다."""
+    qty = line.qty.normalize() if isinstance(line.qty, Decimal) else line.qty
+    return {
+        "id": line.ref,
+        "received_at": line.received_on.isoformat(),
+        "at": line.at,
+        "source": line.source,
+        "by": line.by,
+        "customer_code": line.customer_code,
+        "customer_name": line.customer_name,
+        "item_raw": line.item_raw,
+        "code": line.code,
+        "qty": str(qty),
+        "unit": line.unit,
+        "price": line.price,
+        "delivery_date": line.delivery_on.isoformat() if line.delivery_on else "",
+        "status": line.status,
+        "check": line.asked,
+        "note": line.note,
+    }
+
+
+class OrderFlow(flows.Flow):
+    key = "orders"
+    label = "주문 접수"
+    kinds = parser.KIND_LABEL
+    fields = (
+        flows.Field("customer", "거래처"),
+        flows.Field("item", "품목"),
+        flows.Field("qty", "수량"),
+    )
+    card_template = "orders/_card.html"
+    tabs = (
+        flows.Tab("orders:prices", "단가 확인", "prices"),
+        flows.Tab("orders:dispatch", "배차", "dispatch"),
+    )
+    sheets = {"customers": "거래처", "products": "품목", services.SHEET: "주문장부"}  # noqa: RUF012
+    write_sheet = services.SHEET
+
+    def drafts(self, text: str, today: str) -> list[tuple[str, dict[str, Any]]]:
+        return [(d.original, parser.draft_to_dict(d)) for d in services.parse(text, today)]
+
+    def page_context(self) -> dict[str, Any]:
+        return {"ref": reference.current()}
+
+    def cards(self, messages: Sequence[Message], failed: flows.Card | None) -> list[flows.Card]:
+        ref, rows = reference.current(), services.ledger_rows()
+        by_id = {r.id: r for r in rows}
+        picks = dispatch.picks()
+        out: list[flows.Card] = []
+        for message in messages:
+            if failed and failed.message.pk == message.pk:
+                card = failed
+            else:
+                card = flows.Card(message, services.current_draft(message))
+            draft: parser.Draft = card.draft
+            card.extra["duplicates"] = {
+                d.line: d.rows for d in parser.find_duplicates(ref, draft, rows)
+            }
+            if draft.kind == "inquiry":
+                card.extra["answers"] = [
+                    Answer(
+                        link.summary,
+                        _md(by_id[link.id].delivery_date),
+                        dispatch.round_of(by_id[link.id], picks) or "—",
+                    )
+                    for link in draft.links
+                    if link.id in by_id
+                ]
+            out.append(card)
+        return out
+
+    def failed_card(self, message: Message, post: QueryDict, error: flows.Missing) -> flows.Card:
+        draft = services.apply_edits(services.current_draft(message), edits(post))
+        return flows.Card(
+            message,
+            draft,
+            errors=[m["msg"] for m in error.missing],
+            missing={m["field"] for m in error.missing},
+        )
+
+    def confirm(self, message: Message, post: QueryDict, by: AbstractBaseUser) -> flows.Confirmed:
+        try:
+            return services.confirm(message, edits(post), by)
+        except parser.MissingFields as e:
+            raise flows.Missing([{"field": m["field"], "msg": m["msg"]} for m in e.missing]) from e
+
+    def write_rows(self, ids: Sequence[str]) -> list[dict[str, Any]]:
+        lines = OrderLine.objects.filter(ref__in=list(ids)).order_by("ref")
+        return [{"id": x.ref, "cells": cells(x)} for x in lines]
+
+    def on_snapshot(self, sheet: str, rows: list[dict[str, Any]]) -> None:
+        if sheet in ("customers", "products"):
+            reference.replace_part(sheet, rows)
+
+    def ai_ask(self, message: Message, skip: Iterable[str]) -> flows.AiAsk | None:
+        return ai.ask(parser.draft_from_dict(message.draft), skip)
+
+    def ai_found(self, ask: flows.AiAsk, answer: object) -> dict[str, Any]:
+        return ai.candidates(reference.current(), ask.wanted, answer)

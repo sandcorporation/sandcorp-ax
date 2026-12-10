@@ -9,8 +9,9 @@ from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat, assert_closed, assert_isolated
 from connector import snapshots
+from intake.models import LedgerEntry, Message, PrintMark, Printout
 from orders import dispatch, parser, reference
-from orders.models import LedgerEntry, Message, OrderLine, Printout
+from orders.models import OrderLine
 
 DATA = Path(__file__).parent / "data" / "reference.json"
 T0 = datetime(2026, 4, 14, 0, 0, tzinfo=UTC)
@@ -70,7 +71,7 @@ def test_round_sheets_print_and_reprint(two_tenants: tuple[Seat, Seat]) -> None:
         snapshots.receive("orders", "h", [{"row": 2, "id": "XL1", "values": SHEET_ROW}])
     _say(a, "[선우길] [오전 5:50] 상토 삼십포", timedelta())
     with with_tenant(a.tenant):
-        unwritten = OrderLine.objects.get().id
+        unwritten = OrderLine.objects.get().ref
 
     board = _board(a)
     assert 'aria-label="오전 주문"' in board and "박말순" in board  # 엑셀 회차 칸
@@ -83,10 +84,10 @@ def test_round_sheets_print_and_reprint(two_tenants: tuple[Seat, Seat]) -> None:
     assert "4/15 오전 배차표" in page and "박말순" in page and "선우길" not in page
     assert "이전 출력" not in page
     with with_tenant(a.tenant):
-        printed = LedgerEntry.objects.get(action=LedgerEntry.Action.DISPATCH_PRINTED)
+        printed = LedgerEntry.objects.get(action=LedgerEntry.Action.PRINTED)
         assert printed.at == T0 + timedelta(hours=1)  # 출력 시각이 원장에
         assert printed.data["lines"] == ["XL1"]
-        assert LedgerEntry.objects.get(action="round_set").data["rounds"] == {unwritten: "오후"}
+        assert LedgerEntry.objects.get(action="grouped").data["groups"] == {unwritten: "오후"}
     assert "오후 · 1건" in _board(a)
 
     _say(a, "[박말순] [오전 9:00] 석회고토 세포로 바꿔줘요", timedelta(hours=2))
@@ -103,8 +104,22 @@ def test_round_sheets_print_and_reprint(two_tenants: tuple[Seat, Seat]) -> None:
     assert_isolated(b, [f"dispatch/?day={SHIP}"], ["박말순", "선우길"])
     assert_closed(b, a, ["dispatch/", f"dispatch/{pk}/"])
     assert b.client.get(b.url(f"dispatch/{pk}/")).status_code == 404
+    assert b.client.post(b.url(f"dispatch/{pk}/"), {}).status_code == 404
     with with_tenant(b.tenant):
         assert not Printout.objects.exists()
+
+    with with_tenant(a.tenant):
+        refs = list(OrderLine.objects.values_list("ref", flat=True))
+        grouped = LedgerEntry.objects.filter(action="grouped").count()
+    rounds = {f"round-{x}": "오후" for x in refs}  # A 의 줄 id 를 B 가 보낸다
+    sheet = _post(b, timedelta(hours=4), **rounds, action="print:오후")
+    assert "박말순" not in b.client.get(sheet).content.decode()
+    with with_tenant(b.tenant):
+        assert Printout.objects.get().rows == []
+        assert not PrintMark.objects.exists()
+        assert not LedgerEntry.objects.filter(action="grouped").exists()
+    with with_tenant(a.tenant):
+        assert LedgerEntry.objects.filter(action="grouped").count() == grouped
 
 
 def test_round_of_prefers_pick_over_sheet_column() -> None:

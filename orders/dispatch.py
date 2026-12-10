@@ -9,12 +9,13 @@ from typing import Any
 
 from django.contrib.auth.models import AbstractBaseUser
 from django.db import transaction
-from sandcorp_kit.core.clock import now
 
+from intake import printing
+from intake.models import Printout
 from orders import parser, reference, services
-from orders.models import DispatchMark, LedgerEntry, OrderLine, Printout
 
-ROUNDS: tuple[str, ...] = tuple(DispatchMark.Round.values)
+FLOW = "orders"
+ROUNDS: tuple[str, ...] = ("오전", "오후")
 UNSET = ""
 
 
@@ -31,7 +32,7 @@ def round_of(row: parser.Row, picks: Mapping[str, str]) -> str:
 
 
 def picks() -> dict[str, str]:
-    return dict(DispatchMark.objects.exclude(round=UNSET).values_list("line_id", "round"))
+    return printing.groups()
 
 
 @dataclass(frozen=True)
@@ -51,7 +52,7 @@ class Board:
         return [x for x in self.lines if x.round == round_]
 
     def sections(self) -> list[tuple[str, list[Line], list[Printout]]]:
-        out = [(r, self.of(r), [p for p in self.printouts if p.round == r]) for r in ROUNDS]
+        out = [(r, self.of(r), [p for p in self.printouts if p.group == r]) for r in ROUNDS]
         return [*out, (UNSET, self.of(UNSET), [])]
 
 
@@ -63,7 +64,7 @@ def board(day: date) -> Board:
         Line(d, round_of(by_id[d["id"]], chosen), d["id"] not in sheet)
         for d in parser.dispatch_rows(reference.current(), rows, day.isoformat())
     ]
-    return Board(day, lines, list(Printout.objects.filter(day=day)))
+    return Board(day, lines, printing.of_day(FLOW, day))
 
 
 @transaction.atomic
@@ -75,14 +76,8 @@ def choose(day: date, choices: Mapping[str, str], by: AbstractBaseUser) -> int:
         if value not in (*ROUNDS, UNSET):
             raise NotARound(value)
         if line_id in current and current[line_id] != value:
-            DispatchMark.objects.update_or_create(line_id=line_id, defaults={"round": value})
             changed[line_id] = value
-    if changed:
-        LedgerEntry.objects.create(
-            action=LedgerEntry.Action.ROUND_SET,
-            actor_id=by.pk,
-            data={"day": day.isoformat(), "rounds": changed},
-        )
+    printing.set_groups(FLOW, day, changed, by)
     return len(changed)
 
 
@@ -91,23 +86,12 @@ def print_round(day: date, round_: str, by: AbstractBaseUser) -> Printout:
     """출력: 실린 줄에 출력 표시, 「출력 뒤 변경」 표시를 지우고 출력 시각을 원장에."""
     if round_ not in ROUNDS:
         raise NotARound(round_)
-    at = now()
     lines = board(day).of(round_)
     ids = [x.row["id"] for x in lines]
     rows: list[dict[str, Any]] = [{**x.row, "unwritten": x.unwritten} for x in lines]
-    printout = Printout.objects.create(day=day, round=round_, at=at, by_id=by.pk, rows=rows)
-    for line_id in ids:
-        DispatchMark.objects.update_or_create(line_id=line_id, defaults={"printed_at": at})
-    OrderLine.objects.filter(pk__in=ids).update(printed=True, alert="")
-    LedgerEntry.objects.create(
-        at=at,
-        action=LedgerEntry.Action.DISPATCH_PRINTED,
-        actor_id=by.pk,
-        data={"day": day.isoformat(), "round": round_, "printout": printout.pk, "lines": ids},
-    )
-    return printout
+    return printing.print_group(FLOW, day, round_, ids, rows, by)
 
 
 def earlier(printout: Printout) -> Sequence[Printout]:
     """같은 배송일·회차의 앞선 출력(최근 것부터)."""
-    return list(Printout.objects.filter(day=printout.day, round=printout.round, at__lt=printout.at))
+    return printing.earlier(printout)

@@ -7,7 +7,7 @@ from sandcorp_kit.core.clock import FixedClock, use_clock
 from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat, assert_closed, assert_isolated
-from orders.models import LedgerEntry, Paste
+from intake.models import LedgerEntry, Paste
 
 AT = datetime(2026, 4, 14, 5, 52, tzinfo=UTC)
 SCREENS = ["", "api/pastes"]

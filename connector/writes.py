@@ -1,12 +1,11 @@
-"""확인한 주문을 엑셀에 쓰기: 일감 만들기, 결과 따라가기, 다시 보내기, 「엑셀에 직접 넣음」.
+"""확인한 건을 엑셀에 쓰기: 일감 만들기, 결과 따라가기, 다시 보내기, 「엑셀에 직접 넣음」.
 
-줄 id 는 확인 때 서버가 만든 `OrderLine.id` 다. 일감 하나가 주문의 줄들을 함께 쓴다.
-「직접 넣음」은 직원 누구나 할 수 있고 원장에 남으며 되돌릴 수 없다.
+쓸 줄(id·칸)과 시트는 건의 흐름이 정한다(`Flow.write_rows`). 일감 하나가 건 하나의 줄들을 함께
+쓴다. 「직접 넣음」은 직원 누구나 할 수 있고 원장에 남으며 되돌릴 수 없다.
 """
 
 from __future__ import annotations
 
-from decimal import Decimal
 from typing import Any
 
 from django.contrib.auth.base_user import AbstractBaseUser
@@ -15,8 +14,9 @@ from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.errors import Conflict
 
 from connector import jobs
-from connector.models import Job, Sheet, Write
-from orders.models import LedgerEntry, Message, OrderLine
+from connector.models import Job, Write
+from intake import flows
+from intake.models import LedgerEntry, Message
 
 W = Write.Status
 
@@ -28,51 +28,31 @@ class StillWriting(Conflict):
 
 
 class NotOpen(Conflict):
-    """이미 완료됐거나 직접 넣음으로 닫힌 주문."""
+    """이미 완료됐거나 직접 넣음으로 닫힌 건."""
 
     code = "write_not_open"
 
 
-def cells(line: OrderLine) -> dict[str, Any]:
-    """엑셀 주문장부 한 줄의 칸들(서버 칸 이름 → 값). 도우미 설정이 칸 이름을 열에 잇는다."""
-    qty = line.qty.normalize() if isinstance(line.qty, Decimal) else line.qty
-    return {
-        "id": line.id,
-        "received_at": line.received_on.isoformat(),
-        "at": line.at,
-        "source": line.source,
-        "by": line.by,
-        "customer_code": line.customer_code,
-        "customer_name": line.customer_name,
-        "item_raw": line.item_raw,
-        "code": line.code,
-        "qty": str(qty),
-        "unit": line.unit,
-        "price": line.price,
-        "delivery_date": line.delivery_on.isoformat() if line.delivery_on else "",
-        "status": line.status,
-        "check": line.asked,
-        "note": line.note,
-    }
-
-
-def _job(line_ids: list[str]) -> Job:
-    lines = OrderLine.objects.filter(pk__in=line_ids).order_by("id")
-    payload = [{"id": x.id, "cells": cells(x)} for x in lines]
-    return jobs.create(Job.Kind.WRITE, {"sheet": Sheet.ORDERS.value, "lines": payload})
+def _job(flow: flows.Flow, ids: list[str]) -> Job:
+    payload = {"sheet": flow.write_sheet, "lines": flow.write_rows(ids)}
+    return jobs.create(Job.Kind.WRITE, payload)
 
 
 def enqueue(message_id: str) -> Write | None:
-    """확인 직후: 그 확인이 더하거나 고친 줄을 쓰는 일감 하나."""
+    """확인 직후: 그 확인이 쓰라고 한 줄들(원장 확인 줄의 `writes`)을 쓰는 일감 하나."""
     entry = (
         LedgerEntry.objects.filter(message_id=message_id, action=LedgerEntry.Action.CONFIRMED)
+        .select_related("message__paste")
         .order_by("-at")
         .first()
     )
-    line_ids = [*entry.data.get("added", []), *entry.data.get("changed", [])] if entry else []
-    if not line_ids:
+    ids = list(entry.data.get("writes", [])) if entry else []
+    if entry is None or entry.message is None or not ids:
         return None
-    return Write.objects.create(message_id=message_id, job=_job(line_ids), lines=line_ids)
+    flow = flows.of(entry.message)
+    if not flow.write_sheet:
+        return None
+    return Write.objects.create(message_id=message_id, job=_job(flow, ids), lines=ids)
 
 
 def _ledger(write: Write, action: str, by: AbstractBaseUser | None, **data: Any) -> None:
@@ -87,14 +67,14 @@ def _ledger(write: Write, action: str, by: AbstractBaseUser | None, **data: Any)
 
 
 ON_JOB = {
-    Job.Status.DONE: (W.DONE, LedgerEntry.Action.EXCEL_DONE),
-    Job.Status.FAILED: (W.FAILED, LedgerEntry.Action.EXCEL_FAILED),
-    Job.Status.MISMATCH: (W.MISMATCH, LedgerEntry.Action.EXCEL_MISMATCH),
+    Job.Status.DONE: (W.DONE, LedgerEntry.Action.WRITE_DONE),
+    Job.Status.FAILED: (W.FAILED, LedgerEntry.Action.WRITE_FAILED),
+    Job.Status.MISMATCH: (W.MISMATCH, LedgerEntry.Action.WRITE_MISMATCH),
 }
 
 
 def follow(job: Job) -> None:
-    """쓰기 일감이 끝났을 때 주문의 쓰기 상태를 따라 바꾸고 원장에 남긴다."""
+    """쓰기 일감이 끝났을 때 건의 쓰기 상태를 따라 바꾸고 원장에 남긴다."""
     if job.status not in ON_JOB:
         return
     status, action = ON_JOB[Job.Status(job.status)]
@@ -107,7 +87,12 @@ def follow(job: Job) -> None:
 
 
 def _open_write(message_id: str, allowed: tuple[str, ...]) -> Write:
-    write = Write.objects.select_for_update().filter(message_id=message_id).first()
+    write = (
+        Write.objects.select_for_update()
+        .select_related("message__paste")
+        .filter(message_id=message_id)
+        .first()
+    )
     if write is None or write.status not in allowed:
         raise NotOpen("다시 보내거나 닫을 수 있는 쓰기가 아니다")
     return write
@@ -116,9 +101,10 @@ def _open_write(message_id: str, allowed: tuple[str, ...]) -> Write:
 @transaction.atomic
 def resend(message_id: str, by: AbstractBaseUser) -> Write:
     write = _open_write(message_id, (W.FAILED, W.MISMATCH))
-    write.job, write.status, write.updated_at = _job(write.lines), W.WAITING, now()
+    flow = flows.of(write.message)
+    write.job, write.status, write.updated_at = _job(flow, write.lines), W.WAITING, now()
     write.save(update_fields=["job", "status", "updated_at"])
-    _ledger(write, LedgerEntry.Action.EXCEL_RESENT, by)
+    _ledger(write, LedgerEntry.Action.WRITE_RESENT, by)
     return write
 
 
@@ -130,7 +116,7 @@ def manual(message_id: str, by: AbstractBaseUser) -> Write:
         raise StillWriting("도우미가 쓰는 중입니다. 결과를 기다립니다.")
     write.status, write.updated_at = W.MANUAL, now()
     write.save(update_fields=["status", "updated_at"])
-    _ledger(write, LedgerEntry.Action.EXCEL_MANUAL, by)
+    _ledger(write, LedgerEntry.Action.WRITE_MANUAL, by)
     return write
 
 

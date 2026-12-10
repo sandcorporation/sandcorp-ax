@@ -7,7 +7,7 @@ from django.test import Client
 from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat
-from orders.models import FlowSettings
+from intake.models import FlowSettings
 
 
 def _operator() -> Client:

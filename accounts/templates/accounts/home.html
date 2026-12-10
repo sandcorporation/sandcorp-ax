@@ -5,7 +5,7 @@
 <p><a href="{{ login_url|default:'/kit/auth/social/sandcorp/start/' }}">로그인</a></p>
 {% else %}
 {% if tenants %}
-<ul>{% for t in tenants %}<li><a href="{% url 'orders:inbox' slug=t.slug %}">{{ t.name }}</a></li>{% endfor %}</ul>
+<ul>{% for t in tenants %}<li><a href="{% url 'intake:inbox' slug=t.slug %}">{{ t.name }}</a></li>{% endfor %}</ul>
 {% else %}
 <p>들어갈 수 있는 고객사가 없습니다.</p>
 {% endif %}

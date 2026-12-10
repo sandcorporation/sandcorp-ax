@@ -13,8 +13,9 @@ from accounts.testing import Seat
 from axhelper.excel import FakeExcel, SheetMap
 from axhelper.loop import Helper
 from connector.fake_helper import LocalServer
+from intake.models import Message
 from orders import reference
-from orders.models import Message, OrderLine
+from orders.models import OrderLine
 
 DATA = Path(__file__).parents[2] / "orders" / "tests" / "data" / "reference.json"
 T0 = datetime(2026, 4, 14, 0, 0, tzinfo=UTC)
@@ -80,7 +81,7 @@ def test_change_fixes_the_written_row(two_tenants: tuple[Seat, Seat]) -> None:
     assert sorted(rows) == [1, 2]  # 줄 수 그대로
     assert (rows[2]["A"], rows[2]["F"], rows[2]["I"]) == ("XL1", "3", "기사 갑")
     with with_tenant(a.tenant):
-        assert list(OrderLine.objects.values_list("id", "qty")) == [("XL1", Decimal(3))]
+        assert list(OrderLine.objects.values_list("ref", "qty")) == [("XL1", Decimal(3))]
     with with_tenant(b.tenant):
         assert not OrderLine.objects.exists()
 
@@ -92,7 +93,7 @@ def test_cancel_of_unwritten_confirmed_order(two_tenants: tuple[Seat, Seat]) -> 
     cancel = _say(a, "[박말순] [오전 9:00] 석회고토 취소해주세요", timedelta(minutes=1))
     assert cancel.draft["kind"] == "cancel"
     with with_tenant(a.tenant):
-        ((line_id, status),) = OrderLine.objects.values_list("id", "status")
+        ((line_id, status),) = OrderLine.objects.values_list("ref", "status")
     assert status == "취소"  # 새 주문이 아니라 원래 줄
 
     excel = FakeExcel({"주문장부": {1: HEADER}})
@@ -101,3 +102,57 @@ def test_cancel_of_unwritten_confirmed_order(two_tenants: tuple[Seat, Seat]) -> 
     rows = excel.saved["주문장부"]
     assert sorted(rows) == [1, 2]
     assert (rows[2]["A"], rows[2]["H"]) == (line_id, "취소")
+
+
+def test_same_excel_id_in_two_tenants_blocks_neither(two_tenants: tuple[Seat, Seat]) -> None:
+    """줄 키는 서버가 만든다. 고객 엑셀 id 는 (테넌트, 시트) 안에서만 겹치지 않으면 된다."""
+    for n, seat in enumerate(two_tenants):
+        _setup(seat)
+        excel = FakeExcel(
+            {"주문장부": {1: HEADER, 2: {"A": "XL1", "B": "2026-04-13", "C": "C001", "D": "박말순",
+                                        "E": "F04", "F": 5, "G": "포", "H": "정상"}}}
+        )  # fmt: skip
+        helper = Helper(LocalServer(seat.tenant), excel, {"orders": ORDERS})
+        with use_clock(FixedClock(T0)):
+            helper.send_snapshots()
+        _say(seat, "[박말순] [오전 9:00] 석회고토 세포로 바꿔줘요", timedelta(minutes=1 + n))
+        with use_clock(FixedClock(T0 + timedelta(minutes=5))):
+            assert helper.tick() == 1
+        assert excel.saved["주문장부"][2]["F"] == "3"
+    for seat in two_tenants:
+        with with_tenant(seat.tenant):
+            ((ref, qty, pk),) = OrderLine.objects.values_list("ref", "qty", "id")
+            assert (ref, qty, len(pk)) == ("XL1", Decimal(3), 26)
+
+
+def test_link_and_dup_fields_with_other_tenant_ids_touch_nothing(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    a, b = two_tenants
+    _setup(a)
+    _setup(b)
+    _say(a, "[박말순] [오전 7:00] 석회고토 다섯포", timedelta())
+    with with_tenant(a.tenant):
+        ((theirs, before),) = OrderLine.objects.values_list("ref", "qty")
+    with use_clock(FixedClock(T0 + timedelta(minutes=1))):
+        line = "[박말순] [오전 9:00] 석회고토 세포로 바꿔줘요"
+        assert b.client.post(b.url(), {"text": DAY + line}).status_code == 303
+    with with_tenant(b.tenant):
+        m = Message.objects.get()
+    d = m.draft
+    form: dict[str, Any] = {
+        "kind": d["kind"],
+        "customer": d["customer"]["code"],
+        "lines": str(len(d["lines"])),
+        "delivery_date": d["delivery_date"],
+        "note": d["note"],
+        "link": [theirs],  # A 의 줄 id
+        "dup-0": [theirs],
+    }
+    for i, x in enumerate(d["lines"]):
+        form |= {f"code-{i}": x["code"], f"qty-{i}": str(x["qty"]), f"unit-{i}": x["unit"]}
+    assert b.client.post(b.url(f"m/{m.id}/"), form).status_code == 400  # 고를 기존 주문이 없다
+    with with_tenant(a.tenant):
+        assert OrderLine.objects.values_list("ref", "qty").get() == (theirs, before)
+    with with_tenant(b.tenant):
+        assert not OrderLine.objects.filter(ref=theirs).exists()

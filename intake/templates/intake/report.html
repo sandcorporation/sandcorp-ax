@@ -1,6 +1,6 @@
 {% extends "web/base.html" %}
 {% block title %}보고서 · {{ tenant.name }} · AX{% endblock %}
-{% block nav %}{% include "orders/_tabs.html" with tab="report" %}{% endblock %}
+{% block nav %}{% include "intake/_tabs.html" with tab="report" %}{% endblock %}
 {% block head %}
 <style>
 .month { display:flex; flex-wrap:wrap; gap:.5rem; align-items:flex-end; margin:0 0 1rem; }
@@ -17,6 +17,6 @@ dd small { font-weight:400; color:var(--muted); }
 <div><label for="month">달</label><input type="month" id="month" name="month" value="{{ r.month|date:'Y-m' }}"></div>
 <button type="submit" class="plain">보기</button>
 </form>
-{% include "orders/_report_numbers.html" %}
-<p><a href="{% url 'orders:report_pdf' slug=tenant.slug %}?month={{ r.month|date:'Y-m' }}">PDF 받기</a></p>
+{% include "intake/_report_numbers.html" %}
+<p><a href="{% url 'intake:report_pdf' slug=tenant.slug %}?month={{ r.month|date:'Y-m' }}">PDF 받기</a></p>
 {% endblock %}

@@ -21,8 +21,9 @@ from axhelper.loop import Helper
 from connector import snapshots
 from connector.fake_helper import Disabled, LocalServer
 from connector.models import Job, SnapshotRow, Write
+from intake.models import LedgerEntry, Message
 from orders import reference
-from orders.models import LedgerEntry, Message, OrderLine
+from orders.models import OrderLine
 
 DATA = Path(__file__).parents[2] / "orders" / "tests" / "data" / "reference.json"
 T0 = datetime(2026, 4, 14, 0, 0, tzinfo=UTC)
@@ -83,14 +84,18 @@ def _write(seat: Seat) -> Write:
 
 def _actions(seat: Seat) -> list[str]:
     with with_tenant(seat.tenant):
-        return [a for a in LedgerEntry.objects.values_list("action", flat=True) if "excel" in a]
+        return [
+            a
+            for a in LedgerEntry.objects.values_list("action", flat=True)
+            if a.startswith("write_")
+        ]
 
 
 def test_confirm_writes_two_lines_saves_and_verifies(two_tenants: tuple[Seat, Seat]) -> None:
     a, b = two_tenants
     _confirmed(a)
     with with_tenant(a.tenant):
-        ids = sorted(OrderLine.objects.values_list("id", flat=True))
+        ids = sorted(OrderLine.objects.values_list("ref", flat=True))
     assert len(ids) == 2  # 품목 둘 → 줄 둘·id 둘
 
     excel = _book()
@@ -111,7 +116,7 @@ def test_confirm_writes_two_lines_saves_and_verifies(two_tenants: tuple[Seat, Se
     write = _write(a)
     assert (write.status, write.job.status) == ("done", "done")
     assert set(write.job.result["lines"]) == set(ids)
-    assert _actions(a) == ["excel_done"]
+    assert _actions(a) == ["write_done"]
     with with_tenant(a.tenant):
         assert snapshots.mismatch_count() == 0
         keys = set(SnapshotRow.objects.values_list("key", flat=True))
@@ -167,7 +172,7 @@ def test_manual_close_races_with_helper(two_tenants: tuple[Seat, Seat]) -> None:
     write = _write(a)
     assert (write.status, write.job.status) == ("manual", "closed")
     with with_tenant(a.tenant):
-        entry = LedgerEntry.objects.get(action="excel_manual")
+        entry = LedgerEntry.objects.get(action="write_manual")
         assert entry.actor_id == a.user.pk and entry.message_id == m.id
     page = a.client.get(a.url()).content.decode()
     assert "엑셀 직접 넣음" in page and "엑셀에 직접 넣음</button>" not in page
@@ -202,7 +207,7 @@ def test_busy_waits_save_failure_is_not_done(two_tenants: tuple[Seat, Seat]) -> 
         assert (excel.puts, _write(a).status) == (0, "waiting")
         excel.read_only, excel.save_fails = False, True
         helper.tick()
-    assert _write(a).status == "failed" and _actions(a) == ["excel_failed"]
+    assert _write(a).status == "failed" and _actions(a) == ["write_failed"]
     with with_tenant(a.tenant):  # 채운 id 를 저장하지 못했으니 사본에 싣지 않는다
         assert SnapshotRow.objects.get(row=2).key == ""
 
@@ -214,7 +219,7 @@ def test_busy_waits_save_failure_is_not_done(two_tenants: tuple[Seat, Seat]) -> 
     with use_clock(FixedClock(T0 + timedelta(minutes=2))):
         assert helper.tick() == 1
     assert _write(a).status == "done"
-    assert _actions(a) == ["excel_failed", "excel_resent", "excel_done"]
+    assert _actions(a) == ["write_failed", "write_resent", "write_done"]
 
 
 def test_fake_helper_writes_xlsx_and_is_off_in_production(

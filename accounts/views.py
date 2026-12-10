@@ -10,7 +10,7 @@ from sandcorp_kit.core.models import Tenant
 from accounts import members
 from accounts.access import member_page, operator_page
 from accounts.models import Invite
-from orders.ops import flow_summary
+from intake.ops import flow_summary
 
 
 def home(request: HttpRequest) -> HttpResponse:
@@ -20,7 +20,7 @@ def home(request: HttpRequest) -> HttpResponse:
     members.accept_pending(user)
     tenants = members.active_tenants(user)
     if len(tenants) == 1 and not user.is_staff:
-        return redirect("orders:inbox", slug=tenants[0].slug)
+        return redirect("intake:inbox", slug=tenants[0].slug)
     return render(request, "accounts/home.html", {"tenants": tenants})
 
 

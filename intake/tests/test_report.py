@@ -20,10 +20,11 @@ from sandcorp_kit.documents import render
 from accounts.testing import Seat, assert_closed, assert_isolated, seat
 from connector import clients
 from connector.testing import HELPER_IDP
-from orders import reference, report
-from orders.models import LedgerEntry, Message
+from intake import report
+from intake.models import LedgerEntry, Message
+from orders import reference
 
-DATA = Path(__file__).parent / "data" / "reference.json"
+DATA = Path(__file__).parents[2] / "orders" / "tests" / "data" / "reference.json"
 T0 = datetime(2026, 4, 14, 0, 0, tzinfo=UTC)
 APRIL = date(2026, 4, 1)
 DAY = "--------------- 2026년 4월 14일 화요일 ---------------\n"
@@ -80,8 +81,8 @@ def _month_of_work(s: Seat) -> None:
     _confirm(s, first, timedelta(seconds=60))  # 보류 건은 확인된 시점에
     with with_tenant(s.tenant):
         for action, data in (
-            (LedgerEntry.Action.EXCEL_FAILED, {}),
-            (LedgerEntry.Action.EXCEL_MISMATCH, {}),
+            (LedgerEntry.Action.WRITE_FAILED, {}),
+            (LedgerEntry.Action.WRITE_MISMATCH, {}),
             (LedgerEntry.Action.AI_SUGGESTED, {"cost_usd": "0.0125"}),
             (LedgerEntry.Action.AI_SUGGESTED, {"cost_usd": "0.0200"}),
         ):

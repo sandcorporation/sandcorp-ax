@@ -16,8 +16,8 @@ from sandcorp_kit.perm.effective import with_scopes
 from sandcorp_kit.usage.limits import set_limit
 
 from accounts.testing import Seat, assert_isolated
+from intake.models import FlowSettings, LedgerEntry, Message
 from orders import ai, parser, reference
-from orders.models import FlowSettings, LedgerEntry, Message
 
 DATA = Path(__file__).parent / "data" / "reference.json"
 # 1건: 거래처·수량이 빔. 2건: 품목이 빔. 3건: 다 채워짐.
@@ -76,6 +76,10 @@ def test_candidates_only_for_blanks_and_cost_in_ledger(two_tenants: tuple[Seat, 
     )
     _paste(a, fake)
     assert len(fake.requests) == 2  # 다 채워진 3건은 묻지 않는다
+    # 물을 칸에 필요한 목록만: 1건(거래처·수량)은 거래처 목록만, 2건(품목)은 품목 목록만.
+    asked_customer, asked_item = (r.messages[-1].content for r in fake.requests)
+    assert "거래처 목록" in asked_customer and "품목 목록" not in asked_customer
+    assert "품목 목록" in asked_item and "거래처 목록" not in asked_item
     first, second, third = _messages(a)
     assert first.ai == {"customer": ["C001"], "lines": {"0": {"qty": 5}}}
     product = second.draft["lines"][0]
@@ -103,6 +107,11 @@ def test_settings_turn_off_fields_and_ai(two_tenants: tuple[Seat, Seat]) -> None
     _paste(a, fake)
     assert len(fake.requests) == 1  # 수량이 빈 1건만
     assert _messages(a)[0].ai == {"lines": {"0": {"qty": 4}}}
+    body = fake.requests[0].messages[-1].content
+    assert "수량" in body
+    # 막은 칸은 묻지도 싣지도 않는다: 거래처·품목 목록이 본문에 없다.
+    assert "거래처" not in body and "C001" not in body
+    assert "품목" not in body and "F01" not in body
     with with_tenant(a.tenant):
         FlowSettings.objects.update(ai_enabled=False)
     fake = FakeProvider()

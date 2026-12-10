@@ -8,8 +8,10 @@ from sandcorp_kit.core.clock import FixedClock, use_clock
 from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat, assert_closed, assert_isolated
-from orders import reference, services
-from orders.models import LedgerEntry, Message, OrderLine
+from intake import services as intake_services
+from intake.models import LedgerEntry, Message
+from orders import reference
+from orders.models import OrderLine
 
 DATA = Path(__file__).parent / "data" / "reference.json"
 T0 = datetime(2026, 4, 14, 0, 0, tzinfo=UTC)
@@ -87,8 +89,8 @@ def test_batch_is_split_confirmed_and_timed(two_tenants: tuple[Seat, Seat]) -> N
         assert all(len(x.id) == 26 for x in OrderLine.objects.all())
         paste = first.paste
         # 버린 건은 빼고 확인한 두 건으로: 45초 ÷ 2
-        assert services.seconds_per_message(paste) == 22.5
-        assert services.median_seconds_per_message() == 22.5
+        assert intake_services.seconds_per_message(paste) == 22.5
+        assert intake_services.median_seconds_per_message() == 22.5
     assert "22초" in a.client.get(a.url()).content.decode()
 
 
@@ -113,13 +115,13 @@ def test_hold_drop_restore_by_batch(two_tenants: tuple[Seat, Seat]) -> None:
     with use_clock(FixedClock(T0 + timedelta(seconds=40))):
         assert a.client.post(a.url(f"m/{second.id}/"), _form(second)).status_code == 303
     with with_tenant(a.tenant):
-        assert services.seconds_per_message(first.paste) is None  # 보류가 남아 있다
+        assert intake_services.seconds_per_message(first.paste) is None  # 보류가 남아 있다
     with use_clock(FixedClock(T0 + timedelta(seconds=100))):
         assert a.client.post(a.url(f"m/{first.id}/"), _form(first)).status_code == 303
     with with_tenant(a.tenant):
         assert [m.state for m in _messages(a)] == ["confirmed", "confirmed", "skipped"]
         # 보류 건은 확인된 시점(100초)에 센다, 버린 건은 뺀다: 100 ÷ 2
-        assert services.seconds_per_message(first.paste) == 50.0
+        assert intake_services.seconds_per_message(first.paste) == 50.0
         actions = list(LedgerEntry.objects.values_list("action", flat=True))
         assert actions.count("restored") == 1 and actions.count("held") == 1
     assert b.client.post(a.url(f"m/{third.id}/"), {"action": "restore"}).status_code == 403

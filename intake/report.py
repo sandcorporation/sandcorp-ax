@@ -12,8 +12,8 @@ from sandcorp_kit.core.clock import now
 from sandcorp_kit.documents import render
 from sandcorp_kit.documents.templates import wrap_html
 
-from orders import services
-from orders.models import LedgerEntry, Paste
+from intake import services
+from intake.models import LedgerEntry, Paste
 
 A = LedgerEntry.Action
 
@@ -66,8 +66,8 @@ def build(month: date) -> Report:
         confirmed=count(A.CONFIRMED),
         skipped=count(A.SKIPPED),
         seconds=services.median_seconds_per_message(pastes),
-        failed=count(A.EXCEL_FAILED),
-        mismatch=count(A.EXCEL_MISMATCH),
+        failed=count(A.WRITE_FAILED),
+        mismatch=count(A.WRITE_MISMATCH),
         ai_runs=len(ai),
         ai_cost_usd=sum((_cost(d.get("cost_usd")) for d in ai), Decimal(0)),
     )
@@ -87,7 +87,7 @@ dd small { font-weight: 400; color: #59636e; }
 def pdf(report: Report, tenant_name: str) -> bytes:
     """키트 문서 렌더러로 PDF 한 장. 실패는 `RenderFailed`."""
     body = render_to_string(
-        "orders/report_pdf.html", {"r": report, "tenant_name": tenant_name, "at": now()}
+        "intake/report_pdf.html", {"r": report, "tenant_name": tenant_name, "at": now()}
     )
     title = f"{tenant_name} {report.month:%Y-%m} 보고서"
     return render.render(wrap_html(body, title=title, css=CSS), {}).pdf

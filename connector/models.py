@@ -8,16 +8,10 @@ from sandcorp_kit.core.ids import new_ulid
 from sandcorp_kit.core.models import TenantScoped
 
 
-class Sheet(models.TextChoices):
-    CUSTOMERS = "customers", "거래처"
-    PRODUCTS = "products", "품목"
-    ORDERS = "orders", "주문장부"
-
-
 class Snapshot(TenantScoped):
     """시트 하나의 마지막 사본. 읽은 시각은 서버 시각이다."""
 
-    sheet = models.CharField(max_length=16, choices=Sheet.choices)
+    sheet = models.CharField(max_length=16)  # 흐름이 정한 시트 키(`Flow.sheets`)
     read_at = models.DateTimeField()
     digest = models.CharField(max_length=64)
     row_count = models.PositiveIntegerField(default=0)
@@ -98,7 +92,7 @@ class Helper(TenantScoped):
 
 
 class Write(TenantScoped):
-    """확인한 주문 하나의 엑셀 쓰기 상태. 일감이 끝날 때마다 따라 바뀐다(`connector.writes`)."""
+    """확인한 건 하나의 엑셀 쓰기 상태. 일감이 끝날 때마다 따라 바뀐다(`connector.writes`)."""
 
     class Status(models.TextChoices):
         WAITING = "waiting", "대기"
@@ -108,11 +102,12 @@ class Write(TenantScoped):
         MANUAL = "manual", "직접 넣음"
 
     message = models.OneToOneField(
-        "orders.Message", on_delete=models.PROTECT, related_name="excel_write"
+        "intake.Message", on_delete=models.PROTECT, related_name="excel_write"
     )
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.WAITING)
     job = models.ForeignKey(Job, on_delete=models.PROTECT, related_name="+")
-    lines = models.JSONField(default=list)  # 쓸 줄 id 들
+    sheet = models.CharField(max_length=32)
+    lines = models.JSONField(default=list)  # 쓸 줄 id 들(흐름이 원래 줄을 찾는 키)
     updated_at = models.DateTimeField(default=now)
 
     def __str__(self) -> str:

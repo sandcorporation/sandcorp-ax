@@ -29,6 +29,7 @@ INSTALLED_APPS = [
     "sandcorp_kit.ai",
     "web",
     "accounts",
+    "intake",
     "orders",
     "connector",
 ]
@@ -112,11 +113,11 @@ ROLES = {
             "role.manage",
             "member.manage",
             "audit.read",
-            "orders.*",
+            "intake.*",
             "flow.manage",
         ],
     },
-    "staff": {"name": "직원", "scopes": ["orders.*"]},
+    "staff": {"name": "직원", "scopes": ["intake.*"]},
     # 연결 도우미 기계 자격(사람 아님). 도우미 끝점만.
     "helper": {"name": "연결 도우미", "scopes": ["helper.run"]},
 }

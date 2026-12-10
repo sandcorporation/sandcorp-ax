@@ -7,8 +7,9 @@ from django.core.management import call_command
 from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat
+from intake.models import Paste
 from orders import reference, services
-from orders.models import Paste, Product
+from orders.models import Product
 
 DATA = Path(__file__).parent / "data" / "reference.json"
 

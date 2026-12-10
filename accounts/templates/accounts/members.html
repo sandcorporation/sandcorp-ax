@@ -1,6 +1,6 @@
 {% extends "web/base.html" %}
 {% block title %}직원 · {{ tenant.name }}{% endblock %}
-{% block nav %}<span>{{ tenant.name }}</span> <a href="{% url 'orders:inbox' slug=tenant.slug %}">확인함</a>{% endblock %}
+{% block nav %}<span>{{ tenant.name }}</span> <a href="{% url 'intake:inbox' slug=tenant.slug %}">확인함</a>{% endblock %}
 {% block main %}
 <h1>직원</h1>
 <form method="post" class="stack" aria-label="초대">
