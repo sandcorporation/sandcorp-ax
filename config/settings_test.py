@@ -43,8 +43,13 @@ SANDCORP_KIT = {
         },
     },
     "OUTBOUND": {"ALLOW": []},
-    # 저장소 바인딩 없음 → 시험에서는 메모리 fake.
-    "SLOTS": {},
+    "SLACK": {
+        **SANDCORP_KIT["SLACK"],
+        "SIGNING_SECRET": "test-only-slack-signing-secret",
+        "REDIRECT_URI": "https://ax.example.test/kit/slack/oauth/callback/",
+    },
+    # 저장소 바인딩 없음 → 시험에서는 메모리 fake. Slack 은 키트 fake 어댑터.
+    "SLOTS": {"slack.api": "fake"},
     "ADAPTERS": {},
     "AI": {**SANDCORP_KIT["AI"], "ROUTES": {"orders.fill": ["fake:test-model"]}},
     "USAGE": {"PRICES": {"fake:test-model": {"input": "1", "output": "1", "cached": "1"}}},

@@ -4,6 +4,7 @@
 틀이 맡고, 흐름은 아래 자리를 채운다. 흐름은 코드에서 `register` 로 등록한다(설정 화면 없음).
 
 - 초안 칸 정의와 검사: `fields`·`kinds`·`card_template`, 확인 때 `Missing`
+- 저장된 초안 그대로 확인(Slack): `confirm_form`·`missing`
 - 원문 → 초안: `drafts`
 - 후보 찾기: `cards`(확인할 건에 그릴 값)·`ai_ask`·`ai_found`
 - 어댑터 쓰기 내용과 원래 줄 찾기: `write_sheet`·`write_rows`·`sheets`·`on_snapshot`
@@ -151,6 +152,26 @@ class Flow:
         """사람이 고친 값으로 확인. 빈 칸이면 `Missing`. `message.draft` 를 고쳐 둔다."""
         raise NotImplementedError
 
+    def confirm_form(self, message: Message) -> QueryDict:
+        """저장된 초안을 확인 폼 값으로 — 화면이 미리 채워 보내는 값(AI 후보는 넣지 않는다)."""
+        draft = message.draft if isinstance(message.draft, Mapping) else {}
+        form = QueryDict(mutable=True)
+        for f in self.fields:
+            form[f.name] = str(draft.get(f.name) or "")
+        return form
+
+    def missing(self, message: Message) -> list[dict[str, str]]:
+        """확인하지 않고 저장된 초안의 빈 필수 칸만(`Missing` 과 같은 판정). 애매 칸도 빈 칸.
+
+        기본은 칸마다 값이 있나만 본다. `confirm` 이 더 따지는 흐름은 덮어쓴다.
+        """
+        form = self.confirm_form(message)
+        return [
+            {"field": f.name, "msg": f.label}
+            for f in self.fields
+            if not str(form.get(f.name, "")).strip()
+        ]
+
     def headline(self, message: Message) -> str:
         """초안 없이 원문만으로 한 줄(버린 건 목록 등). 무슨 건인지(누구·무엇)가 앞에 온다."""
         return message.text
@@ -177,8 +198,17 @@ class Flow:
 
     def summary(self, card: Card) -> str:
         """확인할 건 줄·쓰기 상태 줄의 한 줄 요약."""
+        return " · ".join(self.items(card))
+
+    def items(self, card: Card) -> list[str]:
+        """품목(내용) 줄들 — Slack 카드가 앞 몇 줄을 보인다."""
         draft = card.draft if isinstance(card.draft, Mapping) else {}
-        return " · ".join(str(draft.get(f.name) or "") for f in self.fields if draft.get(f.name))
+        return [str(draft[f.name]) for f in self.fields if draft.get(f.name)]
+
+    def customer(self, card: Card) -> str:
+        """누구 건인가(거래처). 모르면 빈 글 — 카드가 「거래처 미정」으로 보인다."""
+        title = self.title(card)
+        return "" if title == NO_SENDER else title
 
     def flags(self, card: Card) -> list[Flag]:
         draft = card.draft if isinstance(card.draft, Mapping) else {}
@@ -231,6 +261,11 @@ def current() -> Flow:
 
 def of(message: Message) -> Flow:
     return get(message.paste.flow)
+
+
+def label_of(message: Message) -> str:
+    """알림·단추 이름에 쓰는 「n번 이름」."""
+    return f"{message.position + 1}번 {of(message).title(Card(message, message.draft))}"
 
 
 def for_sheet(sheet: str) -> list[Flow]:

@@ -8,6 +8,7 @@
 !intake
 !orders
 !connector
+!slack
 !axhelper
 **/__pycache__
 **/tests

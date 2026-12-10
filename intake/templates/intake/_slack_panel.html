@@ -1,0 +1,37 @@
+{% with conn=slack.conn %}<section class="sc-panel" aria-labelledby="sl-h">
+<div class="sc-panel-section" style="flex-direction: row; align-items: center; justify-content: space-between"><h2 id="sl-h" class="sc-panel-title">Slack</h2>{% if conn.state == "revoked" %}<span class="sc-badge sc-badge--warning">다시 연결 필요</span>{% elif conn.state == "on" %}<span class="sc-badge sc-badge--success">연결됨</span>{% else %}<span class="sc-badge sc-badge--neutral">연결 안 됨</span>{% endif %}</div>
+{% if conn.state == "none" %}
+<div class="sc-panel-section">
+<dl class="ax-kv"><dt>보낼 알림</dt><dd>확인 필요 건 · 엑셀 쓰기 실패 · AI 한도 80%·100%</dd><dt>Slack에서 하는 일</dt><dd>확인 · 보류</dd></dl>
+<form method="post">{% csrf_token %}<button type="submit" name="action" value="connect" class="sc-btn sc-btn--accent">Slack 연결</button></form>
+</div>
+{% else %}
+{% if conn.state == "revoked" %}<div class="sc-panel-section"><div role="alert" class="sc-alert ax-alert ax-alert--warning">{% include "web/_icon.html" with name="warn" %}<div><strong>Slack이 연결을 받지 않습니다.</strong> 알림이 멈췄습니다. 같은 워크스페이스로 다시 연결하면 채널 설정이 그대로 살아납니다.
+<form method="post" style="margin-top: var(--space-2)">{% csrf_token %}<button type="submit" name="action" value="connect" class="sc-btn sc-btn--sm">다시 연결</button></form></div></div></div>{% endif %}
+<div class="sc-panel-section">
+<dl class="ax-kv" aria-label="Slack 연결"><dt>워크스페이스</dt><dd><strong>{{ conn.workspace }}</strong>{% if conn.domain %} <span class="ax-mono ax-muted">{{ conn.domain }}</span>{% endif %}</dd>{% if conn.by %}<dt>연결한 사람</dt><dd>{{ conn.by }}{% if conn.at %} · <span class="ax-mono">{{ conn.at|date:"n월 j일 H:i" }}</span>{% endif %}</dd>{% endif %}</dl>
+</div>
+<div class="sc-panel-section">
+<div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2)"><h3 class="sc-panel-title">알림 채널</h3><form method="post">{% csrf_token %}<button type="submit" name="action" value="reload" class="sc-btn sc-btn--secondary sc-btn--sm"{% if conn.state != "on" %} disabled{% endif %}>채널 목록 다시 읽기</button></form></div>
+<form method="post" aria-label="알림 채널" style="display: flex; flex-direction: column; gap: var(--space-3)">
+{% csrf_token %}
+{% for f in slack.fields %}<div class="sc-field"><label class="sc-field-label" for="ch-{{ f.slot.key }}">{{ f.slot.label }}</label><select class="sc-select" id="ch-{{ f.slot.key }}" name="{{ f.slot.key }}"{% if not slack.editable %} disabled{% endif %}{% if f.error or slack.unreadable %} aria-invalid="true"{% endif %} aria-describedby="ch-{{ f.slot.key }}-m">
+{% if slack.editable %}<option value=""{% if not f.chosen %} selected{% endif %}>알리지 않음</option>{% for c in slack.with_app %}<option value="{{ c.id }}"{% if c.id == f.chosen %} selected{% endif %}># {{ c.name }}</option>{% endfor %}{% if slack.without_app %}<optgroup label="앱이 없는 채널">{% for c in slack.without_app %}<option value="{{ c.id }}"{% if c.id == f.chosen %} selected{% endif %}># {{ c.name }}</option>{% endfor %}</optgroup>{% endif %}
+{% else %}<option selected>{% if f.chosen_name and not slack.no_app_channel %}# {{ f.chosen_name }}{% else %}알리지 않음{% endif %}</option>{% endif %}
+</select>{% if f.error %}<p class="sc-field-error" id="ch-{{ f.slot.key }}-m" role="alert">{{ f.error }}</p>{% elif slack.unreadable %}<p class="sc-field-error" id="ch-{{ f.slot.key }}-m">{{ unreadable }}</p>{% elif slack.no_app_channel %}<p class="sc-field-hint" id="ch-{{ f.slot.key }}-m">{{ no_app_channel }}</p>{% else %}<p class="sc-field-hint" id="ch-{{ f.slot.key }}-m">{{ f.slot.hint }}</p>{% endif %}</div>
+{% endfor %}
+{% if slack.editable %}<div><button type="submit" name="action" value="channels" class="sc-btn">저장</button></div>{% endif %}
+</form>
+{% if slack.unreadable %}<form method="post">{% csrf_token %}<button type="submit" name="action" value="reload" class="sc-btn sc-btn--secondary sc-btn--sm">다시 읽기</button></form>{% endif %}
+<div class="sc-alert ax-alert ax-alert--warning">{% include "web/_icon.html" with name="warn" %}<div><strong>공개 채널에 올라갑니다.</strong> 채널에 들어온 사람은 누구나 카드의 거래처·품목을 봅니다.</div></div>
+</div>
+<div class="sc-panel-section" style="flex-direction: row; justify-content: flex-end">
+<button type="button" class="sc-btn sc-btn--danger sc-btn--sm" data-open="slack-unlink" aria-haspopup="dialog">연결 끊기</button>
+<dialog class="sc-dialog" id="slack-unlink" aria-labelledby="slack-unlink-h" aria-describedby="slack-unlink-d">
+<div class="sc-dialog-head"><h2 class="sc-dialog-title" id="slack-unlink-h">Slack 연결을 끊을까요?</h2></div>
+<div class="sc-dialog-body"><p id="slack-unlink-d">저장된 Slack 토큰을 지우고 알림 채널 설정을 비웁니다. 되돌릴 수 없습니다.</p></div>
+<div class="sc-dialog-foot"><form method="dialog"><button type="submit" class="sc-btn sc-btn--secondary" autofocus>취소</button></form><form method="post">{% csrf_token %}<button type="submit" name="action" value="disconnect" class="sc-btn sc-btn--danger">연결 끊기</button></form></div>
+</dialog>
+</div>
+{% endif %}
+</section>{% endwith %}
