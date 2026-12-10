@@ -571,10 +571,11 @@ def split_paste(raw: str, ref: Reference | None = None) -> list[str]:
         header: str
         lines: list[str]
 
+    raw = (raw or "").replace("\r", "")  # 브라우저 붙여넣기는 \r\n
     chunks: list[Chunk] = []
     header = ""
     cur: Chunk | None = None
-    for line in (raw or "").replace("\r", "").split("\n"):
+    for line in raw.split("\n"):
         if _DATE_LINE.match(line):
             header, cur = line, None
             continue
