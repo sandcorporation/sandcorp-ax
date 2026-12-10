@@ -37,9 +37,7 @@ def test_narrow_menu_shows_names_and_counts(
     expect(menu).to_be_hidden()
 
 
-def test_wide_screen_keeps_side_menu_only(
-    page: Page, live_server: LiveServer, staff: Seat
-) -> None:
+def test_wide_screen_keeps_side_menu_only(page: Page, live_server: LiveServer, staff: Seat) -> None:
     page.context.add_cookies(
         [{"name": "sessionid", "value": staff.client.cookies["sessionid"].value,
           "url": live_server.url}]

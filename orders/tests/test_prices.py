@@ -87,4 +87,4 @@ def test_price_job_never_appends_a_row_missing_from_excel(two_tenants: tuple[Sea
     assert (job.status, job.result) == ("mismatch", {"missing": ["XL1"]})
     page = a.client.get(a.url("prices/")).content.decode()
     listed = page.split('aria-label="엑셀에 못 쓴 단가"', 1)[1].split("</ul>", 1)[0]
-    assert "박말순 · " in listed and "12000원" in listed and "XL1" not in listed  # id 대신 이름(#70)
+    assert "박말순 · " in listed and "12000원" in listed and "XL1" not in listed
