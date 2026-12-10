@@ -65,7 +65,7 @@ def test_keyboard_only_paste_and_confirm_at_390px(
     page.keyboard.press("Enter")
 
     expect(page.get_by_text("확인할 글이 없습니다.")).to_be_visible()
-    expect(page.get_by_role("listitem").filter(has_text="진딧물약 세병")).to_be_visible()
+    expect(page.get_by_role("listitem").filter(has_text="진딧물약 세병").first).to_be_visible()
     _no_side_scroll(page)
 
 
@@ -115,13 +115,22 @@ def test_keyboard_only_manual_excel_close(page: Page, live_server: LiveServer, s
     expect(first.get_by_role("button", name="확인")).to_be_focused()
     page.keyboard.press("Enter")
 
-    done = page.get_by_role("listitem").filter(has_text="상토 삼십포")
-    expect(done).to_contain_text("엑셀 대기")
-    close = done.get_by_role("button", name="선우길 엑셀에 직접 넣음")
-    close.focus()
+    open_writes = page.get_by_role("list", name="엑셀에 안 들어간 건")
+    item = open_writes.get_by_role("listitem").filter(has_text="상토 삼십포")
+    expect(item).to_contain_text("엑셀 대기")
+    opener = item.get_by_text("엑셀에 직접 넣음 · 되돌릴 수 없음")  # 누르기 전에 보이는 경고
+    expect(opener).to_be_visible()
+    sure = item.get_by_role("button", name="선우길 엑셀에 직접 넣음 확인")
+    expect(sure).to_be_hidden()  # 한 번 눌러서는 닫히지 않는다 — 확인 단계
+    opener.focus()
     page.keyboard.press("Enter")
+    expect(sure).to_have_accessible_description(re.compile("되돌릴|다시 보낼 수 없습니다"))
+    page.keyboard.press("Tab")
+    expect(sure).to_be_focused()
+    page.keyboard.press("Enter")
+    done = page.get_by_role("listitem").filter(has_text="상토 삼십포")
     expect(done).to_contain_text("엑셀 직접 넣음")
-    expect(done.get_by_role("button")).to_have_count(0)
+    expect(open_writes).to_have_count(0)
     _no_side_scroll(page)
 
 

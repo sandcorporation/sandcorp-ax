@@ -9,7 +9,6 @@
 
 from __future__ import annotations
 
-from django.core.mail import send_mail
 from django.db.models import Q
 from sandcorp_kit.ai import service as ai
 from sandcorp_kit.ai.models import AiRun
@@ -19,6 +18,7 @@ from sandcorp_kit.core.models import Membership
 from sandcorp_kit.core.principal import Principal
 from sandcorp_kit.perm.models import RoleAssignment
 
+from accounts import mailing
 from intake import flows
 from intake.models import FlowSettings, LedgerEntry, Message, Paste
 
@@ -38,12 +38,15 @@ def admin_emails() -> list[str]:
 
 
 def _limited(paste: Paste, message: Message, run: AiRun) -> None:
-    """한도에 걸림 — 원장에 남기고, 그달 처음이면 관리자에게 메일."""
+    """한도에 걸림 — 원장에 남기고, 그달 아직 메일이 닿지 않았으면 관리자에게 메일.
+
+    메일이 실패하면 원장 줄에 `mail_failed` 를 남기고, 다음에 한도에 걸릴 때 다시 보낸다.
+    """
     month = run.month
     first = not LedgerEntry.objects.filter(
-        Q(action=LedgerEntry.Action.AI_LIMITED) & Q(data__month=month)
+        Q(action=LedgerEntry.Action.AI_LIMITED) & Q(data__month=month) & Q(data__mailed=True)
     ).exists()
-    LedgerEntry.objects.create(
+    entry = LedgerEntry.objects.create(
         action=LedgerEntry.Action.AI_LIMITED,
         actor_id=paste.pasted_by_id,
         paste=paste,
@@ -52,12 +55,16 @@ def _limited(paste: Paste, message: Message, run: AiRun) -> None:
     )
     if first:
         tenant = current_tenant()
-        send_mail(
+        sent = mailing.send(
             "AI 사용 한도를 넘었습니다",
             f"{tenant.name}: {month} AI 후보 한도를 넘어 이번 달은 초안만 나옵니다.",
-            None,
             admin_emails(),
+            target_type="intake.ledgerentry",
+            target_id=entry.pk,
         )
+        if not sent:
+            entry.data = {**entry.data, "mailed": False, "mail_failed": True}
+            entry.save(update_fields=["data"])
 
 
 def suggest(paste: Paste, principal: Principal) -> int:

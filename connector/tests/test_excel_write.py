@@ -123,7 +123,7 @@ def test_confirm_writes_two_lines_saves_and_verifies(two_tenants: tuple[Seat, Se
         assert keys == {*ids, saved[2]["A"], saved[3]["A"]}  # 이제 맨 아랫줄이 아니다
 
     page = a.client.get(a.url()).content.decode()
-    assert "엑셀 완료" in page and "엑셀에 직접 넣음</button>" not in page
+    assert "엑셀 완료" in page and 'value="manual"' not in page
     with with_tenant(b.tenant):
         assert not Write.objects.exists() and not Job.objects.exists()
     assert _helper(b, FakeExcel()).tick() == 0
@@ -164,9 +164,11 @@ def test_manual_close_races_with_helper(two_tenants: tuple[Seat, Seat]) -> None:
     server, excel = LocalServer(a.tenant), _book()
     with use_clock(FixedClock(T0 + timedelta(minutes=1))):
         job = server.post("jobs/claim", {})["jobs"][0]  # 도우미가 집었고 쓰기 직전 확인 전
-        r = b.client.post(b.url(f"m/{m.id}/"), {"action": "manual"})
+        r = b.client.post(b.url(f"m/{m.id}/"), {"action": "manual", "sure": "1"})
         assert r.status_code == 404  # 다른 테넌트는 닫지 못한다
-        assert a.client.post(a.url(f"m/{m.id}/"), {"action": "manual"}).status_code == 303
+        assert (
+            a.client.post(a.url(f"m/{m.id}/"), {"action": "manual", "sure": "1"}).status_code == 303
+        )
         assert _helper(a, excel)._write(job) is None  # 돌아와도 쓰지 않는다
     assert excel.puts == 0
     write = _write(a)
@@ -175,7 +177,7 @@ def test_manual_close_races_with_helper(two_tenants: tuple[Seat, Seat]) -> None:
         entry = LedgerEntry.objects.get(action="write_manual")
         assert entry.actor_id == a.user.pk and entry.message_id == m.id
     page = a.client.get(a.url()).content.decode()
-    assert "엑셀 직접 넣음" in page and "엑셀에 직접 넣음</button>" not in page
+    assert "엑셀 직접 넣음" in page and 'value="manual"' not in page
     r = a.client.post(a.url(f"m/{m.id}/"), {"action": "resend"})  # 되돌릴 수 없다
     assert r.status_code == 409
 
@@ -187,7 +189,7 @@ def test_close_after_begin_waits_for_result(two_tenants: tuple[Seat, Seat]) -> N
     with use_clock(FixedClock(T0 + timedelta(minutes=1))):
         job = server.post("jobs/claim", {})["jobs"][0]
         server.post(f"jobs/{job['id']}/begin", {"attempt": job["attempt"]})
-        r = a.client.post(a.url(f"m/{m.id}/"), {"action": "manual"})
+        r = a.client.post(a.url(f"m/{m.id}/"), {"action": "manual", "sure": "1"})
     assert r.status_code == 409 and "결과를 기다립니다" in r.content.decode()
     assert _write(a).status == "waiting"
 
@@ -248,3 +250,34 @@ def test_fake_helper_writes_xlsx_and_is_off_in_production(
             LocalServer(a.tenant)
         with pytest.raises(CommandError):
             call_command("fake_helper", "alpha", str(tmp_path / "helper.json"), "--once")
+
+
+def test_open_writes_stay_reachable_past_recent_decisions(two_tenants: tuple[Seat, Seat]) -> None:
+    """실패한 쓰기는 최근 결정 20건 밖으로 밀려도 따로 모여 두 단추를 쓸 수 있다."""
+    a, _ = two_tenants
+    m = _confirmed(a)
+    with with_tenant(a.tenant):
+        Write.objects.update(status=Write.Status.FAILED)
+        later = T0 + timedelta(hours=1)
+        Message.objects.bulk_create(
+            Message(tenant=a.tenant, paste=m.paste, position=100 + n, text=f"다른 건 {n}",
+                    state="skipped",
+                    decided_at=later + timedelta(minutes=n))
+            for n in range(25)
+        )  # fmt: skip
+    page = a.client.get(a.url()).content.decode()
+    section = page[page.index('aria-label="엑셀에 안 들어간 건"') :]
+    assert "1건" in page[page.index("엑셀에 안 들어간 건") :][:120]
+    assert 'value="resend"' in section and 'value="manual"' in section
+    assert "되돌릴 수 없음" in section
+
+
+def test_manual_close_needs_the_confirm_step(two_tenants: tuple[Seat, Seat]) -> None:
+    """「엑셀에 직접 넣음」은 확인 단계(sure)를 거치지 않으면 닫지 않는다."""
+    a, _ = two_tenants
+    m = _confirmed(a)
+    r = a.client.post(a.url(f"m/{m.id}/"), {"action": "manual"})
+    assert r.status_code == 400
+    assert _write(a).status == "waiting" and _actions(a) == []
+    r = a.client.post(a.url(f"m/{m.id}/"), {"action": "manual", "sure": "1"})
+    assert r.status_code == 303 and _write(a).status == "manual"

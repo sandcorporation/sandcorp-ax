@@ -11,7 +11,7 @@ from django.contrib.auth.models import AbstractBaseUser
 from django.utils import timezone
 from sandcorp_kit.core.ids import new_ulid
 
-from connector import snapshots
+from connector import snapshots, writes
 from intake import flows, printing
 from intake.models import Message, Paste
 from orders import parser, reference
@@ -84,7 +84,8 @@ def _sheet_row(key: str, v: dict[str, Any]) -> parser.Row | None:
 def ledger() -> tuple[list[parser.Row], set[str]]:
     """해석기 장부와 엑셀 사본에서 온 줄 id.
 
-    장부 = 엑셀 주문장부 사본(id 가 있는 줄) + 아직 사본에 없는 확인 주문 줄. 출력 여부와
+    장부 = 엑셀 주문장부 사본(id 가 있는 줄) + 아직 사본에 없는 확인 주문 줄(「직접 넣음」으로
+    닫힌 쓰기의 줄은 빼고 — 손으로 넣은 엑셀 줄이 그 주문이다). 출력 여부와
     「출력 뒤 변경」 표시는 엑셀이 아니라 출력 틀(`intake.printing`)에 남긴 값을 겹친다.
     """
     rows: dict[str, parser.Row] = {}
@@ -93,7 +94,10 @@ def ledger() -> tuple[list[parser.Row], set[str]]:
         if row is not None:
             rows.setdefault(key, row)
     sheet = set(rows)
-    for line in OrderLine.objects.all():
+    for key in snapshots.mismatches(SHEET) & sheet:
+        rows[key].mismatch = True
+    manual = writes.manual_lines()
+    for line in OrderLine.objects.exclude(ref__in=manual):
         rows.setdefault(line.ref, _line_row(line))
     for line_id in printing.printed(rows):
         rows[line_id].printed = True

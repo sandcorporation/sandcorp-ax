@@ -1,7 +1,7 @@
 """배차표: 회차별 출력, 미기록 확인 주문 표시, 출력 시각 원장, 출력 뒤 변경 표시와 다시 출력."""
 
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from sandcorp_kit.core.clock import FixedClock, use_clock
@@ -133,3 +133,30 @@ def test_bad_round_is_rejected(two_tenants: tuple[Seat, Seat]) -> None:
     a, _ = two_tenants
     r = a.client.post(a.url("dispatch/"), {"day": SHIP, "action": "print:저녁"})
     assert r.status_code == 400
+
+
+def test_manual_write_line_is_not_counted_twice(two_tenants: tuple[Seat, Seat]) -> None:
+    """직접 넣음으로 닫힌 쓰기의 줄은 미기록으로 더하지 않는다 — 손으로 넣은 엑셀 줄 하나만."""
+    a, _ = two_tenants
+    with with_tenant(a.tenant):
+        reference.replace(json.loads(DATA.read_text()))
+    m = _say(a, "[선우길] [오전 5:50] 상토 삼십포", timedelta())
+    with use_clock(FixedClock(T0 + timedelta(minutes=1))):
+        assert (
+            a.client.post(a.url(f"m/{m.id}/"), {"action": "manual", "sure": "1"}).status_code == 303
+        )
+    with with_tenant(a.tenant):
+        line = OrderLine.objects.get()
+        hand = {
+            "received_at": "2026-04-14",
+            "customer_code": line.customer_code,
+            "customer_name": line.customer_name,
+            "code": line.code,
+            "qty": str(line.qty),
+            "unit": line.unit,
+            "delivery_date": SHIP,
+        }
+    with with_tenant(a.tenant), use_clock(FixedClock(T0 + timedelta(minutes=2))):
+        snapshots.receive("orders", "h", [{"row": 2, "id": "XL9", "values": hand}])
+        rows = dispatch.board(date(2026, 4, 15)).lines
+    assert [(x.row["id"], x.unwritten) for x in rows] == [("XL9", False)]

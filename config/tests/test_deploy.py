@@ -1,5 +1,6 @@
 """배포 점검: 운영 설정은 환경 변수만으로 `kit_check --deploy` 를 지나야 한다."""
 
+import ast
 import os
 import re
 import runpy
@@ -187,3 +188,27 @@ def test_every_local_app_is_in_the_image() -> None:
     }
     local = {app for app in settings.INSTALLED_APPS if (_ROOT / app / "apps.py").exists()}
     assert local and local <= allowed, sorted(local - allowed)
+
+
+def test_every_local_package_the_image_imports_is_in_the_image() -> None:
+    """이미지에 들어간 코드(tests 제외)가 import 하는 저장소 안 최상위 패키지도 이미지에 있다.
+
+    Django 앱이 아닌 패키지(예: 도우미 본체)는 INSTALLED_APPS 로는 보이지 않는다.
+    """
+    allowed = {
+        line[1:].strip("/")
+        for line in (_ROOT / ".dockerignore").read_text().splitlines()
+        if line.startswith("!")
+    }
+    imported: set[str] = set()
+    for folder in sorted(x for x in allowed if (_ROOT / x).is_dir()):
+        for path in (_ROOT / folder).rglob("*.py"):
+            if "tests" in path.relative_to(_ROOT).parts:
+                continue
+            for node in ast.walk(ast.parse(path.read_bytes())):
+                if isinstance(node, ast.Import):
+                    imported.update(a.name.split(".")[0] for a in node.names)
+                elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                    imported.add(node.module.split(".")[0])
+    local = {x for x in imported if (_ROOT / x / "__init__.py").exists()}
+    assert "connector" in local and local <= allowed, sorted(local - allowed)

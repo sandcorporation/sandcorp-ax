@@ -13,12 +13,13 @@ from django.db import transaction
 from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.errors import Conflict
 
-from connector import jobs
+from connector import jobs, snapshots
 from connector.models import Job, Write
 from intake import flows
 from intake.models import LedgerEntry, Message
 
 W = Write.Status
+OPEN = (W.WAITING, W.FAILED, W.MISMATCH)  # 엑셀에 아직 안 들어간 쓰기 — 손쓸 때까지 확인함에
 
 
 class StillWriting(Conflict):
@@ -31,6 +32,16 @@ class NotOpen(Conflict):
     """이미 완료됐거나 직접 넣음으로 닫힌 건."""
 
     code = "write_not_open"
+
+
+class Duplicated(Conflict):
+    """엑셀 사본에 같은 id 두 줄 — 한 줄을 지우기 전엔 그 id 로 쓰지 않는다."""
+
+    code = "write_duplicated"
+
+
+def _duplicated(flow: flows.Flow, ids: list[str]) -> list[str]:
+    return [i for i in ids if not snapshots.writable(flow.write_sheet, i)]
 
 
 def _job(flow: flows.Flow, ids: list[str]) -> Job:
@@ -52,7 +63,13 @@ def enqueue(message_id: str) -> Write | None:
     flow = flows.of(entry.message)
     if not flow.write_sheet:
         return None
-    return Write.objects.create(message_id=message_id, job=_job(flow, ids), lines=ids)
+    job, duplicated = _job(flow, ids), _duplicated(flow, ids)
+    if not duplicated:
+        return Write.objects.create(message_id=message_id, job=job, lines=ids)
+    jobs.close(job.pk)  # 도우미가 집지 않는다 — 건은 불일치로 멈춘다
+    write = Write.objects.create(message_id=message_id, job=job, lines=ids, status=W.MISMATCH)
+    _ledger(write, LedgerEntry.Action.WRITE_MISMATCH, None, duplicate=duplicated)
+    return write
 
 
 def _ledger(write: Write, action: str, by: AbstractBaseUser | None, **data: Any) -> None:
@@ -102,6 +119,9 @@ def _open_write(message_id: str, allowed: tuple[str, ...]) -> Write:
 def resend(message_id: str, by: AbstractBaseUser) -> Write:
     write = _open_write(message_id, (W.FAILED, W.MISMATCH))
     flow = flows.of(write.message)
+    if duplicated := _duplicated(flow, write.lines):
+        listed = ", ".join(duplicated)
+        raise Duplicated(f"엑셀에 같은 id 두 줄({listed}) — 한 줄을 지운 뒤 다시 보내세요.")
     write.job, write.status, write.updated_at = _job(flow, write.lines), W.WAITING, now()
     write.save(update_fields=["job", "status", "updated_at"])
     _ledger(write, LedgerEntry.Action.WRITE_RESENT, by)
@@ -111,13 +131,21 @@ def resend(message_id: str, by: AbstractBaseUser) -> Write:
 @transaction.atomic
 def manual(message_id: str, by: AbstractBaseUser) -> Write:
     """「엑셀에 직접 넣음」. 도우미가 쓰기 직전 확인 전이면 일감을 닫고, 쓰는 중이면 기다린다."""
-    write = _open_write(message_id, (W.WAITING, W.FAILED, W.MISMATCH))
+    write = _open_write(message_id, OPEN)
     if write.status == W.WAITING and not jobs.close(write.job_id):
         raise StillWriting("도우미가 쓰는 중입니다. 결과를 기다립니다.")
     write.status, write.updated_at = W.MANUAL, now()
     write.save(update_fields=["status", "updated_at"])
     _ledger(write, LedgerEntry.Action.WRITE_MANUAL, by)
     return write
+
+
+def manual_lines() -> set[str]:
+    """「직접 넣음」으로 닫힌 쓰기의 줄 id — 사람이 엑셀에 손으로 넣었으니 미기록 줄이 아니다."""
+    out: set[str] = set()
+    for lines in Write.objects.filter(status=W.MANUAL).values_list("lines", flat=True):
+        out.update(str(x) for x in lines)
+    return out
 
 
 def status_of(message: Message) -> Write | None:
