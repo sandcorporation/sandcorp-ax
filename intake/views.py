@@ -152,9 +152,11 @@ def _page(
         "last_paste": last,
         "today_pastes": Paste.objects.filter(flow=flow.key, pasted_at__date=today).count(),
         "today_confirmed": Message.objects.filter(
-            state=Message.State.CONFIRMED, decided_at__date=today
+            paste__flow=flow.key, state=Message.State.CONFIRMED, decided_at__date=today
         ).count(),
-        "waiting": Write.objects.filter(status__in=writes.OPEN).count(),
+        "waiting": Write.objects.filter(
+            message__paste__flow=flow.key, status__in=writes.OPEN
+        ).count(),
         "notice": notice,
         "ai_working": any(s.working for s in ai_status.values()),
         **flow.page_context(),

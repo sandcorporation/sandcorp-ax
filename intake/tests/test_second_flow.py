@@ -134,3 +134,24 @@ def test_config_flow_runs_through_the_same_frame(two_tenants: tuple[Seat, Seat])
         FlowSettings.objects.create(flow="quotes", enabled=True, ai_enabled=False)
     _frame(a, b, "f1", "f2", parsed=False, tab="견적 요청 접수")
     assert b.client.get(b.url("w/quotes/")).status_code == 404  # 다른 테넌트 정의는 없다
+
+
+def _counts(page: str) -> tuple[str, str]:
+    line = page[page.index("오늘 확인") :].split("</p>", 1)[0]
+    nums = [part.split("</span>", 1)[0] for part in line.split('ax-mono">')[1:]]
+    return nums[0], nums[1]
+
+
+def test_inbox_counts_only_its_own_flow(quotes: Seat) -> None:
+    """업무가 둘인 테넌트: 견적에서 확인한 건(쓰기 대기)은 주문 확인함 셈에 섞이지 않는다."""
+    a = quotes
+    with use_clock(FixedClock(T0)):
+        assert a.client.post(a.url("w/quotes/"), {"text": "한빛상사: 호스"}).status_code == 303
+        with with_tenant(a.tenant):
+            m = Message.objects.get()
+        form = {"action": "confirm", "who": "한빛상사", "what": "호스"}
+        assert a.client.post(a.url(f"m/{m.id}/"), form).status_code == 303
+        with with_tenant(a.tenant):
+            assert Write.objects.get().status == "waiting"
+        assert _counts(a.client.get(a.url("w/quotes/")).content.decode()) == ("1", "1")
+        assert _counts(a.client.get(a.url("w/orders/")).content.decode()) == ("0", "0")
