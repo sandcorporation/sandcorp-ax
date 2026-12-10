@@ -385,7 +385,9 @@ class OrderFlow(flows.Flow):
         for line in draft.lines:
             product = ref.product(line.code)
             name = product.name if product else line.raw
-            qty = f" {qty_text(line.qty)}{line.unit or ''}" if line.qty is not None else ""
+            # 품목 미정이면 이름 자리가 원문 조각이라 수량이 이미 들어 있을 수 있다.
+            said = not product and parser.find_qtys(line.raw, ref)
+            qty = f" {qty_text(line.qty)}{line.unit or ''}" if line.qty is not None and not said else ""
             parts.append(f"{name}{qty}")
         return parts
 
