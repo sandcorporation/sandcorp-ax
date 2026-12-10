@@ -146,6 +146,11 @@ def mark_handoff_done(handoff_id: int, by: AbstractBaseUser) -> None:
     Handoff.objects.filter(pk=handoff_id, done_at=None).update(done_at=now(), done_by_id=by.pk)
 
 
+def reopen_handoff(handoff_id: int) -> None:
+    """처리함 표시를 되돌린다(표시 안 한 것은 그대로)."""
+    Handoff.objects.filter(pk=handoff_id).exclude(done_at=None).update(done_at=None, done_by=None)
+
+
 @transaction.atomic
 def restore(message_id: str, by: AbstractBaseUser) -> None:
     """버린 건을 확인할 건으로 되살린다."""

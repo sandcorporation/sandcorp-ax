@@ -49,6 +49,7 @@
 {% if toast %}<div class="sc-savebar ax-toast">
 <span class="sc-savebar-text" aria-hidden="true">{{ toast.text }}</span>
 {% if toast.undo %}<form method="post" action="{% url 'intake:decide' slug=tenant.slug message_id=toast.undo %}" class="sc-savebar-actions">{% csrf_token %}<button type="submit" name="action" value="restore" class="sc-btn sc-btn--secondary sc-btn--sm">되살리기</button></form>{% endif %}
+{% if toast.reopen %}<form method="post" action="{% url 'intake:handoffs' slug=tenant.slug %}" class="sc-savebar-actions">{% csrf_token %}<input type="hidden" name="id" value="{{ toast.reopen }}"><button type="submit" name="action" value="reopen" class="sc-btn sc-btn--secondary sc-btn--sm">되돌리기</button></form>{% endif %}
 </div>{% endif %}
 </main>
 </div>

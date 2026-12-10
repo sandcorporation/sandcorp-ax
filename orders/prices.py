@@ -1,7 +1,8 @@
 """단가 확인: 단가가 빈 주문 줄과 단가 넣기.
 
-엑셀 주문장부에 있는 줄은 그 줄의 단가 칸만 쓰는 일감을 도우미에게 보낸다(다음 사본에서 빠진다).
-아직 엑셀에 없는 확인 주문 줄은 줄에 단가를 넣고, 대기 중인 쓰기 일감에도 바로 싣는다.
+확인 주문 줄엔 단가를 넣는다. 아직 집히지 않은 쓰기 일감이 그 줄을 싣고 있으면 거기에 싣고,
+아니면 엑셀 줄의 단가 칸만 쓰는 일감을 도우미에게 보낸다(다음 사본에서 빠진다). 사본에 없는(지워진)
+줄이면 도우미가 「엑셀에 줄 없음」 불일치로 돌려주고 화면에 남는다.
 """
 
 from __future__ import annotations
@@ -61,7 +62,7 @@ UNWRITTEN_SHOWN = 20
 
 
 def unwritten() -> list[Unwritten]:
-    """엑셀에서 줄을 못 찾아 쓰지 않은 단가 일감(최근 것부터)."""
+    """엑셀에서 줄을 찾지 못해 쓰지 않은 단가 일감(최근 것부터)."""
     rows = Job.objects.filter(
         kind=Job.Kind.WRITE, status=Job.Status.MISMATCH, payload__purpose=PURPOSE
     ).order_by("-done_at", "-created_at")[:UNWRITTEN_SHOWN]
@@ -82,8 +83,8 @@ def unwritten() -> list[Unwritten]:
 
 def items() -> list[Item]:
     ref = reference.current()
-    rows = [r for r in services.ledger_rows() if parser.needs_price(r)]
     sent = sending()
+    rows = [r for r in services.ledger_rows() if parser.needs_price(r) or r.id in sent]
     return [
         Item(
             id=r.id,
@@ -109,8 +110,8 @@ def set_price(line_id: str, price: int) -> None:
     if line is not None:
         line.price = price
         line.save(update_fields=["price"])
-        _refresh_open_writes(line)
-    if line_id in sheet:
+    carried = line is not None and _refresh_open_writes(line)
+    if line_id in sheet or not carried:  # 사본에 없는 줄은 도우미가 「엑셀에 줄 없음」으로
         cells = {"price": price}
         jobs.create(
             Job.Kind.WRITE,
@@ -130,8 +131,9 @@ def _what(row: parser.Row) -> str:
     return f"{customer} · {item} {parser.number(row.qty)}{row.unit or ''}"
 
 
-def _refresh_open_writes(line: OrderLine) -> None:
-    """아직 집히지 않은 쓰기 일감이 이 줄을 싣고 있으면 새 단가로 싣는다."""
+def _refresh_open_writes(line: OrderLine) -> bool:
+    """아직 집히지 않은 쓰기 일감이 이 줄을 싣고 있으면 새 단가로 싣는다. 실었으면 True."""
+    carried = False
     for job in Job.objects.select_for_update().filter(kind=Job.Kind.WRITE, status=Job.Status.OPEN):
         lines = job.payload.get("lines", [])
         if job.payload.get("purpose") == PURPOSE or not any(x["id"] == line.ref for x in lines):
@@ -141,3 +143,5 @@ def _refresh_open_writes(line: OrderLine) -> None:
             {"id": x["id"], "cells": cells} if x["id"] == line.ref else x for x in lines
         ]
         job.save(update_fields=["payload"])
+        carried = True
+    return carried
