@@ -162,4 +162,8 @@ def test_flow_settings_unique_per_flow_rolls_back_and_forward() -> None:
         c.execute("UPDATE intake_flowsettings SET flow = ''")  # 고른 흐름이 없던 옛 줄
     executor.loader.build_graph()
     executor.migrate([("intake", "0008_flow_settings_flow_unique")])
-    assert list(FlowSettings._base_manager.values_list("flow", flat=True)) == ["orders"]
+    found = list(FlowSettings._base_manager.values_list("flow", flat=True))
+    # 끝 정리(flush)가 뒤 마이그레이션의 표를 비우므로 최신으로 돌려 둔다.
+    executor.loader.build_graph()
+    executor.migrate(executor.loader.graph.leaf_nodes())
+    assert found == ["orders"]

@@ -18,6 +18,7 @@ AX_FAKE_HELPER = True
 AX_MAIL_SERVICE = "fake"
 AX_MAIL_INBOUND_DOMAIN = "in.example.test"
 AX_MAIL_FROM = "reply@example.test"
+AX_MAIL_CONFIRM_HOSTS = ("mail-settings.example.com",)  # 가짜 전달 확인 링크
 HELPER_AUDIENCE = "https://ax.example.test/helper/"
 
 SANDCORP_KIT = {

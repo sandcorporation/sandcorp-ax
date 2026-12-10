@@ -1,11 +1,12 @@
 """받는 주소 → 테넌트·업무, 다시 발급, 걸러낸 메일 줄 (명세 #84 「웹훅 순서」의 받는 주소 단계).
 
 다시 발급하면 옛 줄에 `retired_at` 을 찍고 새 줄을 만든다(되돌릴 수 없음). 옛 주소로 온 메일은
-곧바로 걸러낸 줄(이유 「옛 받는 주소」)만 남긴다. 웹훅 갈고리 연결은 #90 이 한다.
+곧바로 걸러낸 줄(이유 「옛 받는 주소」)만 남긴다. 웹훅 갈고리는 `intake.mail_in.receive`.
 """
 
 from __future__ import annotations
 
+import re
 import secrets
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -17,12 +18,17 @@ from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import current_tenant, with_tenant
 from sandcorp_kit.core.models import Tenant
 
-from mailgate.models import FilteredMail, InboundAddress
+from mailgate.models import FilteredMail, ForwardingConfirmation, InboundAddress
 from mailgate.service import InboundMail
 from mailgate.triage import Reason, address, sender_hash
 
 ADDRESS_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789"
 RECENT = timedelta(days=7)
+FORWARDING_LINK_HOSTS = frozenset({"mail-settings.google.com"})
+"""전달 확인 링크를 링크로 보일 메일 서비스 도메인. 설정 `AX_MAIL_CONFIRM_HOSTS` 가 더한다."""
+
+_CODE = re.compile(r"\d{6,12}")
+_URL = re.compile(r"https?://[^\s<>\"']+")
 
 
 def issue(flow_key: str) -> InboundAddress:
@@ -84,3 +90,30 @@ def drop_if_retired(mail: InboundMail) -> bool:
 def recent_filtered(flow_key: str) -> list[FilteredMail]:
     """그 업무의 지난 7일 걸러낸 줄(문맥 테넌트, 새것 먼저)."""
     return list(FilteredMail.objects.filter(flow=flow_key, at__gte=now() - RECENT))
+
+
+def _link_hosts() -> frozenset[str]:
+    return FORWARDING_LINK_HOSTS | frozenset(getattr(settings, "AX_MAIL_CONFIRM_HOSTS", ()))
+
+
+def _host(url: str) -> str:
+    return url.split("://", 1)[1].split("/", 1)[0].split("?", 1)[0].lower()
+
+
+def record_confirmation(flow_key: str, mail: InboundMail) -> ForwardingConfirmation:
+    """전달 확인 메일(문맥 테넌트): 확인 코드와 링크만. 링크는 허용 도메인이 아니면 글로 보인다."""
+    found = _CODE.search(mail.subject) or _CODE.search(mail.text)
+    links = _URL.findall(mail.text)
+    allowed = [u for u in links if _host(u) in _link_hosts()]
+    link = (allowed or links or [""])[0]
+    return ForwardingConfirmation.objects.create(
+        flow=flow_key,
+        code=found.group(0) if found else "",
+        link=link[:2000],
+        linked=bool(allowed),
+    )
+
+
+def last_confirmation(flow_key: str) -> ForwardingConfirmation | None:
+    """그 업무의 가장 최근 전달 확인 메일(문맥 테넌트)."""
+    return ForwardingConfirmation.objects.filter(flow=flow_key).first()
