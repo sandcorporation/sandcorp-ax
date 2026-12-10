@@ -123,6 +123,8 @@ class LedgerEntry(TenantScoped):
         WRITE_MISMATCH = "write_mismatch", "엑셀 불일치"
         WRITE_RESENT = "write_resent", "엑셀 다시 보냄"
         WRITE_MANUAL = "write_manual", "엑셀에 직접 넣음"
+        REPLY_RESENT = "reply_resent", "답장 다시 보냄"
+        REPLY_MARKED = "reply_marked", "답장 직접 보냄 표시"
         GROUPED = "grouped", "출력 묶음 정함"
         PRINTED = "printed", "출력"
         DRIVER = "driver", "기사 정함"

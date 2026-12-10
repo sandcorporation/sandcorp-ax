@@ -12,28 +12,50 @@
 from __future__ import annotations
 
 import logging
+from datetime import date, datetime, time, timedelta
 from typing import Any
 
 from django.conf import settings
+from django.contrib.auth.models import AbstractBaseUser
 from django.db import transaction
+from django.utils import timezone
 from sandcorp_kit.core import outbox
 from sandcorp_kit.core.clock import now
-from sandcorp_kit.core.context import current_tenant
-from sandcorp_kit.core.errors import Rejected, Transient
+from sandcorp_kit.core.context import current_tenant, with_tenant
+from sandcorp_kit.core.errors import NeedsHuman, Rejected, Transient
 from sandcorp_kit.core.ids import new_ulid
 from sandcorp_kit.core.models import Outbox
 
 from connector.models import ReplyMail, Write
 from intake import flows
-from intake.config_flow import ConfigFlow
-from intake.models import FlowSettings, MailHead, Message
+from intake.config_flow import ConfigFlow, is_address
+from intake.models import FlowSettings, LedgerEntry, MailHead, Message
 from mailgate import service as mail
-from mailgate.reply import BadMove, Event, OutboxMoved, OutboxStatus, ReplyState, reply_next
+from mailgate.models import BlockedAddress
+from mailgate.reply import (
+    MARK_SENT,
+    RESEND,
+    BadMove,
+    Delivered,
+    Event,
+    Looked,
+    OutboxMoved,
+    OutboxStatus,
+    ReplyState,
+    reply_next,
+)
+from mailgate.service import Lookup
 
 log = logging.getLogger(__name__)
 
 TOPIC = "intake.reply"
 HEADER = "X-AX-Reply"
+DAILY_LIMIT = 500
+"""테넌트 하루 답장 상한. 넘으면 다음 빈 날 0시에 보낸다(대기 + 까닭)."""
+HORIZON_DAYS = 30
+LOOK_EVERY = timedelta(minutes=10)
+LOOK_BATCH = 50
+DECIDE_AFTER = timedelta(hours=24)
 W = Write.Status
 
 _TO_STATUS = {ReplyState.QUEUED: W.WAITING} | {
@@ -52,21 +74,52 @@ def state_of(write: Write) -> ReplyState:
     return _TO_STATE[W(write.status)]
 
 
-def _move(write: Write, event: Event, **fields: Any) -> bool:
-    """`reply_next` 로 옮겨 저장한다. 못 가는 간선이면 그대로 두고 거짓."""
+def _lock(pk: int) -> Write | None:
+    """답장 쓰기 줄을 잠가 읽는다(트랜잭션 안에서). 처리기·반송 웹훅·주기 lookup·화면이 같은
+    답장을 함께 고치지 않게 — 답장 상태와 `ReplyMail` 칸은 이 잠금 아래서만 쓴다."""
+    return (
+        Write.objects.select_for_update(of=("self",))
+        .select_related("reply")
+        .filter(pk=pk, target=Write.Target.MAIL_REPLY)
+        .first()
+    )
+
+
+def _apply(write: Write, event: Event, **fields: Any) -> bool:
+    """잠근 줄을 `reply_next` 로 옮겨 저장한다. 못 가는 간선이면 그대로 두고 거짓."""
+    before = state_of(write)
     try:
-        to = reply_next(state_of(write), event)
+        to = reply_next(before, event)
     except BadMove:
         log.warning("답장 %s: %s 에서 %r — 그대로", write.pk, write.status, event)
         return False
     write.status, write.updated_at = _TO_STATUS[to], now()
     write.save(update_fields=["status", "updated_at"])
+    if to is ReplyState.UNKNOWN and before is not ReplyState.UNKNOWN:
+        fields |= {"unknown_since": now(), "looked_at": now()}
+    if to is ReplyState.SENT and before is not to:
+        fields = {"reason": ""} | fields  # 미룬 까닭·반송 이유는 보냄에서 지운다
+        if not write.reply.sent_at:
+            fields["sent_at"] = now()
+    _note(write, **fields)
+    return True
+
+
+def _note(write: Write, **fields: Any) -> None:
     reply = write.reply
     for k, v in fields.items():
         setattr(reply, k, v)
     if fields:
         reply.save(update_fields=list(fields))
-    return True
+
+
+def _move(pk: int, edition: int, event: Event, **fields: Any) -> bool:
+    """잠그고 옮긴다. 그사이 다시 보내기로 판이 바뀌었으면 손대지 않고 거짓."""
+    with transaction.atomic():
+        write = _lock(pk)
+        if write is None or write.reply.edition != edition:
+            return False
+        return _apply(write, event, **fields)
 
 
 def _mid(value: str) -> str:
@@ -87,6 +140,38 @@ def _key(write: Write, edition: int) -> str:
     return f"reply:{write.pk}:{edition}"
 
 
+def _day_start(day: date) -> datetime:
+    return timezone.make_aware(datetime.combine(day, time.min))
+
+
+def _due() -> tuple[datetime, str]:
+    """보낼 때와 미룬 까닭. 문맥 테넌트의 그날 답장 행이 `DAILY_LIMIT` 이면 다음 빈 날 0시로."""
+    today = timezone.localdate(now())
+    rows = Outbox.objects.filter(tenant=current_tenant(), topic=TOPIC)
+    for ahead in range(HORIZON_DAYS):
+        day = today + timedelta(days=ahead)
+        start = _day_start(day)
+        if rows.filter(
+            due_at__gte=start, due_at__lt=_day_start(day + timedelta(days=1))
+        ).count() < (DAILY_LIMIT):
+            if ahead == 0:
+                return now(), ""
+            return start, f"하루 {DAILY_LIMIT}통 상한 — {day:%m월 %d일}에 보냅니다."
+    raise Refused(f"하루 {DAILY_LIMIT}통 상한이 {HORIZON_DAYS}일 뒤까지 찼습니다.")
+
+
+def _queue(write: Write, reply: ReplyMail) -> None:
+    due, why = _due()
+    if why:
+        _note(write, reason=why)
+    outbox.enqueue(
+        TOPIC,
+        {"write": write.pk, "edition": reply.edition},
+        idempotency_key=_key(write, reply.edition),
+        due_at=due,
+    )
+
+
 def enqueue(message: Message, flow: ConfigFlow) -> Write:
     """확인 직후(같은 트랜잭션): 답장 쓰기 줄 + `ReplyMail` + Outbox 행. 이미 있으면 그 줄."""
     found = Write.objects.filter(message=message).first()
@@ -105,12 +190,13 @@ def enqueue(message: Message, flow: ConfigFlow) -> Write:
         text=text,
         message_id=_new_message_id(),
     )
-    outbox.enqueue(
-        TOPIC,
-        {"write": write.pk, "edition": reply.edition},
-        idempotency_key=_key(write, reply.edition),
-    )
+    _queue(write, reply)
     return write
+
+
+def blocked(address: str) -> BlockedAddress | None:
+    """문맥 테넌트의 막힌 주소 줄(반송 hard·수신 거부). 없으면 None."""
+    return BlockedAddress.objects.filter(address=address.strip().lower()).first()
 
 
 def our_message_ids(*candidates: str) -> frozenset[str]:
@@ -151,8 +237,168 @@ def _outgoing(write: Write, reply: ReplyMail) -> mail.OutgoingMail:
     )
 
 
+class Refused(Exception):
+    """다시 보내기·직접 보냄 표시를 할 수 없다 — 글은 화면 알림 그대로."""
+
+
+def decided(write: Write) -> bool:
+    """알 수 없음에 든 지 24시간이 지났다 — 사람이 판정할 때."""
+    since = write.reply.unknown_since or write.updated_at
+    return now() - since >= DECIDE_AFTER
+
+
+def _ledger(write: Write, action: str, by: AbstractBaseUser, **data: Any) -> None:
+    message = write.message
+    LedgerEntry.objects.create(
+        action=action, actor_id=by.pk, paste_id=message.paste_id, message=message, data=data
+    )
+
+
+def _open(message_id: str) -> Write:
+    write = (
+        Write.objects.select_for_update(of=("self",))
+        .select_related("reply", "message")
+        .filter(message_id=message_id, target=Write.Target.MAIL_REPLY)
+        .first()
+    )
+    if write is None:
+        raise Refused("답장이 없습니다.")
+    return write
+
+
+def _unknown_gate(write: Write, *, admin: bool, sure: bool) -> None:
+    if not decided(write):
+        raise Refused("알 수 없음은 24시간 동안 메일 서비스에 다시 묻습니다.")
+    if not admin:
+        raise Refused("알 수 없는 답장은 관리자만 처리합니다.")
+    if not sure:
+        raise Refused("「두 번 갈 수 있습니다」 확인을 거치지 않았습니다.")
+
+
+@transaction.atomic
+def resend(
+    message_id: str, by: AbstractBaseUser, *, to: str = "", admin: bool = False, sure: bool = False
+) -> Write:
+    """다시 보내기 — 늘 새 판(+1)·새 `Message-ID`·새 Outbox 행.
+
+    실패(일시)·알 수 없음은 같은 주소로, 반송·수신 거부는 고친 주소(`to`)로만. 서비스가 받지 않아
+    실패한 판(`rejected`)·막힌 주소는 거절. 알 수 없음은 24시간 뒤 관리자가 `sure` 로만.
+    """
+    write = _open(message_id)
+    reply, state = write.reply, state_of(write)
+    if state is ReplyState.FAILED:
+        if reply.rejected:
+            raise Refused(f"메일 서비스가 받지 않아 다시 보내지 않습니다: {reply.reason}")
+        address = reply.to
+    elif state in (ReplyState.BOUNCED, ReplyState.COMPLAINED):
+        address = to.strip()
+        if not is_address(address):
+            raise Refused("고친 받는 이 주소를 넣으세요.")
+    elif state is ReplyState.UNKNOWN:
+        _unknown_gate(write, admin=admin, sure=sure)
+        address = reply.to
+    else:
+        raise Refused("지금은 다시 보낼 수 없습니다.")
+    if blocked(address) is not None:
+        raise Refused(f"{address} 은(는) 반송·수신 거부로 막힌 주소입니다.")
+    if not _apply(write, RESEND):
+        raise Refused("지금은 다시 보낼 수 없습니다.")
+    _note(
+        write,
+        edition=reply.edition + 1,
+        to=address,
+        message_id=_new_message_id(),
+        reason="",
+        rejected=False,
+        sent_at=None,
+        unknown_since=None,
+        looked_at=None,
+    )
+    _queue(write, reply)
+    _ledger(write, LedgerEntry.Action.REPLY_RESENT, by, edition=reply.edition, to=address)
+    return write
+
+
+@transaction.atomic
+def mark_sent(message_id: str, by: AbstractBaseUser, *, admin: bool = False) -> Write:
+    """「직접 보냄 표시」 — 반송·수신 거부는 누구나, 알 수 없음은 24시간 뒤 관리자만."""
+    write = _open(message_id)
+    state = state_of(write)
+    if state is ReplyState.UNKNOWN:
+        _unknown_gate(write, admin=admin, sure=True)
+    elif state not in (ReplyState.BOUNCED, ReplyState.COMPLAINED):
+        raise Refused("지금은 직접 보냄으로 표시할 수 없습니다.")
+    _apply(write, MARK_SENT)
+    _ledger(write, LedgerEntry.Action.REPLY_MARKED, by, edition=write.reply.edition)
+    return write
+
+
+def on_delivery(events: list[mail.DeliveryEvent]) -> None:
+    """반송·수신 거부 웹훅 갈고리(`AX_MAIL_HOOKS["delivery"]`). 테넌트는 우리 `Message-ID` 로.
+
+    지금 판의 `Message-ID` 일 때만 옮긴다(지난 판의 반송은 버림). hard 반송·수신 거부 주소는 그
+    테넌트의 막힌 주소에 넣는다.
+    """
+    for event in events:
+        mid = _mid(event.message_id)
+        reply = (
+            ReplyMail.unscoped(reason="반송 웹훅: Message-ID 로 테넌트 찾기")
+            .filter(message_id=mid)
+            .select_related("tenant")
+            .first()
+        )
+        if reply is None:
+            log.info("반송: 모르는 Message-ID — 버림")
+            continue
+        with with_tenant(reply.tenant), transaction.atomic():
+            write = _lock(reply.write_id)
+            if write is None or write.reply.message_id != mid:
+                continue
+            label = "수신 거부" if event.kind == "complaint" else "반송"
+            reason = (event.reason or label)[:500]
+            moved = _apply(write, Delivered(event.kind), reason=reason)
+            if moved and (event.permanent or event.kind == "complaint"):
+                BlockedAddress.objects.get_or_create(
+                    address=write.reply.to.strip().lower(),
+                    defaults={"kind": event.kind, "reason": reason},
+                )
+
+
+def look_unknown(worker_id: str) -> int:
+    """워커 일거리: 알 수 없는 답장을 10분마다 서비스에 묻는다(`Looked`). Outbox 행은 그대로 둔다.
+
+    처리한 답장 수를 돌려준다. 물어볼 때가 된 답장이 없으면 0.
+    """
+    rows = list(
+        ReplyMail.unscoped(reason="주기 lookup: 알 수 없는 답장")
+        .filter(write__status=W.UNKNOWN, looked_at__lte=now() - LOOK_EVERY)
+        .select_related("tenant")[:LOOK_BATCH]
+    )
+    for reply in rows:
+        with with_tenant(reply.tenant):
+            try:
+                found: Lookup = mail.service().lookup(f"<{reply.message_id}>")
+            except Exception:  # 서비스 오류 — 10분 뒤 다시
+                log.warning("답장 %s: lookup 실패", reply.write_id, exc_info=True)
+                found = "unknown"
+            fields: dict[str, Any] = {"looked_at": now()}
+            if found == "failed":
+                fields["reason"] = "메일 서비스 조회: 보내지 못함"
+            _move(reply.write_id, reply.edition, Looked(found), **fields)
+    return len(rows)
+
+
+@outbox.requeue_check(TOPIC)
+def _no_requeue(row: Outbox) -> None:
+    """답장 Outbox 행은 재큐하지 않는다 — 다시 보내기는 늘 새 판·새 행이다."""
+    raise Rejected("답장은 다시 보내기(새 판)로만 보냅니다.")
+
+
 class ReplyHandler:
-    """Outbox `intake.reply` 처리기. 행은 판 하나 — 지난 판의 행이면 손대지 않는다."""
+    """Outbox `intake.reply` 처리기. 행은 판 하나 — 지난 판의 행이면 손대지 않는다.
+
+    상태는 잠금(`_move`) 아래서만 옮긴다 — 보내는 동안 온 반송이 보냄 확인에 덮이지 않는다.
+    """
 
     def _write(self, row: Outbox) -> Write | None:
         write = (
@@ -168,20 +414,25 @@ class ReplyHandler:
         write = self._write(row)
         if write is None:
             return
-        if not _move(write, OutboxMoved("sending")):
+        edition = write.reply.edition
+        if not _move(write.pk, edition, OutboxMoved("sending")):
             return  # 반송·직접 보냄 표시 등으로 이미 끝났다
         reply = write.reply
         try:
+            if blocked(reply.to) is not None:
+                raise mail.SendRejected(f"{reply.to} 은(는) 막힌 주소입니다.")
             mail.service().send(_outgoing(write, reply))
         except (mail.SendRejected, mail.NotConnected) as e:
-            write.reply.reason = str(e)[:500] or type(e).__name__
-            write.reply.save(update_fields=["reason"])
-            raise Rejected(write.reply.reason) from e
+            reason = str(e)[:500] or type(e).__name__
+            _note_locked(write.pk, edition, reason=reason, rejected=True)
+            raise Rejected(reason) from e
+        except mail.SendUncertain as e:
+            raise NeedsHuman(str(e) or "보냈는지 모름") from e
         except mail.SendUnavailable as e:
             if row.attempts < row.max_attempts:  # 다시 대기로(워커 `retry`)
-                _move(write, OutboxMoved("pending"))
+                _move(write.pk, edition, OutboxMoved("pending"))
             raise Transient(str(e) or "메일 서비스에 닿지 못함") from e
-        _move(write, OutboxMoved("done"), sent_at=now())
+        _move(write.pk, edition, OutboxMoved("done"))
 
     def lookup(self, row: Outbox) -> outbox.Seen:
         """임대가 끝난 행 — 서비스에 우리 `Message-ID` 를 묻는다. 실패면 다시 보낸다."""
@@ -190,7 +441,7 @@ class ReplyHandler:
             return outbox.Seen.DONE
         found = mail.service().lookup(f"<{write.reply.message_id}>")
         if found == "sent":
-            _move(write, OutboxMoved("done"), sent_at=now())
+            _move(write.pk, write.reply.edition, OutboxMoved("done"))
             return outbox.Seen.DONE
         if found == "failed":
             return outbox.Seen.NOT_FOUND
@@ -202,5 +453,15 @@ class ReplyHandler:
             return
         status: OutboxStatus = "dead" if row.status == Outbox.Status.DEAD else "unknown"
         with transaction.atomic():
-            reason = write.reply.reason or error[:500]
-            _move(write, OutboxMoved(status), reason=reason)
+            locked = _lock(write.pk)
+            if locked is None or locked.reply.edition != write.reply.edition:
+                return
+            reason = locked.reply.reason or error[:500]
+            _apply(locked, OutboxMoved(status), reason=reason)
+
+
+def _note_locked(pk: int, edition: int, **fields: Any) -> None:
+    with transaction.atomic():
+        write = _lock(pk)
+        if write is not None and write.reply.edition == edition:
+            _note(write, **fields)

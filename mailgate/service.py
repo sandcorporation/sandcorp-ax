@@ -40,6 +40,10 @@ class SendUnavailable(Exception):
     """서비스에 닿지 못했다 — 나중에 다시 보낼 수 있다."""
 
 
+class SendUncertain(Exception):
+    """요청은 나갔는데 답을 못 받았다 — 보냈는지 모른다(다시 보내지 않고 `lookup` 으로 가린다)."""
+
+
 class NotConnected(Exception):
     """고른 받는 길·보내는 길이 이 서비스에 연결되지 않았다 — 저장·보내기를 막는다."""
 
@@ -140,7 +144,8 @@ class MailService(Protocol):
     def send(self, mail: OutgoingMail) -> str:
         """`mail.via` 길로 보내고 `Message-ID` 를 돌려준다.
 
-        `SendRejected`·`SendUnavailable`, 연결 안 된 길이면 아무것도 보내지 않고 `NotConnected`.
+        `SendRejected`·`SendUnavailable`·`SendUncertain`(보냈는지 모름). 연결 안 된 길이면
+        아무것도 보내지 않고 `NotConnected`.
         """
         ...
 
