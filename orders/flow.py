@@ -283,7 +283,7 @@ class OrderFlow(flows.Flow):
         )
         code = draft.customer.code or next(iter([*draft.customer.candidates, *ai]), None)
         if code:
-            ref = card.extra.setdefault("ref", reference.current())
+            ref: parser.Reference = card.extra.setdefault("ref", reference.current())
             found = ref.customer(code)
             if found is not None:
                 return found.name
