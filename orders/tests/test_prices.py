@@ -67,3 +67,23 @@ def test_unwritten_order_gets_price_into_its_pending_write(two_tenants: tuple[Se
         (job,) = Job.objects.filter(kind=Job.Kind.WRITE)
     assert job.payload["lines"][0]["cells"]["price"] == 8000
     assert "단가가 빈 주문이 없습니다." in a.client.get(a.url("prices/")).content.decode()
+
+
+def test_price_job_never_appends_a_row_missing_from_excel(two_tenants: tuple[Seat, Seat]) -> None:
+    a, _ = two_tenants
+    _load(a)
+    excel = _excel()
+    helper = Helper(LocalServer(a.tenant), excel, {"orders": ORDERS})
+    with use_clock(FixedClock(T0)):
+        helper.send_snapshots()
+    assert a.client.post(a.url("prices/"), {"id": "XL1", "price": "12000"}).status_code == 303
+    del excel.tabs["주문장부"][2]  # 단가를 보내는 사이 사람이 엑셀에서 그 줄을 지웠다
+
+    with use_clock(FixedClock(T0 + timedelta(minutes=1))):
+        assert helper.tick() == 1
+    assert list(excel.tabs["주문장부"]) == [1]  # 새 줄을 덧붙이지 않는다
+    with with_tenant(a.tenant):
+        (job,) = Job.objects.filter(kind=Job.Kind.WRITE)
+    assert (job.status, job.result) == ("mismatch", {"missing": ["XL1"]})
+    page = a.client.get(a.url("prices/")).content.decode()
+    assert 'aria-label="엑셀에 못 쓴 단가"' in page and "XL1" in page and "12000원" in page

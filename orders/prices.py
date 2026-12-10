@@ -50,6 +50,32 @@ def sending() -> dict[str, int]:
     return out
 
 
+@dataclass(frozen=True)
+class Unwritten:
+    id: str
+    price: int
+    at: object  # 도우미가 보고한 시각
+
+
+UNWRITTEN_SHOWN = 20
+
+
+def unwritten() -> list[Unwritten]:
+    """엑셀에서 줄을 못 찾아 쓰지 않은 단가 일감(최근 것부터)."""
+    rows = Job.objects.filter(
+        kind=Job.Kind.WRITE, status=Job.Status.MISMATCH, payload__purpose=PURPOSE
+    ).order_by("-done_at", "-created_at")[:UNWRITTEN_SHOWN]
+    missing = (
+        (job, set(job.result.get("missing") or [])) for job in rows if isinstance(job.result, dict)
+    )
+    return [
+        Unwritten(line["id"], int(line["cells"]["price"]), job.done_at)
+        for job, ids in missing
+        for line in job.payload.get("lines", [])
+        if line["id"] in ids
+    ]
+
+
 def items() -> list[Item]:
     ref = reference.current()
     rows = [r for r in services.ledger_rows() if parser.needs_price(r)]
@@ -86,6 +112,7 @@ def set_price(line_id: str, price: int) -> None:
             {
                 "sheet": services.SHEET,
                 "purpose": PURPOSE,
+                "update_only": True,  # 엑셀에 없는 줄을 덧붙이지 않는다
                 "lines": [{"id": line_id, "cells": cells}],
             },
         )

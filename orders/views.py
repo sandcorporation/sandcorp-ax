@@ -36,7 +36,11 @@ def prices(request: HttpRequest, slug: str) -> HttpResponse:
                 return HttpResponseRedirect(
                     reverse("orders:prices", kwargs={"slug": slug}), status=303
                 )
-    context = shell.context(request, "review") | {"items": order_prices.items(), "error": error}
+    context = shell.context(request, "review") | {
+        "items": order_prices.items(),
+        "unwritten": order_prices.unwritten(),
+        "error": error,
+    }
     return render(request, "orders/prices.html", context, status=status)
 
 
