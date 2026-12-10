@@ -130,6 +130,7 @@ class Flow:
     source_label: str = "받은 글"  # 원문 머리
     pipe: str = ""  # 들어오는 곳 → 쓰는 곳(사이드 메뉴)
     writes_label: str = "쓰기 상태"  # 쓰기 상태 화면·메뉴 이름(메일 답장 업무는 「답장 상태」)
+    ok_labels: Mapping[str, str] = {}  # 처리 종류 → 확인 단추 글(없는 종류는 「확인」)
     kind_tones: Mapping[str, str] = {}  # 건 종류 → 배지 tone(없으면 neutral)
     output: Slot | None = None  # 출력물 화면
     review: Slot | None = None  # 확인 필요 보기 화면
@@ -235,7 +236,7 @@ class Flow:
         return [str(draft[f.name]) for f in self.fields if draft.get(f.name)]
 
     def ok_label(self, card: Card) -> str:
-        return "확인"
+        return self.ok_labels.get(card.kind, "확인")
 
     def kind_label(self, card: Card) -> str:
         return self.kinds.get(card.kind, "")

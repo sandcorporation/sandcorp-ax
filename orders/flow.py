@@ -221,6 +221,7 @@ class OrderFlow(flows.Flow):
     noun = "주문"
     source_label = "카톡 글"
     pipe = "카톡 글 → 주문장부"
+    ok_labels = OK_LABEL
     kind_tones = {"change": "warning", "cancel": "warning"}  # noqa: RUF012
     output = flows.Slot("orders:dispatch", "배차표")
     review = flows.Slot("orders:prices", "단가 확인 필요")
@@ -385,7 +386,11 @@ class OrderFlow(flows.Flow):
         for line in draft.lines:
             product = ref.product(line.code)
             name = product.name if product else line.raw
-            qty = f" {qty_text(line.qty)}{line.unit or ''}" if line.qty is not None else ""
+            # 품목 미정이면 이름 자리가 원문 조각이라 수량이 이미 들어 있을 수 있다.
+            said = not product and parser.find_qtys(line.raw, ref)
+            qty = ""
+            if line.qty is not None and not said:
+                qty = f" {qty_text(line.qty)}{line.unit or ''}"
             parts.append(f"{name}{qty}")
         return parts
 
@@ -412,9 +417,6 @@ class OrderFlow(flows.Flow):
 
     def evidence(self, card: flows.Card) -> list[str]:
         return [line.raw for line in _draft(card).lines if line.raw]
-
-    def ok_label(self, card: flows.Card) -> str:
-        return OK_LABEL.get(_draft(card).kind, "확인")
 
     def ai_ask(self, message: Message, skip: Iterable[str]) -> flows.AiAsk | None:
         return ai.ask(parser.draft_from_dict(message.draft), skip)

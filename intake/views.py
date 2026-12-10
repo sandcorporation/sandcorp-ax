@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -181,6 +182,8 @@ def _page(
         "median": services.median_seconds_per_message(),
         "failed": failed,
         "kinds": flow.kinds,
+        "from_list": not failed
+        and request.GET.get("from") == "list",  # 목록에서 연 건은 제목에 초점
         "last_paste": last,
         "today_pastes": pasted.filter(pasted_at__date=today).count(),
         "today_mails": mailed.count(),
@@ -205,11 +208,19 @@ def _page(
             "alerts": [*flow.alerts(card), *ai_alerts],
             "raw": flow.evidence(card),
             "ok_label": flow.ok_label(card),
+            "ok_labels": _ok_labels(flow),
             "kind_tone": flow.kind_tones.get(card.kind, "neutral"),
             "kind_label": flow.kind_label(card),
             **_mail(flow, card.message),
         }
     return render(request, "intake/inbox.html", context, status=status)
+
+
+def _ok_labels(flow: flows.Flow) -> str:
+    """처리 종류를 고르면 확인 단추 글을 바로 바꾸도록 종류별 글을 넘긴다(ax.js)."""
+    if not flow.ok_labels:
+        return ""
+    return json.dumps({k: flow.ok_labels.get(k, "확인") for k in flow.kinds}, ensure_ascii=False)
 
 
 def _mail(flow: flows.Flow, message: Message) -> dict[str, object]:
@@ -529,18 +540,36 @@ def handoffs(request: HttpRequest, slug: str) -> HttpResponse:
         who = f"{handoff.to} {handoff.customer}".strip()
         if request.POST.get("action") == "reopen":
             services.reopen_handoff(handoff.pk)
-            shell.notify(request, f"{who} 처리함 표시를 되돌렸습니다.")
+            shell.notify(request, f"{who} 넘겼음 표시를 되돌렸습니다.")
         else:
             services.mark_handoff_done(handoff.pk, request.user)
-            shell.notify(request, f"{who} 처리함으로 표시했습니다.", reopen=handoff.pk)
+            shell.notify(request, f"{who} 넘겼음으로 표시했습니다.", reopen=handoff.pk)
         return HttpResponseRedirect(request.path, status=303)
     shown = Handoff.objects.exclude(to="접수 확인").select_related(
-        "message", "message__decided_by", "done_by"
+        "message", "message__paste", "message__decided_by", "done_by"
     )
     done = shown.exclude(done_at=None).order_by("-done_at")
-    items = [*shown.filter(done_at=None)[:100], *done[:50]]
+    items = [_handoff_row(h) for h in [*shown.filter(done_at=None)[:100], *done[:50]]]
     return render(
         request, "intake/handoffs.html", shell.context(request, "handoffs") | {"items": items}
+    )
+
+
+@dataclass
+class HandoffRow:
+    h: Handoff
+    case: str  # 「n번 이름」
+    case_url: str
+    case_state: str
+
+
+def _handoff_row(h: Handoff) -> HandoffRow:
+    """넘길 일 줄의 건 링크: 확인할 건에 남은 건은 그 건, 닫힌 건은 그 업무의 쓰기 상태."""
+    m = h.message
+    flow = flows.of(m)
+    url = shell.flow_url("inbox", flow) + f"?m={m.pk}" if m.state in Message.OPEN else ""
+    return HandoffRow(
+        h, flows.label_of(m), url or shell.flow_url("writes", flow), m.get_state_display()
     )
 
 

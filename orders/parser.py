@@ -526,6 +526,8 @@ _HEAD = re.compile(r"^\[([^\]]+)\]\s*\[(오전|오후)\s*(\d{1,2}):(\d{2})\]\s?"
 _HEAD_MOBILE = re.compile(
     r"^(\d{4})\.\s?(\d{1,2})\.\s?(\d{1,2})\.?\s(오전|오후)\s(\d{1,2}):(\d{2}),\s*([^:]+?)\s:\s?"
 )
+# 시각 없는 `[이름] 글` 꼴(손으로 옮겨 적은 대화). [사진]·[이미지] 자리표시는 이름이 아니다.
+_HEAD_NAME = re.compile(r"^\[(?!사진|이미지)([^\[\]]{1,20})\]\s+(?=\S)")
 
 
 def _to24(ap: str, h: str, mi: str) -> str:
@@ -559,6 +561,9 @@ def clean_paste(raw: str) -> Pasted:
             time = _to24(m[4], m[5], m[6])
             senders.append(m[7].strip())
             line = line[len(m[0]) :]
+        elif m := _HEAD_NAME.match(line):
+            senders.append(m[1].strip())
+            line = line[len(m[0]) :]
         line = re.sub(r"^>\s?", "", line)
         if line.strip():
             body.append(line.strip())
@@ -584,6 +589,7 @@ def _split_blocks(raw: str, ref: Reference) -> list[str]:
 
 def split_paste(raw: str, ref: Reference | None = None) -> list[str]:
     """여러 메시지를 보낸 사람·시각으로 나눈다. 같은 사람이 10분 안에 이어 보낸 것은 하나.
+    시각 없는 `[이름] 글` 꼴은 이름이 바뀌는 줄에서 나눈다.
 
     보낸 사람 머리줄이 없으면(문자 복사) `ref` 의 거래처 이름으로 빈 줄 문단을 나눈다.
     """
@@ -610,6 +616,12 @@ def split_paste(raw: str, ref: Reference | None = None) -> list[str]:
                 cur = Chunk(who, minute, header, [])
                 chunks.append(cur)
             cur.minute = minute
+            cur.lines.append(line)
+        elif m := _HEAD_NAME.match(line):
+            who = m[1].strip()
+            if cur is None or cur.who != who:
+                cur = Chunk(who, cur.minute if cur else 0, header, [])
+                chunks.append(cur)
             cur.lines.append(line)
         elif cur is not None:
             cur.lines.append(line)
