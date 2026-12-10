@@ -5,9 +5,11 @@
 <h1>넘길 일</h1>
 {% if items %}
 <ul class="stack" aria-label="넘길 일">{% for h in items %}
-<li><strong>{{ h.to }}</strong> · <time datetime="{{ h.at|date:'c' }}">{{ h.at|date:'n/j H:i' }}</time> · {{ h.customer|default:"—" }}
+<li{% if h.done_at %} class="muted"{% endif %}><strong>{{ h.to }}</strong> · <time datetime="{{ h.at|date:'c' }}">{{ h.at|date:'n/j H:i' }}</time> · {{ h.customer|default:"—" }}
+{% if h.done_at %} · <span class="ok">처리함</span> <time datetime="{{ h.done_at|date:'c' }}">{{ h.done_at|date:'n/j H:i' }}</time>{% if h.done_by %} {{ h.done_by.get_username }}{% endif %}{% endif %}
 <div>{{ h.reason }}</div>
-<blockquote class="paste-text">{{ h.text }}</blockquote></li>
+<blockquote class="paste-text">{{ h.text }}</blockquote>
+{% if not h.done_at %}<form method="post">{% csrf_token %}<input type="hidden" name="id" value="{{ h.pk }}"><button type="submit" class="plain" aria-label="{{ h.to }} {{ h.customer|default:'' }} 처리함 표시">처리함 표시</button></form>{% endif %}</li>
 {% endfor %}</ul>
 {% else %}<p>넘길 일이 없습니다.</p>{% endif %}
 {% endblock %}

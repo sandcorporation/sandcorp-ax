@@ -41,6 +41,8 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    # 화면 요청에 온 키트 JSON 거부(401·403)를 앱의 막힘 화면으로 — 키트 미들웨어 바깥.
+    "web.blocked.BlockedPageMiddleware",
     # 연결 도우미의 기계 자격(Bearer) — 보호 경로(`/helper/`)만 읽는다. 테넌트 해석 앞.
     "sandcorp_kit.auth.resource.BearerMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",

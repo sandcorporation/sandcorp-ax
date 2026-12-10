@@ -23,6 +23,7 @@
 <div><label for="day">배송일</label><input type="date" id="day" name="day" value="{{ board.day|date:'Y-m-d' }}"></div>
 <button type="submit" class="plain">보기</button>
 </form>
+{% if empty %}<p role="alert" class="warn">{{ board.day|date:"n/j" }} {{ empty }}에 실을 주문이 없어 출력하지 않았습니다.</p>{% endif %}
 <form method="post" aria-label="회차">
 {% csrf_token %}
 <input type="hidden" name="day" value="{{ board.day|date:'Y-m-d' }}">

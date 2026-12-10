@@ -113,9 +113,10 @@ def test_round_sheets_print_and_reprint(two_tenants: tuple[Seat, Seat]) -> None:
         grouped = LedgerEntry.objects.filter(action="grouped").count()
     rounds = {f"round-{x}": "오후" for x in refs}  # A 의 줄 id 를 B 가 보낸다
     sheet = _post(b, timedelta(hours=4), **rounds, action="print:오후")
+    assert "empty=" in sheet  # 실을 주문이 없으니 0줄 배차표를 만들지 않는다
     assert "박말순" not in b.client.get(sheet).content.decode()
     with with_tenant(b.tenant):
-        assert Printout.objects.get().rows == []
+        assert not Printout.objects.exists()
         assert not PrintMark.objects.exists()
         assert not LedgerEntry.objects.filter(action="grouped").exists()
     with with_tenant(a.tenant):
@@ -160,3 +161,35 @@ def test_manual_write_line_is_not_counted_twice(two_tenants: tuple[Seat, Seat]) 
         snapshots.receive("orders", "h", [{"row": 2, "id": "XL9", "values": hand}])
         rows = dispatch.board(date(2026, 4, 15)).lines
     assert [(x.row["id"], x.unwritten) for x in rows] == [("XL9", False)]
+
+
+def test_round_with_nothing_to_load_is_not_printed(two_tenants: tuple[Seat, Seat]) -> None:
+    """회차가 정해지지 않은 줄뿐이면 출력하지 않고 빈 상태(#29)."""
+    a, _ = two_tenants
+    with with_tenant(a.tenant):
+        snapshots.receive(
+            "orders", "h", [{"row": 2, "id": "XL1", "values": SHEET_ROW | {"seq": ""}}]
+        )
+    to = _post(a, timedelta(), action="print:오후", **{"round-XL1": ""})
+    assert "/dispatch/?" in to and "empty=" in to
+    with with_tenant(a.tenant):
+        assert not Printout.objects.exists()
+    page = a.client.get(to).content.decode()
+    assert "4/15 오후에 실을 주문이 없어 출력하지 않았습니다." in page
+    assert "출력 <time" not in page
+
+    to = _post(a, timedelta(minutes=1), action="print:오후", **{"round-XL1": "오후"})
+    with with_tenant(a.tenant):
+        assert Printout.objects.get().group == "오후"  # 고르고 출력하면 나온다
+
+
+def test_board_defaults_to_next_delivery_day(two_tenants: tuple[Seat, Seat]) -> None:
+    a, _ = two_tenants
+    later = SHEET_ROW | {"delivery_date": "2026-04-17"}
+    with with_tenant(a.tenant):
+        snapshots.receive("orders", "h", [{"row": 2, "id": "XL1", "values": later}])
+    with use_clock(FixedClock(T0)):
+        page = a.client.get(a.url("dispatch/")).content.decode()
+    assert 'name="day" value="2026-04-17"' in page
+    with with_tenant(a.tenant), use_clock(FixedClock(T0)):
+        assert dispatch.next_day(date(2026, 4, 18)) == date(2026, 4, 19)  # 잡힌 날 없으면 내일

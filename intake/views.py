@@ -76,11 +76,11 @@ def _page(
         "failed": failed,
         "kinds": flow.kinds,
         "decided": Message.objects.exclude(state__in=Message.OPEN)
-        .select_related("excel_write")
+        .select_related("excel_write", "paste")
         .order_by("-decided_at")[:20],
         "open_writes": list(
             Write.objects.filter(status__in=writes.OPEN)
-            .select_related("message")
+            .select_related("message__paste")
             .order_by("message__decided_at")
         ),
         "median": services.median_seconds_per_message(),
@@ -128,6 +128,13 @@ def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
             return _page(request, PasteForm(), status=400, notice=notice)
         if action in STEPS:
             STEPS[action](message.pk, request.user)
+        elif action and action != "confirm":
+            with transaction.atomic():
+                locked = Message.objects.select_for_update().get(pk=message.pk)
+                if locked.state not in Message.OPEN:
+                    raise services.AlreadyDecided(locked.state)
+                if not flows.of(message).rework(locked, request.POST, action):
+                    return HttpResponse(status=400)
         else:
             with transaction.atomic():
                 services.confirm(message.pk, request.POST, request.user)
@@ -144,7 +151,15 @@ def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
 
 @member_page("intake.paste")
 def handoffs(request: HttpRequest, slug: str) -> HttpResponse:
-    items = Handoff.objects.exclude(to="접수 확인").select_related("message")[:100]
+    if request.method == "POST":
+        assert request.user.is_authenticated
+        raw = request.POST.get("id", "")
+        handoff = get_object_or_404(Handoff, pk=int(raw) if raw.isdigit() else 0)
+        services.mark_handoff_done(handoff.pk, request.user)
+        return HttpResponseRedirect(request.path, status=303)
+    shown = Handoff.objects.exclude(to="접수 확인").select_related("message", "done_by")
+    done = shown.exclude(done_at=None).order_by("-done_at")
+    items = [*shown.filter(done_at=None)[:100], *done[:50]]
     return render(request, "intake/handoffs.html", tab_context(request, items))
 
 

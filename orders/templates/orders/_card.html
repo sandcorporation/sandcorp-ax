@@ -41,14 +41,23 @@
 <div class="warn">장부에 같은 주문</div>
 {% for r in dups %}<label class="check"><input type="checkbox" name="dup-{{ forloop.parentloop.counter0 }}" value="{{ r.id }}"{% if r.id in line.dup_ok %} checked{% endif %}> 따로 넣기 — {{ r.summary }} ({{ r.origin }})</label>{% endfor %}
 {% endif %}{% endwith %}
+{% if d.lines|length > 1 %}<label class="check"><input type="checkbox" name="drop-{{ forloop.counter0 }}" value="1"> {{ forloop.counter }}줄 빼기</label>{% endif %}
 </fieldset>
 {% endfor %}
 
-{% if d.kind == "change" or d.kind == "cancel" or d.kind == "inquiry" %}
-<fieldset>
+{% with picker=card.extra.picker %}
+<fieldset id="{{ m.id }}-links" data-kinds="change cancel inquiry"{% if not picker.shown %} hidden disabled{% endif %}>
 <legend>기존 주문</legend>
-{% for link in d.links %}<label class="check"><input type="checkbox" name="link" value="{{ link.id }}"{% if link.id in d.selected_links %} checked{% endif %}> {{ link.summary }}</label>{% empty %}<p class="muted">{{ d.link_note }}</p>{% endfor %}
+{% for link in picker.links %}<label class="check"><input type="checkbox" name="link" value="{{ link.id }}"{% if link.id in picker.selected %} checked{% endif %}> {{ link.summary }}</label>{% empty %}<p class="muted">{{ picker.note }}</p>{% endfor %}
 </fieldset>
+<script>
+document.getElementById("{{ m.id }}-kind").addEventListener("change", (event) => {
+  const box = document.getElementById("{{ m.id }}-links");
+  box.hidden = box.disabled = !box.dataset.kinds.split(" ").includes(event.target.value);
+});
+</script>
+{% endwith %}
+{% if d.kind == "change" or d.kind == "cancel" or d.kind == "inquiry" %}
 {% if card.extra.answers %}<dl class="answers" aria-label="답할 정보">{% for a in card.extra.answers %}
 <dt>주문</dt><dd>{{ a.order }}</dd><dt>배송일</dt><dd>{{ a.delivery }}</dd><dt>회차</dt><dd>{{ a.round }}</dd>
 {% endfor %}</dl>{% endif %}

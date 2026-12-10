@@ -93,6 +93,8 @@ class Flow:
     kinds: Mapping[str, str] = {}
     fields: Sequence[Field] = ()
     card_template: str = "intake/_card.html"  # 칸마다 글 상자 하나
+    # 「확인」 뒤에 붙는 흐름의 단추들. 「확인」 앞에 두면 Enter 가 그 단추를 누른다.
+    card_actions_template: str = ""
     tabs: Sequence[Tab] = ()
     sheets: Mapping[str, str] = {}
     write_sheet: str = ""
@@ -120,6 +122,14 @@ class Flow:
     def confirm(self, message: Message, post: QueryDict, by: AbstractBaseUser) -> Confirmed:
         """사람이 고친 값으로 확인. 빈 칸이면 `Missing`. `message.draft` 를 고쳐 둔다."""
         raise NotImplementedError
+
+    def summary(self, message: Message) -> str:
+        """목록에 한 줄로 보일 요약. 무슨 건인지(누구·무엇)가 앞에 온다."""
+        return message.text
+
+    def rework(self, message: Message, post: QueryDict, action: str) -> bool:
+        """확인 말고 초안만 고치는 동작(예: 줄 더하기). 맡았으면 고친 초안을 저장하고 True."""
+        return False
 
     def write_rows(self, ids: Sequence[str]) -> list[dict[str, Any]]:
         """어댑터가 쓸 줄들: [{"id": 원래 줄을 찾는 id, "cells": {칸: 값}}]."""
