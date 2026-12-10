@@ -117,6 +117,8 @@ ROLES = {
             "audit.read",
             "intake.*",
             "flow.manage",
+            # 월 AI 비용 한도(키트 `set_limit`) — 설정 화면.
+            "usage.manage",
         ],
     },
     "staff": {"name": "직원", "scopes": ["intake.*"]},

@@ -8,12 +8,15 @@ from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
 from sandcorp_kit.core.models import Tenant
+from sandcorp_kit.perm.check import check, current_principal
+from sandcorp_kit.usage.errors import LimitConflict
+from sandcorp_kit.usage.limits import MANAGE_SCOPE
 
 from accounts import members, tenancy
 from accounts.access import member_page, operator_page
 from accounts.models import Invite
 from intake import shell
-from intake.ops import NOT_AI, flow_summary
+from intake.ops import NOT_AI, LimitForm, flow_summary, limit_initial, set_monthly_limit
 
 
 def home(request: HttpRequest) -> HttpResponse:
@@ -111,9 +114,40 @@ class InviteForm(forms.Form):
     )
 
 
+LIMIT_NOTICE = "ax_limit_notice"
+
+
+def _limit(request: HttpRequest) -> LimitForm | HttpResponse:
+    """한도 바꾸기 POST — 바뀌면 303, 틀리면 다시 그릴 폼. 스코프 없으면 키트가 403."""
+    principal = current_principal(request)
+    form = LimitForm(request.POST)
+    if form.is_valid():
+        try:
+            set_monthly_limit(principal, form)
+        except LimitConflict:
+            # 지금 값·판으로 다시 채운다(까닭은 그대로).
+            form = LimitForm({**limit_initial(), "reason": form.cleaned_data["reason"]})
+            form.is_valid()
+            form.add_error(
+                None, "그새 다른 사람이 한도를 바꿨습니다. 지금 값을 보고 다시 바꾸세요."
+            )
+        else:
+            request.session[LIMIT_NOTICE] = (
+                f"월 AI 한도를 {form.cleaned_data['usd']:.2f} USD 로 바꿨습니다."
+            )
+            return HttpResponseRedirect(request.path, status=303)
+    return form
+
+
 @member_page("member.manage")
 def tenant_members(request: HttpRequest, slug: str) -> HttpResponse:
-    """설정(관리자만): 직원·초대와 흐름 값(읽기 전용)."""
+    """설정(관리자만): 직원·초대, 흐름 값(읽기 전용), 월 AI 한도(`usage.manage`)."""
+    limit_form: LimitForm | None = None
+    if request.method == "POST" and request.POST.get("action") == "limit":
+        done = _limit(request)
+        if isinstance(done, HttpResponse):
+            return done
+        limit_form = done
     if request.method == "POST" and request.POST.get("action") == "resend":
         made = members.open_invite(request.POST.get("email", ""))
         if made is None:
@@ -121,7 +155,7 @@ def tenant_members(request: HttpRequest, slug: str) -> HttpResponse:
         sent = members.send_invite(made, request.build_absolute_uri("/"))
         _mailed(request, sent, made, email=made.email)
         return HttpResponseRedirect(request.path, status=303)
-    form = InviteForm(request.POST or None)
+    form = InviteForm((request.POST or None) if limit_form is None else None)
     if request.method == "POST" and form.is_valid():
         try:
             made = members.invite(
@@ -137,11 +171,17 @@ def tenant_members(request: HttpRequest, slug: str) -> HttpResponse:
             return HttpResponseRedirect(request.path, status=303)
     rows = members.roster()
     summary = flow_summary()
+    can_limit = bool(check(current_principal(request), MANAGE_SCOPE))
+    if can_limit and limit_form is None:
+        limit_form = LimitForm(initial=limit_initial())
     context = shell.context(request, "settings") | {
         "form": form,
+        "limit_form": limit_form if can_limit else None,
+        "limit_notice": request.session.pop(LIMIT_NOTICE, None),
         "mail_notice": _notice(request),
         "rows": rows,
         "flow": [(k, v) for k, v in summary if k != NOT_AI],
         "not_ai": [x for k, v in summary if k == NOT_AI for x in v.split(", ") if v != "없음"],
     }
-    return render(request, "accounts/members.html", context, status=400 if form.errors else 200)
+    failed = form.errors or (limit_form is not None and limit_form.errors)
+    return render(request, "accounts/members.html", context, status=400 if failed else 200)

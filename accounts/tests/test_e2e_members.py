@@ -49,3 +49,31 @@ def test_keyboard_only_invite_at_390px(page: Page, live_server: LiveServer, owne
         2
     )  # 한도·이번 달 비용
     _no_side_scroll(page)
+
+
+def test_keyboard_only_limit_change_at_390px(
+    page: Page, live_server: LiveServer, owner: Seat
+) -> None:
+    page.context.add_cookies(
+        [{"name": "sessionid", "value": owner.client.cookies["sessionid"].value,
+          "url": live_server.url}]
+    )  # fmt: skip
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(owner.url("members/"))
+    _no_side_scroll(page)
+
+    form = page.get_by_role("form", name="월 AI 한도 바꾸기")
+    amount = form.get_by_role("spinbutton", name="월 AI 한도 (USD)")
+    amount.focus()
+    page.keyboard.press("ControlOrMeta+a")
+    page.keyboard.insert_text("12.5")
+    page.keyboard.press("Tab")
+    expect(form.get_by_role("textbox", name="바꾼 까닭")).to_be_focused()
+    page.keyboard.insert_text("성수기")
+    page.keyboard.press("Tab")
+    expect(form.get_by_role("button", name="한도 바꾸기")).to_be_focused()
+    page.keyboard.press("Enter")
+
+    expect(page.get_by_role("status")).to_have_text("월 AI 한도를 12.50 USD 로 바꿨습니다.")
+    expect(page.get_by_role("definition").filter(has_text="12.50 USD")).to_have_count(1)
+    _no_side_scroll(page)
