@@ -32,6 +32,7 @@ INSTALLED_APPS = [
     "intake",
     "orders",
     "connector",
+    "mailgate",
 ]
 
 MIDDLEWARE = [
@@ -140,6 +141,33 @@ _HELPER_ISSUERS = (
     else []
 )
 
+# 메일 서비스(인바운드 웹훅·답장 보내기). 지금 구현은 가짜(`fake`, 검토 환경) 하나다 — 비우면
+# 웹훅이 닫힌다(404). 가짜는 키트 `ALLOW_FAKE`(`KIT_ALLOW_FAKE`)가 켜진 환경에서만 풀린다.
+AX_MAIL_SERVICE = env.text("MAIL_SERVICE")
+# 웹훅 다음 단계(받는 주소 → 테넌트 → 거름 → 저장, 반송 처리).
+AX_MAIL_HOOKS = {
+    "inbound": "mailgate.hooks.drop_inbound",
+    "delivery": "mailgate.hooks.drop_delivery",
+}
+_MAIL_SLOTS = {"mailgate.service": AX_MAIL_SERVICE} if AX_MAIL_SERVICE else {}
+_MAIL_ADAPTERS = (
+    {
+        "mailgate.service": {
+            AX_MAIL_SERVICE: {
+                "default": {
+                    "ID": f"ax-mail-{AX_MAIL_SERVICE}",
+                    "OPTIONS": {
+                        "API_KEY": env.text("MAIL_API_KEY"),
+                        "WEBHOOK_SECRET": env.text("MAIL_WEBHOOK_SECRET"),
+                    },
+                }
+            }
+        }
+    }
+    if AX_MAIL_SERVICE
+    else {}
+)
+
 _STORAGE_BACKEND = env.text("STORAGE_BACKEND", "local")
 _STORAGE_OPTIONS = (
     {
@@ -187,7 +215,9 @@ SANDCORP_KIT: dict[str, Any] = {
     # 파서가 비운 칸의 후보(orders.ai). 월 한도는 키트 규칙 `ai.monthly.cost`(테넌트별 값).
     "AI": {"ROUTES": {"orders.fill": [f"anthropic:{_AI_MODEL}"]}, "MAX_TOKENS": 1024},
     "USAGE": {"PRICES": {f"anthropic:{_AI_MODEL}": _AI_PRICE}},
-    "SLOTS": {"storage.backend": _STORAGE_BACKEND},
+    # 가짜 어댑터 허용 — 검토 환경만. 운영에서는 비운다.
+    "ALLOW_FAKE": env.flag("KIT_ALLOW_FAKE"),
+    "SLOTS": {"storage.backend": _STORAGE_BACKEND, **_MAIL_SLOTS},
     "ADAPTERS": {
         "storage.backend": {
             _STORAGE_BACKEND: {
@@ -199,5 +229,6 @@ SANDCORP_KIT: dict[str, Any] = {
                 "default": {"ID": "ax-anthropic", "OPTIONS": {"API_KEY": env.text("AI_API_KEY")}}
             }
         },
+        **_MAIL_ADAPTERS,
     },
 }

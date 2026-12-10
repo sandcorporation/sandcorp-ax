@@ -15,6 +15,7 @@ PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
 TEST_ISSUER = "https://idp.example.test"
 AX_HELPER_ISSUER = "https://machines.example.test"
 AX_FAKE_HELPER = True
+AX_MAIL_SERVICE = "fake"
 HELPER_AUDIENCE = "https://ax.example.test/helper/"
 
 SANDCORP_KIT = {
@@ -44,8 +45,17 @@ SANDCORP_KIT = {
     },
     "OUTBOUND": {"ALLOW": []},
     # 저장소 바인딩 없음 → 시험에서는 메모리 fake.
-    "SLOTS": {},
-    "ADAPTERS": {},
+    "SLOTS": {"mailgate.service": "fake"},
+    "ADAPTERS": {
+        "mailgate.service": {
+            "fake": {
+                "default": {
+                    "ID": "ax-mail-fake",
+                    "OPTIONS": {"WEBHOOK_SECRET": "test-only-mail-webhook-secret"},
+                }
+            }
+        }
+    },
     "AI": {**SANDCORP_KIT["AI"], "ROUTES": {"orders.fill": ["fake:test-model"]}},
     "USAGE": {"PRICES": {"fake:test-model": {"input": "1", "output": "1", "cached": "1"}}},
 }

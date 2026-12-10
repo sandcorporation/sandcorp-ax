@@ -11,6 +11,7 @@ from sandcorp_kit.core.api import install
 from sandcorp_kit.core.http import health_router
 
 from intake import ops
+from mailgate.views import mail_webhook
 
 handler403 = "web.views.forbidden"
 handler404 = "web.views.not_found"
@@ -29,6 +30,8 @@ urlpatterns: list[URLPattern | URLResolver] = [
     path("t/<slug:slug>/", include("intake.urls")),
     path("t/<slug:slug>/", include("orders.urls")),
     path("helper/", include("connector.urls")),
+    # 메일 서비스 웹훅 — 로그인·테넌트 없이 서명이 인증이다.
+    path("hooks/mail/", mail_webhook, name="mail_webhook"),
     path("ops/tenants/<slug:slug>/flow/", ops.tenant_flow, name="ops_flow"),
     # 키트 API 를 뿌리에 붙인다(경로가 `kit/…` 그대로). 앱 URL 뒤에 둔다.
     path("", api.urls),

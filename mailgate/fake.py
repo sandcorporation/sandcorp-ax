@@ -1,0 +1,199 @@
+"""가짜 메일 서비스 — 시험·검토 환경용. 실제 서비스와 같은 인터페이스(`MailService`).
+
+웹훅 꼴: 본문 JSON `{"type": "inbound"|"delivery", "event_id", "mail"|"events"}`, 머리
+`X-Fake-Mail-Signature: t=<에폭 초>,v1=<hex HMAC-SHA256(키, "<t>." + 본문)>`. 키는 계정 옵션
+`WEBHOOK_SECRET`. 보낸 메일은 `FakeSent` 줄로 남아 다른 프로세스(관리 명령)도 본다.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+from collections.abc import Mapping
+from datetime import UTC, datetime
+from typing import Any, ClassVar
+
+from sandcorp_kit.core.clock import now
+from sandcorp_kit.core.ext import Adapter
+from sandcorp_kit.core.ids import new_ulid
+
+from mailgate.models import FakeSent
+from mailgate.service import (
+    BadPayload,
+    BadSignature,
+    DeliveryEvent,
+    InboundMail,
+    Lookup,
+    OutgoingMail,
+    Signed,
+)
+
+SIGNATURE_HEADER = "X-Fake-Mail-Signature"
+
+
+def signature(secret: str, at: int, body: bytes) -> str:
+    return hmac.new(secret.encode(), f"{at}.".encode() + body, hashlib.sha256).hexdigest()
+
+
+def sign(secret: str, body: bytes, at: datetime) -> dict[str, str]:
+    """웹훅 요청 머리 — 가짜 서비스가 보내는 것과 같다."""
+    t = int(at.timestamp())
+    return {SIGNATURE_HEADER: f"t={t},v1={signature(secret, t, body)}"}
+
+
+def _parse_header(value: str) -> tuple[int, str] | None:
+    parts = dict(p.split("=", 1) for p in value.split(",") if "=" in p)
+    t, v1 = parts.get("t", ""), parts.get("v1", "")
+    if not t.isdigit() or not v1:
+        return None
+    return int(t), v1
+
+
+def _json(body: bytes) -> dict[str, Any]:
+    try:
+        data = json.loads(body)
+    except ValueError as e:
+        raise BadPayload("JSON 이 아니다") from e
+    if not isinstance(data, dict):
+        raise BadPayload("본문은 객체다")
+    return data
+
+
+def _date(value: object) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+class FakeMailService(Adapter):
+    name: ClassVar[str] = "fake"
+    fake: ClassVar[bool] = True
+
+    @property
+    def secret(self) -> str:
+        return self.option("WEBHOOK_SECRET")
+
+    def verify(self, headers: Mapping[str, str], body: bytes) -> Signed:
+        lowered = {k.lower(): v for k, v in headers.items()}
+        parsed = _parse_header(lowered.get(SIGNATURE_HEADER.lower(), ""))
+        if parsed is None or not self.secret:
+            raise BadSignature("서명 머리가 없다")
+        t, v1 = parsed
+        if not hmac.compare_digest(signature(self.secret, t, body), v1):
+            raise BadSignature("서명이 틀렸다")
+        data = _json(body)
+        kind, event_id = data.get("type"), data.get("event_id")
+        if kind not in ("inbound", "delivery") or not isinstance(event_id, str) or not event_id:
+            raise BadPayload("type·event_id 가 없다")
+        return Signed(event_id=event_id, at=datetime.fromtimestamp(t, UTC), kind=kind)
+
+    def parse_inbound(self, body: bytes) -> InboundMail:
+        mail = _json(body).get("mail")
+        if not isinstance(mail, dict):
+            raise BadPayload("mail 이 없다")
+        try:
+            return InboundMail(
+                message_id=str(mail.get("message_id", "")),
+                sender=str(mail["from"]),
+                sender_name=str(mail.get("from_name", "")),
+                to=tuple(str(a) for a in mail["to"]),
+                subject=str(mail.get("subject", "")),
+                date=_date(mail.get("date")),
+                text=str(mail.get("text", "")),
+                html=str(mail.get("html", "")),
+                headers=tuple((str(k), str(v)) for k, v in mail.get("headers", [])),
+                spam=bool(mail.get("spam", False)),
+                spf=mail.get("spf") == "pass",
+                dkim=mail.get("dkim") == "pass",
+                envelope_from=str(mail.get("envelope_from", "")),
+            )
+        except (KeyError, TypeError, ValueError) as e:
+            raise BadPayload("mail 칸이 모자라다") from e
+
+    def parse_delivery(self, body: bytes) -> list[DeliveryEvent]:
+        events = _json(body).get("events")
+        if not isinstance(events, list):
+            raise BadPayload("events 가 없다")
+        try:
+            return [
+                DeliveryEvent(
+                    kind="complaint" if e["kind"] == "complaint" else "bounce",
+                    message_id=str(e["message_id"]),
+                    address=str(e["address"]),
+                    reason=str(e.get("reason", "")),
+                    permanent=bool(e.get("permanent", True)),
+                )
+                for e in events
+            ]
+        except (KeyError, TypeError) as e:
+            raise BadPayload("events 칸이 모자라다") from e
+
+    def send(self, mail: OutgoingMail) -> str:
+        domain = mail.from_addr.rpartition("@")[2] or "example.invalid"
+        message_id = mail.message_id or f"<{new_ulid().lower()}@{domain}>"
+        FakeSent.objects.create(
+            message_id=message_id,
+            sent_at=now(),
+            from_name=mail.from_name,
+            from_addr=mail.from_addr,
+            to=mail.to,
+            reply_to=mail.reply_to,
+            subject=mail.subject,
+            text=mail.text,
+            headers=dict(mail.headers),
+        )
+        return message_id
+
+    def lookup(self, message_id: str) -> Lookup:
+        state = FakeSent.objects.filter(message_id=message_id).values_list("state", flat=True)
+        found = state.first()
+        if found == FakeSent.State.SENT:
+            return "sent"
+        if found == FakeSent.State.FAILED:
+            return "failed"
+        return "unknown"
+
+
+KINDS = ("normal", "fwd", "auto-reply", "spam", "loop", "forwarding", "replay", "bad-signature")
+FORWARDING_SENDER = "forwarding-noreply@google.com"
+
+
+def inbound_body(
+    kind: str, *, to: str, sender: str, subject: str, text: str, at: datetime
+) -> bytes:
+    """검토용 인바운드 한 통의 웹훅 본문(`KINDS` 중 하나). 이벤트 id 는 새로 만든다."""
+    headers: list[tuple[str, str]] = []
+    spam = False
+    if kind == "fwd":
+        subject = f"Fwd: {subject}"
+    elif kind == "auto-reply":
+        headers.append(("Auto-Submitted", "auto-replied"))
+    elif kind == "spam":
+        spam = True
+    elif kind == "loop":
+        headers.append(("X-AX-Reply", "1"))
+    elif kind == "forwarding":
+        sender = FORWARDING_SENDER
+        subject = "(#123456789) 전달 확인"
+        text = "확인 코드: 123456789\nhttps://mail-settings.example.com/confirm?code=123456789"
+    domain = to.rpartition("@")[2] or "example.invalid"
+    mail = {
+        "message_id": f"<{new_ulid().lower()}@{sender.rpartition('@')[2] or domain}>",
+        "from": sender,
+        "from_name": "",
+        "to": [to],
+        "subject": subject,
+        "date": at.isoformat(),
+        "text": text,
+        "headers": headers,
+        "spam": spam,
+        "spf": "pass",
+        "dkim": "pass",
+        "envelope_from": sender,
+    }
+    payload = {"type": "inbound", "event_id": new_ulid(), "mail": mail}
+    return json.dumps(payload, ensure_ascii=False).encode()

@@ -9,5 +9,6 @@
 !orders
 !connector
 !axhelper
+!mailgate
 **/__pycache__
 **/tests
