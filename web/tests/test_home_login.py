@@ -6,6 +6,7 @@
 
 import re
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from django.contrib.auth.models import User
@@ -24,7 +25,7 @@ def _login_href(client: Client) -> str:
     return found.group(1).replace("&amp;", "&")
 
 
-def _round_trip(client: Client, monkeypatch: pytest.MonkeyPatch, href: str, email: str) -> object:
+def _round_trip(client: Client, monkeypatch: pytest.MonkeyPatch, href: str, email: str) -> Any:
     """키트 시작·콜백을 지나되 제공자 왕복(바깥 네트워크)만 건너뛴다: 시작이 받은 `next` 가
     콜백의 돌아갈 곳이 된다."""
     seen: dict[str, str] = {}
@@ -41,7 +42,12 @@ def _round_trip(client: Client, monkeypatch: pytest.MonkeyPatch, href: str, emai
         "finish",
         lambda *a: SimpleNamespace(profile=profile, intent="login", next_url=seen["next"]),
     )
-    monkeypatch.setattr(social, "sign_in", lambda request, p: client.force_login(user) or "ok")
+
+    def sign_in(request: object, p: object) -> str:
+        client.force_login(user)
+        return "ok"
+
+    monkeypatch.setattr(social, "sign_in", sign_in)
     assert client.get(href).status_code == 302
     return client.get("/kit/auth/social/sandcorp/callback/?code=x&state=y", headers=PAGE)
 
