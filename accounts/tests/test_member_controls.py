@@ -142,3 +142,30 @@ def test_staff_and_other_tenant_admin_cannot_cancel_or_block(
         "active",
         "invited",
     }
+
+
+def _invited_membership(a: Seat) -> tuple[Invite, Client, Membership]:
+    invite = _invite(a)
+    client = _login_new()
+    return invite, client, Membership.objects.get(tenant=a.tenant, user__email=NEW)
+
+
+def test_invited_member_cannot_be_blocked_and_blocked_cannot_accept(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    """초대 중인 사람은 막기·되살리기 대상이 아니다(초대 취소 길). 막힌 사람은 초대로 못 들어온다."""
+    a, _ = two_tenants
+    invite, client, membership = _invited_membership(a)
+    for action in ("block", "restore"):
+        r = a.client.post(a.url("members/"), {"action": action, "membership": membership.pk})
+        assert r.status_code == 404
+    membership.refresh_from_db()
+    assert membership.status == "invited"
+
+    membership.status = Membership.Status.DISABLED  # 고치기 전에 막혀 버린 초대 중 멤버십
+    membership.save(update_fields=["status"])
+    assert members.open_invites(NEW) == []
+    assert client.post(f"/invites/{invite.pk}/accept/").status_code == 404
+    membership.refresh_from_db()
+    assert membership.status == "disabled"
+    assert client.get(a.url()).status_code == 403

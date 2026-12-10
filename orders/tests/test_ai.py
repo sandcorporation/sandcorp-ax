@@ -20,7 +20,7 @@ from sandcorp_kit.core.tenancy import session_principal
 from sandcorp_kit.perm.effective import with_scopes
 from sandcorp_kit.usage.limits import set_limit
 
-from accounts.testing import BROKEN_MAIL, Seat, assert_isolated
+from accounts.testing import BROKEN_MAIL, Seat, assert_closed, assert_isolated
 from intake import ai as intake_ai
 from intake.models import FlowSettings, LedgerEntry, Message, Paste
 from orders import ai, parser, reference
@@ -308,3 +308,12 @@ def test_job_that_gives_up_shows_reason(
     page = a.client.get(a.url(f"?m={first.pk}")).content.decode()
     assert intake_ai.JOB_FAILED in page and first.state == Message.State.PENDING
     assert a.client.get(a.url("api/ai")).json() == {"working": 0}
+
+
+def test_other_tenant_cannot_poll_ai(two_tenants: tuple[Seat, Seat]) -> None:
+    a, b = two_tenants
+    _load(a)
+    _post(a, FakeProvider())
+    assert a.client.get(a.url("api/ai")).json() == {"working": 1}
+    assert_closed(b, a, ["api/ai"])
+    assert b.client.get(b.url("api/ai")).json() == {"working": 0}  # A 의 묶음은 B 에 안 셈

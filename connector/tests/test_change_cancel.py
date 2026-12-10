@@ -264,3 +264,38 @@ def test_writes_page_marks_old_line_of_changed_order(two_tenants: tuple[Seat, Se
     new = page.split(f'id="w-{change.id}"', 1)[1].split("</li>", 1)[0]
     assert 'ax-dot">바뀜<' in old
     assert 'ax-dot">완료<' in new
+
+
+def _vanished(a: Seat, line: str) -> FakeExcel:
+    """사본에 있는 주문 줄을 사람이 엑셀에서 지운 뒤 변경·취소를 확인했다."""
+    _setup(a)
+    excel, helper = _hand_edited(a)
+    del excel.tabs["주문장부"][2]
+    _say(a, line, timedelta(minutes=1))
+    with use_clock(FixedClock(T0 + timedelta(minutes=2))):
+        assert helper.tick() == 1
+    return excel
+
+
+def test_change_of_row_gone_from_excel_is_missing_not_appended(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    a, _ = two_tenants
+    excel = _vanished(a, "[박말순] [오전 9:00] 석회고토 세포로 바꿔줘요")
+    assert list(excel.tabs["주문장부"]) == [1]  # 반쪽 줄을 덧붙이지 않는다
+    with with_tenant(a.tenant):
+        write = Write.objects.get()
+        assert write.status == "mismatch"
+        assert write.job.result == {"missing": ["XL1"]}
+    page = a.client.get(a.url("writes/")).content.decode()
+    assert "엑셀에서 줄을 찾지 못해 쓰지 않았습니다." in page
+
+
+def test_cancel_of_row_gone_from_excel_is_missing_not_appended(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    a, _ = two_tenants
+    excel = _vanished(a, "[박말순] [오전 9:00] 석회고토 취소해주세요")
+    assert list(excel.tabs["주문장부"]) == [1]
+    with with_tenant(a.tenant):
+        assert Write.objects.get().job.result == {"missing": ["XL1"]}

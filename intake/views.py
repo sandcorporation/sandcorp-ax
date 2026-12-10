@@ -300,6 +300,8 @@ def _reason(write: Write) -> str:
     if write.status == Write.Status.MISMATCH:
         if result.get("duplicate"):
             return "엑셀에 겹친 줄이 있어 쓰지 않았습니다."
+        if result.get("missing"):
+            return "엑셀에서 줄을 찾지 못해 쓰지 않았습니다."
         return "엑셀 줄이 확인한 값과 다릅니다."
     if write.status == Write.Status.MANUAL:
         return "엑셀에 직접 넣음 · 되돌릴 수 없음"

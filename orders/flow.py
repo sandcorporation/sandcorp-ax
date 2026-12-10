@@ -101,6 +101,15 @@ def write_cells(line: OrderLine, sheet: dict[str, Any] | None) -> dict[str, Any]
     return {k: v for k, v in full.items() if k != "id" and norm(v) != norm(sheet.get(k))}
 
 
+def _write_line(line: OrderLine, sheet: dict[str, Any] | None) -> dict[str, Any]:
+    """일감의 줄 하나. 사본과 다른 칸만 실은 줄은 「있는 줄만」 — 엑셀에서 사라졌으면 덧붙이지 않고
+    불일치(`missing`)로 멈춘다. 반쪽 줄을 맨 아래에 더하지 않는다."""
+    out: dict[str, Any] = {"id": line.ref, "cells": write_cells(line, sheet)}
+    if sheet is not None:
+        out["update_only"] = True
+    return out
+
+
 OK_LABEL = {
     "change": "원래 주문에 적용",
     "cancel": "원래 주문 취소",
@@ -302,7 +311,7 @@ class OrderFlow(flows.Flow):
     def write_rows(self, ids: Sequence[str]) -> list[dict[str, Any]]:
         lines = OrderLine.objects.filter(ref__in=list(ids)).order_by("ref")
         sheet = snapshots.values(services.SHEET, [x.ref for x in lines])
-        return [{"id": x.ref, "cells": write_cells(x, sheet.get(x.ref))} for x in lines]
+        return [_write_line(x, sheet.get(x.ref)) for x in lines]
 
     def on_snapshot(self, sheet: str, rows: list[dict[str, Any]]) -> None:
         if sheet in ("customers", "products"):

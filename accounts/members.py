@@ -17,10 +17,11 @@ from sandcorp_kit.audit.record import record_change
 from sandcorp_kit.auth.social import SocialProfile
 from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import current_tenant, with_tenant
+from sandcorp_kit.core.errors import NotFound
 from sandcorp_kit.core.models import Membership, Tenant
 from sandcorp_kit.core.principal import Principal
 from sandcorp_kit.perm.models import Role, RoleAssignment
-from sandcorp_kit.perm.roles import disable_membership, enable_membership
+from sandcorp_kit.perm.roles import disable_membership, enable_membership, find_membership
 
 from accounts import mailing
 from accounts.models import Invite, expiry_cutoff
@@ -50,16 +51,28 @@ def open_invites(email: str) -> list[Invite]:
         return []
     rows = Invite.unscoped(reason="초대 받아들이기: 로그인한 메일의 열린 초대")
     rows = _pending(rows).filter(email__iexact=email, created_at__gt=expiry_cutoff())
-    return list(rows.select_related("tenant"))
+    blocked = Membership.objects.filter(
+        user__email__iexact=email, status=Membership.Status.DISABLED
+    ).values("tenant_id")
+    return list(rows.exclude(tenant_id__in=blocked).select_related("tenant"))
+
+
+class Blocked(Exception):
+    """막힌(disabled) 사람은 걸린 초대로도 들어오지 못한다 — 되살리기는 관리자 몫이다."""
 
 
 @transaction.atomic
 def accept(invite: Invite, user: User) -> Membership:
     tenant = invite.tenant
     with with_tenant(tenant):
-        membership, _ = Membership.objects.update_or_create(
+        membership, _ = Membership.objects.select_for_update().get_or_create(
             tenant=tenant, user=user, defaults={"status": Membership.Status.ACTIVE}
         )
+        if membership.status == Membership.Status.DISABLED:
+            raise Blocked(membership.pk)
+        if membership.status != Membership.Status.ACTIVE:
+            membership.status = Membership.Status.ACTIVE
+            membership.save(update_fields=["status"])
         role = Role.objects.get(tenant=None, key=invite.role)
         RoleAssignment.objects.get_or_create(
             membership=membership, role=role, defaults={"granted_by_id": invite.invited_by_id}
@@ -74,7 +87,10 @@ def accept_open(user: User, invite_id: int) -> Invite | None:
     """사용자가 누른 초대 하나를 받아들인다 — 그 사람 메일의 열린 초대일 때만."""
     for invite in open_invites(user.email):
         if invite.pk == invite_id:
-            accept(invite, user)
+            try:
+                accept(invite, user)
+            except Blocked:  # 목록을 읽은 뒤 막혔다
+                return None
             return invite
     return None
 
@@ -193,13 +209,24 @@ def block(principal: Principal, membership_id: int) -> Membership:
 
     막힌 멤버십은 다음 요청부터 키트 문지기(`TenantForbidden`)가 테넌트 화면을 닫는다.
     """
+    _not_invited(membership_id)
     return disable_membership(principal, membership_id)
 
 
 @transaction.atomic
 def restore(principal: Principal, membership_id: int) -> Membership:
     """막힌 구성원을 되살린다 — 키트 `enable_membership`(막기와 같은 입구, 다른 테넌트는 404)."""
+    _not_invited(membership_id)
     return enable_membership(principal, membership_id)
+
+
+def _not_invited(membership_id: int) -> None:
+    """초대 중인 멤버십은 막기·되살리기 대상이 아니다(초대 취소 길로) — 없는 것과 같다(404).
+
+    초대 중에 막으면 초대가 열린 채 남고, 되살리면 받아들이지 않고 `active` 가 된다.
+    """
+    if find_membership(membership_id).status == Membership.Status.INVITED:
+        raise NotFound("초대 중인 멤버십")
 
 
 def first_admin_invite(tenant: Tenant) -> Invite | None:
