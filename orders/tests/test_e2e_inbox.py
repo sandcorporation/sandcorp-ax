@@ -205,3 +205,23 @@ def test_keyboard_report_month_at_390px(page: Page, live_server: LiveServer) -> 
         "href", re.compile(r"report\.pdf\?month=\d{4}-\d{2}$")
     )
     _no_side_scroll(page)
+
+
+def test_switching_to_change_shows_existing_orders(
+    page: Page, live_server: LiveServer, staff: Seat
+) -> None:
+    row = {"received_at": "2026-04-13", "customer_code": "C001", "customer_name": "박말순",
+           "code": "F04", "qty": "5", "unit": "포", "status": "정상"}  # fmt: skip
+    with with_tenant(staff.tenant):
+        snapshots.receive("orders", "h", [{"row": 2, "id": "XL1", "values": row}])
+    staff.client.post(staff.url(), {"text": "[박말순] [오전 9:00] 석회고토 세포"})
+    page.context.add_cookies(
+        [{"name": "sessionid", "value": staff.client.cookies["sessionid"].value,
+          "url": live_server.url}]
+    )  # fmt: skip
+    page.goto(staff.url())
+    card = page.get_by_role("article", name="박말순 · 새 주문")
+    existing = card.get_by_role("group", name="기존 주문")
+    expect(existing).to_be_hidden()
+    card.get_by_role("combobox", name="처리").select_option("change")
+    expect(existing.get_by_role("checkbox", name=re.compile("박말순 · 석회고토"))).to_be_visible()

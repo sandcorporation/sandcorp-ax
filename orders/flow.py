@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Any
 
@@ -85,6 +85,26 @@ def cells(line: OrderLine) -> dict[str, Any]:
     }
 
 
+LINK_KINDS = ("change", "cancel", "inquiry")
+
+
+@dataclass(frozen=True)
+class LinkPicker:
+    """「기존 주문」 고르기 칸. 처리를 바꾸는 즉시 보이도록 다른 처리의 초안에도 후보를 둔다."""
+
+    shown: bool
+    links: list[parser.Link]
+    selected: list[str]
+    note: str
+
+
+def _link_picker(ref: parser.Reference, draft: parser.Draft, rows: list[parser.Row]) -> LinkPicker:
+    if draft.kind in LINK_KINDS:
+        return LinkPicker(True, draft.links, draft.selected_links, draft.link_note)
+    probe = parser.refresh_links(ref, replace(draft, kind="change", selected_links=[]), rows)
+    return LinkPicker(False, probe.links, [], probe.link_note)
+
+
 class OrderFlow(flows.Flow):
     key = "orders"
     label = "주문 접수"
@@ -119,6 +139,7 @@ class OrderFlow(flows.Flow):
             else:
                 card = flows.Card(message, services.current_draft(message))
             draft: parser.Draft = card.draft
+            card.extra["picker"] = _link_picker(ref, draft, rows)
             card.extra["duplicates"] = {
                 d.line: d.rows for d in parser.find_duplicates(ref, draft, rows)
             }
