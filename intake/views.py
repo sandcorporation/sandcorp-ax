@@ -16,9 +16,10 @@ from sandcorp_kit.documents.errors import RenderFailed
 from sandcorp_kit.perm.check import current_principal
 
 from accounts.access import member_api, member_page
-from connector import writes
+from connector import replies, writes
 from connector.models import Job, Write
 from intake import ai, confirming, flows, report, services, shell
+from intake.config_flow import ConfigFlow
 from intake.models import FlowSettings, Handoff, MailHead, Message, Paste
 
 
@@ -315,7 +316,8 @@ class WriteRow:
 
     @property
     def can_act(self) -> bool:
-        return self.state in ("failed", "mismatch", "waiting")
+        excel = self.write.target == Write.Target.EXCEL
+        return excel and self.state in ("failed", "mismatch", "waiting")
 
 
 # 쓰기 상태 순서: 손쓸 것부터.
@@ -328,10 +330,29 @@ WRITE_STATES = {
     "changed": ("바뀜", "neutral"),
     "manual": ("닫힘", "neutral"),
 }
+# 메일 답장 업무의 쓰기 상태 순서(`connector.replies`).
+REPLY_STATES = {
+    "failed": ("실패", "danger"),
+    "bounced": ("반송", "danger"),
+    "complained": ("수신 거부", "danger"),
+    "unknown": ("알 수 없음", "warning"),
+    "waiting": ("대기", "warning"),
+    "sending": ("보내는 중", "info"),
+    "sent": ("보냄", "success"),
+}
+
+
+def _reply_reason(write: Write) -> str:
+    reply = write.reply
+    if write.status in (Write.Status.FAILED, Write.Status.BOUNCED, Write.Status.COMPLAINED):
+        return reply.reason or "메일 서비스가 보내지 못했습니다."
+    return f"받는 이 {reply.to}"
 
 
 def _reason(write: Write) -> str:
-    result = write.job.result if isinstance(write.job.result, dict) else {}
+    if write.target == Write.Target.MAIL_REPLY:
+        return _reply_reason(write)
+    result = write.job.result if write.job and isinstance(write.job.result, dict) else {}
     if write.status == Write.Status.FAILED:
         return str(result.get("error") or "도우미가 쓰지 못했습니다.")
     if write.status == Write.Status.MISMATCH:
@@ -347,7 +368,7 @@ def _reason(write: Write) -> str:
 
 def _state(write: Write) -> str:
     busy = (Job.Status.LEASED, Job.Status.WRITING)
-    if write.status == Write.Status.WAITING and write.job.status in busy:
+    if write.status == Write.Status.WAITING and write.job and write.job.status in busy:
         return "writing"
     return str(write.status)
 
@@ -373,32 +394,36 @@ def _changed(items: list[Write]) -> set[int]:
 def _writes_page(request: HttpRequest, status: int = 200, notice: str = "") -> HttpResponse:
     flow = shell.flow_of(request)
     today = timezone.localdate(now())
+    replying = isinstance(flow, ConfigFlow) and flow.replies
+    states = REPLY_STATES if replying else WRITE_STATES
+    still = writes.OPEN + (replies.STILL if replying else ())
     items = (
-        Write.objects.filter(Q(status__in=writes.OPEN) | Q(updated_at__date=today))
+        Write.objects.filter(Q(status__in=still) | Q(updated_at__date=today))
         .filter(message__paste__flow=flow.key)
-        .select_related("message", "job")
+        .select_related("message", "job", "reply")
         .order_by("-updated_at")
     )
-    order = list(WRITE_STATES)
+    order = list(states)
     changed = _changed(list(items))
     rows = []
     for w in items:
         state = "changed" if w.pk in changed else _state(w)
-        label, tone = WRITE_STATES[state]
+        if state not in states:
+            continue
+        label, tone = states[state]
         card = flows.Card(w.message, w.message.draft)
         rows.append(
             WriteRow(w, state, label, tone, flow.title(card), flow.summary(card), _reason(w))
         )
     rows.sort(key=lambda r: order.index(r.state))
     stats = [
-        (label, tone, sum(1 for r in rows if r.state == k))
-        for k, (label, tone) in WRITE_STATES.items()
+        (label, tone, sum(1 for r in rows if r.state == k)) for k, (label, tone) in states.items()
     ]
     context = shell.context(request, "writes") | {
         "rows": rows,
         "stats": stats,
         "ask": request.GET.get("ask", ""),
-        "sheet": flow.sheets.get(flow.write_sheet, flow.write_sheet),
+        "sheet": "메일 답장" if replying else flow.sheets.get(flow.write_sheet, flow.write_sheet),
         "notice": notice,
     }
     return render(request, "intake/writes.html", context, status=status)

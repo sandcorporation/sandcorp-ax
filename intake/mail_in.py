@@ -12,11 +12,13 @@ import logging
 from datetime import timedelta
 
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.utils import timezone
 from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.core.ops import system_principal
 
+from connector import replies
 from intake import ai, flows, services
 from intake.config_flow import ConfigFlow
 from intake.models import FlowSettings, MailHead, Paste
@@ -70,8 +72,7 @@ def _context(settings: FlowSettings, mail: InboundMail) -> Context:
         sender_last_hour=heads.filter(
             sender_hash=sender_hash(mail.sender), received_at__gte=now() - HOUR
         ).count(),
-        # 우리 답장 `Message-ID` 는 답장 보내기(ReplyMail, #91)가 더한다. 지금은 `X-AX-Reply` 만.
-        our_message_ids=frozenset(),
+        our_message_ids=replies.our_message_ids(mail.message_id),
         enabled=settings.enabled,
     )
 
@@ -101,7 +102,9 @@ def _previous(mail: InboundMail) -> MailHead | None:
     ids.discard("")
     if not ids:
         return None
-    return MailHead.objects.filter(message_id__in=ids).order_by("-received_at", "-id").first()
+    answered = replies.answered_pastes(ids)  # 우리 답장에 단 재답장이면 그 답장의 건
+    found = MailHead.objects.filter(Q(message_id__in=ids) | Q(paste_id__in=answered))
+    return found.order_by("-received_at", "-id").first()
 
 
 def receive_mail(flow: flows.Flow, mail: InboundMail, *, manual: bool) -> Paste | None:

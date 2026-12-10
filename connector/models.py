@@ -92,7 +92,15 @@ class Helper(TenantScoped):
 
 
 class Write(TenantScoped):
-    """확인한 건 하나의 엑셀 쓰기 상태. 일감이 끝날 때마다 따라 바뀐다(`connector.writes`)."""
+    """확인한 건 하나의 쓰기 상태 — 보내는 곳(`target`)이 엑셀이면 일감, 메일 답장이면 `ReplyMail`.
+
+    엑셀 쓰기는 일감이 끝날 때마다(`connector.writes`), 답장은 `mailgate.reply.reply_next` 로만
+    상태가 바뀐다(`connector.replies`). 답장의 대기·실패는 엑셀과 같은 값을 쓴다.
+    """
+
+    class Target(models.TextChoices):
+        EXCEL = "excel", "엑셀"
+        MAIL_REPLY = "mail_reply", "메일 답장"
 
     class Status(models.TextChoices):
         WAITING = "waiting", "대기"
@@ -100,15 +108,50 @@ class Write(TenantScoped):
         FAILED = "failed", "실패"
         MISMATCH = "mismatch", "불일치"
         MANUAL = "manual", "직접 넣음"
+        # 메일 답장만
+        SENDING = "sending", "보내는 중"
+        SENT = "sent", "보냄"
+        BOUNCED = "bounced", "반송"
+        COMPLAINED = "complained", "수신 거부"
+        UNKNOWN = "unknown", "알 수 없음"
 
     message = models.OneToOneField(
         "intake.Message", on_delete=models.PROTECT, related_name="excel_write"
     )
+    target = models.CharField(max_length=16, choices=Target.choices, default=Target.EXCEL)
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.WAITING)
-    job = models.ForeignKey(Job, on_delete=models.PROTECT, related_name="+")
+    job = models.ForeignKey(Job, null=True, blank=True, on_delete=models.PROTECT, related_name="+")
     sheet = models.CharField(max_length=32)
     lines = models.JSONField(default=list)  # 쓸 줄 id 들(흐름이 원래 줄을 찾는 키)
     updated_at = models.DateTimeField(default=now)
 
+    class Meta:
+        constraints = [  # noqa: RUF012 — Django Meta
+            models.CheckConstraint(
+                condition=models.Q(target="mail_reply") | models.Q(job__isnull=False),
+                name="connector_write_excel_job",
+            )
+        ]
+
     def __str__(self) -> str:
         return f"{self.message_id}:{self.status}"
+
+
+class ReplyMail(TenantScoped):
+    """메일 답장 쓰기(`Write` 1:1)의 보낼 메일. `message_id` 는 우리가 지은 `Message-ID` 다 —
+    받은 메일이 우리 답장인지(루프) 가리고, 서비스에 결과를 묻는(`lookup`) 키다.
+
+    `edition` 은 판 번호(다시 보내면 +1, 새 Outbox 행). `reason` 은 실패·반송 이유.
+    """
+
+    write = models.OneToOneField(Write, on_delete=models.CASCADE, related_name="reply")
+    to = models.CharField(max_length=320)
+    subject = models.CharField(max_length=998)
+    text = models.TextField()
+    message_id = models.CharField(max_length=300, db_index=True)
+    edition = models.PositiveIntegerField(default=1)
+    reason = models.CharField(max_length=500, blank=True)
+    sent_at = models.DateTimeField(null=True, blank=True)
+
+    def __str__(self) -> str:
+        return f"{self.write_id}#{self.edition}"
