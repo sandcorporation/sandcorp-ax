@@ -15,9 +15,10 @@ from django.db.models import Q
 from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.errors import Conflict
 
-from connector import jobs, snapshots
+from connector import jobs, replies, snapshots
 from connector.models import Job, Snapshot, Write
 from intake import flows
+from intake.config_flow import ConfigFlow
 from intake.models import LedgerEntry, Message
 
 W = Write.Status
@@ -63,6 +64,8 @@ def enqueue(message_id: str) -> Write | None:
     if entry is None or entry.message is None or not ids:
         return None
     flow = flows.of(entry.message)
+    if isinstance(flow, ConfigFlow) and flow.replies:
+        return replies.enqueue(entry.message, flow)
     if not flow.write_sheet:
         return None
     job, duplicated = _job(flow, ids), _duplicated(flow, ids)
@@ -109,7 +112,7 @@ def _open_write(message_id: str, allowed: tuple[str, ...]) -> Write:
     write = (
         Write.objects.select_for_update()
         .select_related("message__paste")
-        .filter(message_id=message_id)
+        .filter(message_id=message_id, target=Write.Target.EXCEL)
         .first()
     )
     if write is None or write.status not in allowed:
@@ -134,7 +137,7 @@ def resend(message_id: str, by: AbstractBaseUser) -> Write:
 def manual(message_id: str, by: AbstractBaseUser) -> Write:
     """「엑셀에 직접 넣음」. 도우미가 쓰기 직전 확인 전이면 일감을 닫고, 쓰는 중이면 기다린다."""
     write = _open_write(message_id, OPEN)
-    if write.status == W.WAITING and not jobs.close(write.job_id):
+    if write.status == W.WAITING and write.job_id and not jobs.close(write.job_id):
         raise StillWriting("도우미가 쓰는 중입니다. 결과를 기다립니다.")
     write.status, write.updated_at = W.MANUAL, now()
     write.save(update_fields=["status", "updated_at"])

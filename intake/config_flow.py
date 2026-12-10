@@ -10,17 +10,22 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from django.contrib.auth.base_user import AbstractBaseUser
+from django.core.exceptions import ValidationError
+from django.core.validators import validate_email
 from django.http import QueryDict
 from sandcorp_kit.ai import prompts
 
 from intake import flows
 from intake.models import FlowDef, Message
+from mailgate.service import OutletKind
 
 PURPOSE = "intake.config_fill"
 KIND_FIELD = "분류"
 # 메일로 받은 문의에서 보낸 이로 미리 채우는 칸(이름으로 찾는다). 수동 전달이면 비운다.
 CUSTOMER_NAME = ("고객 이름", "고객", "이름")
 CUSTOMER_MAIL = ("고객 메일", "고객 이메일", "메일", "이메일")
+# 메일 답장 업무의 답장 본문 칸(이름으로 찾는다, 없으면 첫 긴 글 칸).
+REPLY_TEXT = ("답장 초안", "답장", "답장 본문")
 
 prompts.default_prompt(
     PURPOSE,
@@ -34,6 +39,14 @@ prompts.default_prompt(
     params={"max_tokens": 1024},
     output_schema={"type": "object", "additionalProperties": {"type": ["string", "null"]}},
 )
+
+
+def _is_address(value: str) -> bool:
+    try:
+        validate_email(value)
+    except ValidationError:
+        return False
+    return True
 
 
 def _field(raw: Mapping[str, Any]) -> flows.Field:
@@ -58,6 +71,9 @@ class ConfigFlow(flows.Flow):
         target = FlowDef.Target(spec.get("target") or FlowDef.Target.EXCEL)
         self.source_label = "받은 메일" if source == FlowDef.Source.MAIL else "받은 글"
         self.pipe = f"{source.label} → {target.label}"
+        self.target = target
+        # 보내는 길(`mailgate.service.outlets`). 정의에 없던 옛 건은 우리 발송 주소.
+        self.outlet: OutletKind = "customer" if spec.get("outlet") == "customer" else "ours"
         if target == FlowDef.Target.EXCEL:
             self.sheets = {self.key: self.label}
             self.write_sheet = self.key
@@ -72,6 +88,29 @@ class ConfigFlow(flows.Flow):
     def _named(self, labels: tuple[str, ...]) -> flows.Field | None:
         by_label = {f.label: f for f in self.fields if not f.choices}
         return next((by_label[n] for n in labels if n in by_label), None)
+
+    @property
+    def replies(self) -> bool:
+        return self.target == FlowDef.Target.MAIL_REPLY
+
+    @property
+    def reply_to_field(self) -> flows.Field | None:
+        """답장 받는 이 칸 — 「고객 메일」(없으면 비슷한 이름)."""
+        return self._named(CUSTOMER_MAIL)
+
+    @property
+    def reply_text_field(self) -> flows.Field | None:
+        longs = [f for f in self.fields if f.long]
+        return self._named(REPLY_TEXT) or next(iter(longs), None)
+
+    def reply(self, message: Message) -> tuple[str, str]:
+        """확인한 건의 답장 (받는 이, 본문)."""
+        to, text = self.reply_to_field, self.reply_text_field
+        draft = message.draft if isinstance(message.draft, Mapping) else {}
+        return (
+            str(draft.get(to.name, "")).strip() if to else "",
+            str(draft.get(text.name, "")).strip() if text else "",
+        )
 
     def customer(self, name: str, mail: str) -> dict[str, str]:
         """보낸 이로 채울 고객 칸 — 칸 「고객 이름」·「고객 메일」(없으면 비슷한 이름)."""
@@ -104,11 +143,15 @@ class ConfigFlow(flows.Flow):
         return card
 
     def _bad(self, values: Mapping[str, str]) -> list[dict[str, str]]:
-        return [
+        bad = [
             {"field": f.name, "msg": f.label}
             for f in self.fields
             if not values.get(f.name) or (f.choices and values[f.name] not in f.choices)
         ]
+        to = self.reply_to_field if self.replies else None
+        if to is not None and values.get(to.name) and not _is_address(values[to.name]):
+            bad.append({"field": to.name, "msg": f"{to.label} 주소 형식"})
+        return bad
 
     def confirm(self, message: Message, post: QueryDict, by: AbstractBaseUser) -> flows.Confirmed:
         values = {f.name: str(post.get(f.name, "")).strip() for f in self.fields}
@@ -116,7 +159,7 @@ class ConfigFlow(flows.Flow):
             raise flows.Missing(bad)
         kind = self.kind_field
         message.draft = {**message.draft, **values, "kind": values[kind.name] if kind else ""}
-        writes = [message.pk] if self.write_sheet else []
+        writes = [message.pk] if self.write_sheet or self.replies else []
         return flows.Confirmed(data=values, writes=writes)
 
     def missing(self, message: Message) -> list[dict[str, str]]:

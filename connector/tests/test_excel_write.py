@@ -21,6 +21,7 @@ from axhelper.loop import Helper
 from connector import snapshots
 from connector.fake_helper import Disabled, LocalServer
 from connector.models import Job, SnapshotRow, Write
+from connector.testing import job_of
 from intake.models import LedgerEntry, Message
 from orders import reference
 from orders.models import OrderLine
@@ -123,8 +124,8 @@ def test_confirm_writes_two_lines_saves_and_verifies(two_tenants: tuple[Seat, Se
     assert all("F" not in x for x in written.values())  # 일감에 없는 칸(기사)은 쓰지 않는다
 
     write = _write(a)
-    assert (write.status, write.job.status) == ("done", "done")
-    assert set(write.job.result["lines"]) == set(ids)
+    assert (write.status, job_of(write).status) == ("done", "done")
+    assert set(job_of(write).result["lines"]) == set(ids)
     assert _actions(a) == ["write_done"]
     with with_tenant(a.tenant):
         assert snapshots.mismatch_count() == 0
@@ -152,7 +153,7 @@ def test_lost_report_retaken_finds_lines_by_id(two_tenants: tuple[Seat, Seat]) -
 
     with use_clock(FixedClock(T0 + timedelta(minutes=1))), pytest.raises(OSError):
         Helper(LosesReport(a.tenant), excel, {"orders": ORDERS}).tick()
-    assert _write(a).job.status == "writing"
+    assert job_of(_write(a)).status == "writing"
     rows = {n for n, line in excel.saved["주문장부"].items() if line.get("C") in ("F01", "P02")}
     first = next(iter(rows))
     excel.tabs["주문장부"][first]["F"] = "기사 갑"  # 그사이 직원이 기사 칸을 채웠다
@@ -181,7 +182,7 @@ def test_manual_close_races_with_helper(two_tenants: tuple[Seat, Seat]) -> None:
         assert _helper(a, excel)._write(job) is None  # 돌아와도 쓰지 않는다
     assert excel.puts == 0
     write = _write(a)
-    assert (write.status, write.job.status) == ("manual", "closed")
+    assert (write.status, job_of(write).status) == ("manual", "closed")
     with with_tenant(a.tenant):
         entry = LedgerEntry.objects.get(action="write_manual")
         assert entry.actor_id == a.user.pk and entry.message_id == m.id
@@ -212,7 +213,7 @@ def test_busy_waits_save_failure_is_not_done(two_tenants: tuple[Seat, Seat]) -> 
         helper.send_snapshots()
         excel.busy = True
         helper.tick()
-        assert (excel.puts, _write(a).job.status, _write(a).status) == (0, "open", "waiting")
+        assert (excel.puts, job_of(_write(a)).status, _write(a).status) == (0, "open", "waiting")
         excel.busy, excel.read_only = False, True
         helper.tick()
         assert (excel.puts, _write(a).status) == (0, "waiting")

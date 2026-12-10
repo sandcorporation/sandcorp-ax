@@ -17,6 +17,7 @@ from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat
 from connector.models import Write
+from connector.testing import job_of
 from intake import confirming, flows
 from intake.models import LedgerEntry, Message
 from orders import reference
@@ -67,7 +68,7 @@ def _outcome(seat: Seat) -> tuple[list[tuple[str, dict[str, Any]]], list[list[di
         cells = [
             [
                 {k: v for k, v in line["cells"].items() if k not in ("id", "by")}
-                for line in w.job.payload["lines"]
+                for line in job_of(w).payload["lines"]
             ]
             for w in Write.objects.select_related("job").order_by("message__position")
         ]
