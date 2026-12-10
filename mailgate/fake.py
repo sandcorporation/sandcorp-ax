@@ -43,6 +43,7 @@ from mailgate.service import (
     SendUncertain,
     Signed,
 )
+from mailgate.triage import FORWARDING_SENDERS
 
 SIGNATURE_HEADER = "X-Fake-Mail-Signature"
 
@@ -241,8 +242,8 @@ def delivery_body(
     return json.dumps(payload, ensure_ascii=False).encode()
 
 
+FORWARDING_SENDER = min(FORWARDING_SENDERS)  # 거름이 아는 전달 확인 주소 중 하나
 KINDS = ("normal", "fwd", "auto-reply", "spam", "loop", "forwarding", "replay", "bad-signature")
-FORWARDING_SENDER = "forwarding-noreply@google.com"
 
 
 def inbound_body(
