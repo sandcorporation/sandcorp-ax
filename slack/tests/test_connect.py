@@ -91,6 +91,9 @@ def _event(kind: str, team: str = TEAM, **headers: str) -> int:
     )
 
 
+HEAD_FOCUSED = 'class="sc-panel-title" tabindex="-1" data-focus>Slack</h2>'
+
+
 def test_connect_shows_workspace_and_who(admin: Seat) -> None:
     body = _connect(admin)
     assert "Slack을 연결했습니다" in body
@@ -98,12 +101,14 @@ def test_connect_shows_workspace_and_who(admin: Seat) -> None:
     assert TEAM in body
     assert "admin" in body  # 연결한 사람
     assert '<option value="C1"># 주문-접수</option>' in body
+    assert HEAD_FOCUSED in body  # 허락에서 돌아오면 초점은 Slack 칸 제목(#120)
 
 
 def test_cancel_leaves_connect_again(admin: Seat) -> None:
     state = _start(admin)
     body = _callback(admin.client, error="access_denied", state=state)
     assert "Slack 연결을 취소했습니다." in body
+    assert HEAD_FOCUSED in body
     assert ">Slack 연결</button>" in body
     assert not SlackInstallation.objects.exists()
 

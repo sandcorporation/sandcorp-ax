@@ -1,4 +1,5 @@
-"""흐름 설정 Slack 칸 e2e: 키보드만으로 채널 저장·연결 끊기 창, 390px 가로 스크롤 없음(#78)."""
+"""흐름 설정 Slack 칸 e2e: 키보드만으로 채널 저장·연결 끊기 창, 390px 가로 스크롤 없음(#78).
+동작 뒤 초점은 쪽 맨 앞이 아니라 Slack 칸으로 돌아온다(#120)."""
 
 from __future__ import annotations
 
@@ -43,6 +44,7 @@ def test_keyboard_only_channels_at_390px(page: Page, live_server: LiveServer, ad
     expect(form.get_by_role("button", name="저장")).to_be_focused()
     page.keyboard.press("Enter")
     expect(page.locator(".sc-savebar-text")).to_have_text("채널을 저장했습니다")
+    expect(page.get_by_role("heading", name="Slack", exact=True)).to_be_focused()
     expect(page.get_by_role("combobox", name="업무 채널")).to_have_value("C1")
 
     page.get_by_role("button", name="연결 끊기").focus()
@@ -52,3 +54,26 @@ def test_keyboard_only_channels_at_390px(page: Page, live_server: LiveServer, ad
     expect(dialog.get_by_role("button", name="취소")).to_be_focused()
     page.keyboard.press("Escape")
     expect(dialog).to_be_hidden()
+
+
+def test_keyboard_focus_returns_to_slack_panel(
+    page: Page, live_server: LiveServer, admin: Seat
+) -> None:
+    page.context.add_cookies(
+        [{"name": "sessionid", "value": admin.client.cookies["sessionid"].value,
+          "url": live_server.url}]
+    )  # fmt: skip
+    page.goto(admin.url("settings/flow/"))
+    page.get_by_role("button", name="채널 목록 다시 읽기").focus()
+    page.keyboard.press("Enter")
+    expect(page.locator(".sc-savebar-text")).to_contain_text("채널 목록을 다시 읽었습니다")
+    expect(page.get_by_role("combobox", name="업무 채널")).to_be_focused()
+
+    page.get_by_role("button", name="연결 끊기").focus()
+    page.keyboard.press("Enter")
+    dialog = page.get_by_role("dialog", name="Slack 연결을 끊을까요?")
+    dialog.get_by_role("button", name="취소").press("Tab")
+    expect(dialog.get_by_role("button", name="연결 끊기")).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(page.locator(".sc-savebar-text")).to_contain_text("Slack 연결을 끊었습니다")
+    expect(page.get_by_role("heading", name="Slack", exact=True)).to_be_focused()

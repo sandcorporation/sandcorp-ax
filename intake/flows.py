@@ -11,7 +11,7 @@
 - 어댑터 쓰기 내용과 원래 줄 찾기: `write_sheet`·`write_rows`·`sheets`·`on_snapshot`
 - 출력물(선택): `output` 에 흐름의 화면을 걸고 `intake.printing` 을 쓴다
 - 확인 필요 보기(선택): `review` 에 흐름이 모을 것을 보이는 화면을 걸고 `review_count` 로 센다
-- 화면에 그릴 말: `noun`·`pipe`·`summary`·`flags`·`alerts`·`evidence`·`ok_label`
+- 화면에 그릴 말: `noun`·`pipe`·`summary`·`flags`·`alerts`·`evidence`·`ok_label`·`kind_label`
 """
 
 from __future__ import annotations
@@ -70,6 +70,13 @@ class Card:
     errors: list[str] = field(default_factory=list)
     missing: set[str] = field(default_factory=set)
     extra: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def kind(self) -> str:
+        """초안의 처리 종류 키(없으면 빈 글)."""
+        d = self.draft
+        value = d.get("kind") if isinstance(d, Mapping) else getattr(d, "kind", "")
+        return str(value or "")
 
 
 @dataclass(frozen=True)
@@ -228,6 +235,9 @@ class Flow:
 
     def ok_label(self, card: Card) -> str:
         return "확인"
+
+    def kind_label(self, card: Card) -> str:
+        return self.kinds.get(card.kind, "")
 
     def ai_ask(self, message: Message, skip: Iterable[str]) -> AiAsk | None:
         return None

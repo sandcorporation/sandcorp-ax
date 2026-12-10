@@ -6,6 +6,8 @@
 - `blocks`: 카드 → Slack 블록 JSON(앱 쪽 자료). 전송은 kit `slack` 이 한다.
 
 빈 칸 수는 `Flow.missing` 에서 받는다(애매 칸·AI 후보만 있는 칸도 빈 칸).
+확인 단추 글·처리 종류는 웹과 같은 `Flow.ok_label`·`Flow.kind_label` 에서 받는다. 단추 글이
+「확인」이 아닌 건(주문 아님·변경·취소 등)만 카드에 처리 종류 줄을 넣고, 확인됨에 단추 글을 붙인다.
 """
 
 from __future__ import annotations
@@ -45,6 +47,13 @@ class Case:
     missing: int = 0
     by: str = ""
     at: datetime | None = None
+    ok_label: str = LABELS["confirm"]
+    kind: str = ""
+
+    @property
+    def special(self) -> bool:
+        """확인하면 보통 확인과 다르게 닫히는 건(단추 글이 「확인」이 아님)."""
+        return self.ok_label != LABELS["confirm"]
 
 
 @dataclass(frozen=True)
@@ -54,6 +63,7 @@ class Shape:
     lines: tuple[str, ...]
     buttons: tuple[Button, ...] = ()
     status: str = ""
+    confirm_label: str = LABELS["confirm"]
 
 
 @dataclass(frozen=True)
@@ -74,7 +84,10 @@ def _time(at: datetime) -> str:
 
 
 def _status(case: Case) -> str:
-    parts = [STATES[case.state]]
+    head = STATES[case.state]
+    if case.state == "confirmed" and case.special:
+        head = f"{head}({case.ok_label})"
+    parts = [head]
     if case.state != "pending":
         parts += [p for p in (case.by, case.at and _time(case.at)) if p]
     if case.state in ("pending", "held") and case.missing:
@@ -95,13 +108,15 @@ def _card(case: Case, status: str, buttons: tuple[Button, ...]) -> Shape:
     items = [escape(i) for i in case.items[:SHOWN_ITEMS]]
     if (rest := len(case.items) - SHOWN_ITEMS) > 0:
         items.append(f"외 {rest}")
+    kind = [escape(case.kind)] if case.special and case.kind else []
     lines = (
         f"*{escape(case.customer) or NO_CUSTOMER}*",
+        *kind,
         *items,
         escape(status),
         f"받은 시각 {_time(case.received_at)}",
     )
-    return Shape(lines, buttons, status)
+    return Shape(lines, buttons, status, case.ok_label)
 
 
 def case_card(case: Case) -> Shape:
@@ -159,17 +174,18 @@ def blocks(
         out.append(
             {
                 "type": "actions",
-                "elements": [_button(b, case_id, web_url, prefix) for b in card.buttons],
+                "elements": [_button(card, b, case_id, web_url, prefix) for b in card.buttons],
             }
         )
     return out
 
 
-def _button(button: Button, case_id: str, web_url: str, prefix: str) -> dict[str, Any]:
+def _button(card: Shape, button: Button, case_id: str, web_url: str, prefix: str) -> dict[str, Any]:
+    label = card.confirm_label if button == "confirm" else LABELS[button]
     element: dict[str, Any] = {
         "type": "button",
         "action_id": f"{prefix}:{button}",
-        "text": {"type": "plain_text", "text": LABELS[button]},
+        "text": {"type": "plain_text", "text": label},
     }
     if button in LINK_BUTTONS:
         element["url"] = web_url

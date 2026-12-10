@@ -21,6 +21,8 @@ from slack.models import SlackChannels
 
 UNREADABLE = "채널 목록을 읽지 못했습니다."
 NO_APP_CHANNEL = "앱을 초대한 채널이 없습니다."
+FOCUS = "slack"  # Slack 칸 동작 뒤 초점: 칸 제목
+FOCUS_CHANNELS = "slack-channels"  # 다시 읽기 뒤: 업무 채널 칸(못 고르면 칸 제목)
 
 
 @dataclass(frozen=True)
@@ -127,7 +129,7 @@ def _channels(request: HttpRequest, settings: SlackChannels) -> HttpResponse:
     for f in panel.fields:
         f.slot.keep(settings, by_id.get(f.chosen))
     settings.save()
-    shell.notify(request, "채널을 저장했습니다")
+    shell.notify(request, "채널을 저장했습니다", focus=FOCUS)
     return HttpResponseRedirect(request.path, status=303)
 
 
@@ -135,16 +137,18 @@ def _reload(request: HttpRequest, settings: SlackChannels) -> HttpResponse:
     try:
         n = sum(c.app for c in slack_link.link().channels(request))
     except ChannelsUnavailable:
-        shell.notify(request, UNREADABLE)
+        shell.notify(request, UNREADABLE, focus=FOCUS)
     else:
-        shell.notify(request, f"채널 목록을 다시 읽었습니다. 앱이 있는 채널 {n}개")
+        shell.notify(
+            request, f"채널 목록을 다시 읽었습니다. 앱이 있는 채널 {n}개", focus=FOCUS_CHANNELS
+        )
     return HttpResponseRedirect(request.path, status=303)
 
 
 def _connect(request: HttpRequest, settings: SlackChannels) -> HttpResponse:
     url = slack_link.link().start(request)
     if not url:
-        shell.notify(request, "Slack 연결을 쓸 수 없습니다.")
+        shell.notify(request, "Slack 연결을 쓸 수 없습니다.", focus=FOCUS)
         return HttpResponseRedirect(request.path, status=303)
     return HttpResponseRedirect(url, status=303)
 
@@ -154,7 +158,7 @@ def _disconnect(request: HttpRequest, settings: SlackChannels) -> HttpResponse:
     for slot in SLOTS:
         slot.keep(settings, None)
     settings.save()
-    shell.notify(request, "Slack 연결을 끊었습니다. 알림 채널 설정을 비웠습니다.")
+    shell.notify(request, "Slack 연결을 끊었습니다. 알림 채널 설정을 비웠습니다.", focus=FOCUS)
     return HttpResponseRedirect(request.path, status=303)
 
 

@@ -3,6 +3,8 @@
 from dataclasses import replace
 from datetime import UTC, datetime
 
+import pytest
+
 from intake import slack_card as sc
 from intake.slack_card import Button, Case, Shape
 
@@ -91,6 +93,36 @@ def test_decided_cards_have_no_buttons_and_restore_goes_back_to_new() -> None:
         assert card.buttons == ()
     restored = replace(CASE, state="pending", by="", at=None)  # 되살림 = 새 건 꼴
     assert sc.case_card(restored) == sc.case_card(CASE)
+
+
+# 처리 종류 → (카드 줄의 종류, 확인 단추 글) — 웹 `OrderFlow.ok_label`·`kinds` 와 같은 값.
+SPECIAL = {
+    "other": ("주문 아님", "주문 아님"),
+    "change": ("기존 주문 변경", "원래 주문에 적용"),
+    "cancel": ("기존 주문 취소", "원래 주문 취소"),
+    "inquiry": ("기존 주문 확인 요청", "주문 아님"),
+}
+
+
+@pytest.mark.parametrize("kind", SPECIAL)
+def test_not_an_order_card_shows_kind_and_web_ok_label(kind: str) -> None:
+    label, ok = SPECIAL[kind]
+    case = replace(CASE, kind=label, ok_label=ok)
+    card = sc.case_card(case)
+    assert card.lines[:2] == ("*선우농원*", label)
+    blocks = sc.blocks(card, case_id="01ABC", web_url="https://example.test/")
+    assert [a["text"]["text"] for a in blocks[1]["elements"]] == [ok, "보류", "웹에서 열기"]
+    done = sc.press(case, "confirm", by="나", at=DECIDED).card
+    assert done.lines[1] == label
+    assert sc.status_line(done) == f"확인됨({ok}) · 나 · 04-14 09:05"
+    assert sc.status_line(sc.case_card(replace(case, state="held", by="나", at=DECIDED))) == (
+        "보류 · 나 · 04-14 09:05"
+    )
+
+
+def test_order_card_ignores_kind_label() -> None:
+    card = sc.case_card(replace(CASE, kind="새 주문"))  # 단추 글이 「확인」이면 보통 카드
+    assert card == sc.case_card(CASE)
 
 
 def test_write_problem_card_then_resolved() -> None:

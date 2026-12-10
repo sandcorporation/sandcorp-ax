@@ -180,6 +180,28 @@ def test_web_hold_skip_restore_redraw_card(a: Seat) -> None:
     assert len(_posted()) == 2  # 새 카드 없이 같은 카드를 고쳤다
 
 
+# 처리 종류 → (카드 줄의 종류, 첫 단추). 변경·취소는 원래 주문을 고르기 전이라 웹에서 채운다.
+@pytest.mark.parametrize(
+    ("kind", "label", "first"),
+    [
+        ("other", "주문 아님", "주문 아님"),
+        ("inquiry", "기존 주문 확인 요청", "주문 아님"),
+        ("change", "기존 주문 변경", "웹에서 채우기"),
+        ("cancel", "기존 주문 취소", "웹에서 채우기"),
+    ],
+)
+def test_not_an_order_card_shows_kind_and_web_ok_label(
+    a: Seat, kind: str, label: str, first: str
+) -> None:
+    m, _ = _paste(a)
+    with with_tenant(a.tenant):
+        Message.objects.filter(pk=m.pk).update(draft={**m.draft, "kind": kind})
+    _work()
+    card = _card(a, m)
+    assert _lines(card)[:2] == ["*선우길*", label]
+    assert _buttons(card) == [first, "보류", "웹에서 열기"]
+
+
 def test_update_before_post_is_drawn_by_post(a: Seat) -> None:
     first, _ = _paste(a)
     _act(a, first, "hold", at=0.5)  # 게시 전에 보류
