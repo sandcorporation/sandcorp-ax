@@ -19,7 +19,8 @@ compose() {
   docker compose -p sandcorp-ax -f "$repo/docker-compose.prod.yml" --project-directory "$AX_DEPLOY_DIR" "$@"
 }
 
-compose pull web worker || exit 1
+compose pull db web worker || exit 1
+compose up -d --wait db || exit 1
 compose run --rm web python manage.py migrate --noinput || exit 1
 compose run --rm web python manage.py kit_check --deploy || exit 1
 compose up -d --wait web worker || exit 2

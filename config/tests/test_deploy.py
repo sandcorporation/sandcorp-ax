@@ -78,9 +78,16 @@ def test_every_setting_and_compose_key_is_listed_in_env_example() -> None:
 def test_deploy_checks_after_migrate() -> None:
     text = (_ROOT / "deploy" / "deploy.sh").read_text()
     assert text.index("manage.py migrate --noinput") < text.index("manage.py kit_check --deploy")
+    assert text.index("up -d --wait db") < text.index("manage.py migrate --noinput")
 
 
-_RUNS = [("", 0, 4), ("migrate", 1, 2), ("up", 2, 4)]
+_RUNS = [
+    ("", 0, 5),
+    ("pull db web worker", 1, 1),
+    ("up -d --wait db", 1, 2),
+    ("migrate", 1, 3),
+    ("up -d --wait web", 2, 5),
+]
 
 
 @pytest.mark.parametrize(("failing", "code", "calls"), _RUNS)
