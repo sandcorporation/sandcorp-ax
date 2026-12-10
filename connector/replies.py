@@ -399,18 +399,18 @@ def cut(connection_id: str) -> int:
 
 def hasten(connection_id: str) -> int:
     """연결을 다시 했다(문맥 테넌트) — 「연결 끊김」으로 미뤄 둔 그 연결의 대기 답장을 다음
-    재시도까지 기다리지 않고 지금 보내게 Outbox 행의 `due_at` 을 당긴다. 당긴 행 수."""
+    재시도까지 기다리지 않고 지금 보내게 kit `outbox.hasten` 으로 당긴다(임대 중 행은 그대로).
+    당긴 행 수."""
     pending = ReplyMail.objects.filter(
         connection_id=connection_id, route="customer", reason=LOST, write__status=W.WAITING
     ).values_list("write_id", "edition")
     keys = [_key_of(pk, edition) for pk, edition in pending]
     if not keys:
         return 0
-    rows = Outbox.objects.filter(
-        tenant=current_tenant(), topic=TOPIC, status=Outbox.Status.PENDING,
-        idempotency_key__in=keys, due_at__gt=now(),
-    )  # fmt: skip
-    return rows.update(due_at=now())
+    ids = Outbox.objects.filter(
+        tenant=current_tenant(), topic=TOPIC, idempotency_key__in=keys
+    ).values_list("pk", flat=True)
+    return outbox.hasten(topic=TOPIC, ids=list(ids))
 
 
 def on_delivery(events: list[mail.DeliveryEvent]) -> None:
