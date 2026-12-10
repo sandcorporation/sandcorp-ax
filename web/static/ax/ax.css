@@ -203,3 +203,17 @@ a.sc-chip.ax-seg-opt{text-decoration:none}
 /* 운영자 업무 정의: 칸 한 줄 — 좁으면 접힌다(390px 가로 스크롤 없음) */
 .ax-frow{display:flex;flex-wrap:wrap;gap:var(--space-3);align-items:end;border:0;border-bottom:1px solid var(--color-line);margin:0 0 var(--space-3);padding:0 0 var(--space-3);min-width:0}
 .ax-frow>.sc-field{flex:1 1 180px;min-width:0}
+.mb-list{display:grid;gap:var(--space-4)}
+.mb-count{margin:var(--space-3) 0}
+.mb-note{margin-top:var(--space-3)}
+.mb-note p,.mb-warns p{margin:2px 0 0}
+.mb-warns{display:grid;gap:var(--space-2)}
+.mb-h{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:0;font-size:var(--text-base);font-weight:700;color:var(--color-ink);min-width:0}
+.mb-h .ax-mono{overflow-wrap:anywhere;min-width:0}
+.mb-mark{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border:1px solid var(--color-line-strong);border-radius:var(--radius);font-weight:700;font-size:0.8125rem}
+.ax-acts{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2)}
+.ax-addr{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);margin-top:var(--space-2);padding:var(--space-2) var(--space-3);border:1px solid var(--color-line-strong);border-radius:var(--radius);background:var(--color-paper)}
+.ax-addr .ax-mono{flex:1 1 14rem;min-width:0;overflow-wrap:anywhere}
+[tabindex="-1"]:focus-visible{outline:2px solid var(--color-focus);outline-offset:2px}
+.mb-fields{display:flex;flex-direction:column;gap:var(--space-3)}
+.mb-fields>.sc-panel-title{margin:0}

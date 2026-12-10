@@ -1,0 +1,194 @@
+"""관리자 「메일 연결」 화면(`flow.manage`): 연결 목록, 연결·다시 연결·받기 권한 더하기·끊기.
+
+연결 상태는 `mailbox_link` 경계 뒤에서 온다(kit mailbox 판 전에는 가짜). 이 모듈은 문구와
+연결을 쓰는 업무 설정만 다룬다.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect
+from django.shortcuts import render
+from django.urls import reverse
+from sandcorp_kit.core.context import current_tenant
+
+from accounts.access import member_page
+from intake import mailbox_link, shell
+from intake.mailbox_link import Connection, Outcome
+from intake.models import FlowDef, FlowSettings
+
+# needs_reconnect 이유(kit 오류 가름의 코드 → 화면 말).
+REASONS = {
+    "invalid_grant": "메일 계정에서 권한을 거뒀거나 비밀번호가 바뀌었습니다",
+    "scope_missing": "허락한 권한이 모자랍니다",
+    "domain_policy": "회사 관리자가 이 앱을 막았습니다",
+    "consent_revoked": "회사 관리자가 동의를 거뒀습니다",
+}
+
+# 실패 이유 → (제목, 말).
+FAILURES: dict[str, tuple[str, str]] = {
+    "cancelled": ("연결을 취소했습니다", "공급자 화면에서 취소했습니다. 다시 시도할 수 있습니다."),
+    "state_mismatch": (
+        "연결하지 않았습니다",
+        "돌아온 요청이 보낸 요청과 맞지 않습니다(state 불일치). 다시 시도하세요.",
+    ),
+    "scope_missing": ("권한이 모자랍니다", "허락 화면에서 요청한 권한을 모두 허락해야 합니다."),
+    "account_taken": ("이 계정은 연결할 수 없습니다", "다른 회사에 이미 연결된 계정입니다."),
+    "provider_error": ("공급자가 응답하지 않았습니다", "잠시 뒤 다시 시도하세요."),
+    "admin_consent_required": (
+        "회사 관리자 승인이 필요합니다",
+        "Microsoft 365 관리자가 아래 주소에서 승인하면 연결할 수 있습니다.",
+    ),
+    "already_connected": ("이미 연결된 계정입니다", "목록에 있는 연결을 쓰세요."),
+    "account_mismatch": (
+        "처음 연결한 계정으로만 다시 연결할 수 있습니다",
+        "다른 계정은 새로 연결하세요.",
+    ),
+}
+
+NOT_AVAILABLE = "메일 연결을 쓸 수 없습니다."
+
+
+@dataclass(frozen=True)
+class Notice:
+    tone: str  # success·error
+    title: str
+    text: str = ""
+    consent_url: str = ""
+
+
+def notice(outcome: Outcome) -> Notice:
+    """공급자에서 돌아온 결과의 알림."""
+    if outcome.done == "failed":
+        title, text = FAILURES.get(outcome.failure or "", FAILURES["provider_error"])
+        return Notice("error", title, text, outcome.consent_url)
+    if outcome.done == "read_added":
+        return Notice("success", f"받기 권한을 더했습니다: {outcome.address}")
+    if outcome.done == "reconnected":
+        return Notice("success", f"다시 연결됨: {outcome.address}")
+    return Notice("success", f"연결됨: {outcome.address}")
+
+
+def reason(c: Connection) -> str:
+    return REASONS.get(c.reason, c.reason or "공급자가 연결을 받지 않습니다")
+
+
+def uses(connection_id: str) -> list[str]:
+    """그 연결을 쓰는 업무(「견적 문의 (받기·보내기) · 꺼짐」)."""
+    names = dict(FlowDef.objects.values_list("key", "name"))
+    found = []
+    for s in FlowSettings.objects.filter(mailbox_id=connection_id).order_by("flow"):
+        parts = [w for w, on in (("받기", s.mail_route == "mailbox"),
+                                 ("보내기", s.reply_route == "customer")) if on]  # fmt: skip
+        if not parts:
+            continue
+        found.append(
+            f"{names.get(s.flow, s.flow)} ({'·'.join(parts)}){'' if s.enabled else ' · 꺼짐'}"
+        )
+    return found
+
+
+@dataclass(frozen=True)
+class Card:
+    c: Connection
+    uses: list[str]
+
+    @property
+    def reason(self) -> str:
+        return reason(self.c)
+
+
+def _start(request: HttpRequest, url: str) -> HttpResponse:
+    if not url:
+        shell.notify(request, NOT_AVAILABLE)
+        return HttpResponseRedirect(request.path, status=303)
+    return HttpResponseRedirect(url, status=303)
+
+
+def _chosen(request: HttpRequest) -> Connection:
+    c = mailbox_link.find(request.POST.get("id", ""))
+    if c is None:
+        raise Http404
+    return c
+
+
+def _connect(request: HttpRequest) -> HttpResponse:
+    p = request.POST.get("provider", "")
+    if p not in mailbox_link.PROVIDER_LABELS:
+        raise Http404
+    return _start(request, mailbox_link.provider().start(request, p, back=request.path))
+
+
+def _reconnect(request: HttpRequest) -> HttpResponse:
+    c = _chosen(request)
+    link = mailbox_link.provider()
+    return _start(request, link.start(request, c.provider, back=request.path, connection_id=c.id))
+
+
+def _read(request: HttpRequest) -> HttpResponse:
+    c = _chosen(request)
+    if c.provider != "microsoft":
+        raise Http404
+    url = mailbox_link.provider().start(
+        request, c.provider, back=request.path, connection_id=c.id, read=True
+    )
+    return _start(request, url)
+
+
+def release(connection_id: str) -> list[str]:
+    """끊은 연결을 쓰던 업무를 끄고, 허용되면 전달 주소·우리 발송으로 되돌린다. 끈 업무 이름."""
+    defs = {d.key: d for d in FlowDef.objects.all()}
+    off = []
+    for s in FlowSettings.objects.filter(mailbox_id=connection_id):
+        d = defs.get(s.flow)
+        if s.mail_route == "mailbox" and d and "forward" in d.inlets:
+            s.mail_route = "forward"
+        if s.reply_route == "customer" and d and "ours" in d.outlets:
+            s.reply_route = "ours"
+        s.mailbox_id, s.mailbox_folder_id, s.mailbox_folder_name = "", "", ""
+        if s.enabled:
+            off.append(d.name if d else s.flow)
+        s.enabled = False
+        s.save()
+    return off
+
+
+def _disconnect(request: HttpRequest) -> HttpResponse:
+    c = _chosen(request)
+    mailbox_link.provider().disconnect(c.id)
+    off = release(c.id)
+    tail = f" {', '.join(off)} 업무를 껐습니다." if off else ""
+    shell.notify(request, f"연결을 끊었습니다: {c.address}.{tail}", focus=True)
+    return HttpResponseRedirect(request.path, status=303)
+
+
+ACTIONS: dict[str, Callable[[HttpRequest], HttpResponse]] = {
+    "connect": _connect,
+    "reconnect": _reconnect,
+    "read": _read,
+    "disconnect": _disconnect,
+}
+
+
+def url() -> str:
+    return reverse("intake:mailbox", kwargs={"slug": current_tenant().slug})
+
+
+@member_page("flow.manage")
+def mailbox_page(request: HttpRequest, slug: str) -> HttpResponse:
+    if request.method == "POST":
+        action = ACTIONS.get(request.POST.get("action", ""))
+        if action is None:
+            raise Http404
+        return action(request)
+    link = mailbox_link.provider()
+    outcome = link.outcome(request)
+    cards = [Card(c, uses(c.id)) for c in link.connections()]
+    context = shell.context(request, "mailbox") | {
+        "cards": cards,
+        "notice": notice(outcome) if outcome else None,
+        "providers": [("microsoft", "Outlook 연결"), ("google", "Gmail 연결")],
+    }
+    return render(request, "intake/mailbox.html", context)

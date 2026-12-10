@@ -231,6 +231,12 @@ class FlowSettings(TenantScoped):
     # 지금 쓰는 메일 길: 정의가 허용한 것(`FlowDef.inlets`·`outlets`) 중 하나. 빈 값: 안 고름.
     mail_route = models.CharField(max_length=16, blank=True)
     reply_route = models.CharField(max_length=16, blank=True)
+    # 메일 연결(`mailbox_link`): 받기 `mailbox`·보내기 `customer` 가 쓰는 연결 id, 받을 폴더,
+    # 문의 주소가 To·Cc·Delivered-To 에 있는 메일만 받을지.
+    mailbox_id = models.CharField(max_length=64, blank=True)
+    mailbox_folder_id = models.CharField(max_length=255, blank=True)
+    mailbox_folder_name = models.CharField(max_length=255, blank=True)
+    mailbox_inquiry_only = models.BooleanField(default=True)
 
     class Meta:
         constraints = [  # noqa: RUF012 — Django Meta

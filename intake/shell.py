@@ -24,7 +24,7 @@ from intake.models import LedgerEntry, Message
 
 HELPER_STALE = timedelta(minutes=2)  # 도우미는 5초마다 온다 — 2분 안 오면 꺼짐
 NOTICE_KEY = "ax_notice"
-ADMIN_TABS = ("settings", "flow_settings", "report")
+ADMIN_TABS = ("settings", "flow_settings", "mailbox", "report")
 
 
 @dataclass(frozen=True)
@@ -152,6 +152,7 @@ def _nav(request: HttpRequest, flow: flows.Flow) -> list[NavGroup]:
         admin.append(NavItem("settings", "설정", url("accounts:members")))
     if can(request, "flow.manage"):
         admin.append(NavItem("flow_settings", "흐름 설정", url("intake:flow_settings")))
+        admin.append(NavItem("mailbox", "메일 연결", url("intake:mailbox")))
     if can(request, "member.manage"):
         admin.append(NavItem("report", "보고서", url("intake:report")))
     if admin:

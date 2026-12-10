@@ -13,7 +13,7 @@ from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect
 from django.shortcuts import render
 
 from accounts.access import member_page
-from intake import flows, mail_settings, shell, slack_link
+from intake import flows, mail_settings, mailbox_link, mailbox_page, shell, slack_link
 from intake.mail_settings import MailPanel
 from intake.models import FlowSettings
 from intake.slack_link import Channel, ChannelsUnavailable, Connection
@@ -157,7 +157,7 @@ def _disconnect(request: HttpRequest, settings: FlowSettings) -> HttpResponse:
 def _mail_invalid(
     request: HttpRequest, settings: FlowSettings, key: str, errors: dict[str, str]
 ) -> HttpResponse:
-    keep = ("inquiry", "staff", "mail_route", "reply_route")
+    keep = ("inquiry", "staff", "mail_route", "reply_route", "mailbox", "folder", "inquiry_only")
     draft = {k: str(request.POST[k]) for k in keep if k in request.POST}
     mail = mail_settings.panels(key, draft if "inquiry" in request.POST else None)
     for p in mail:
@@ -176,10 +176,19 @@ def _mail_save(request: HttpRequest, settings: FlowSettings) -> HttpResponse:
     mail_route = str(request.POST.get("mail_route", mine.mail_route))
     reply_route = str(request.POST.get("reply_route", mine.reply_route))
     errors |= mail_settings.check_routes(d, mail_route, reply_route)
+    mailbox_id = str(request.POST.get("mailbox", mine.mailbox_id))
+    found, folder = mail_settings.check_mailbox(
+        d.key, mail_route, reply_route, mailbox_id, str(request.POST.get("folder", ""))
+    )
+    errors |= found
     if errors:
         return _mail_invalid(request, settings, d.key, errors)
     mine.inquiry_address, mine.staff_addresses = inquiry, staff
     mine.mail_route, mine.reply_route = mail_route, reply_route
+    mine.mailbox_id = mailbox_id
+    if folder:
+        mine.mailbox_folder_id, mine.mailbox_folder_name = folder.id, folder.name
+        mine.mailbox_inquiry_only = "inquiry_only" in request.POST
     mine.save()
     shell.notify(request, "저장했습니다")
     return HttpResponseRedirect(request.path, status=303)
@@ -203,6 +212,24 @@ def _mail_reissue(request: HttpRequest, settings: FlowSettings) -> HttpResponse:
     return HttpResponseRedirect(request.path, status=303)
 
 
+def _mailbox_read(request: HttpRequest, settings: FlowSettings) -> HttpResponse:
+    """업무 칸의 [받기 권한 더하기]: 고른 Outlook 연결에 받기 범위를 더하러 간다."""
+    d, mine = mail_settings.mail_flow(request.POST.get("flow", ""))
+    c = mailbox_link.find(str(request.POST.get("mailbox", mine.mailbox_id)))
+    if c is None or c.provider != "microsoft":
+        raise Http404
+    if mine.mailbox_id != c.id:
+        mine.mailbox_id = c.id
+        mine.save()
+    url = mailbox_link.provider().start(
+        request, c.provider, back=f"{request.path}?flow={d.key}", connection_id=c.id, read=True
+    )
+    if not url:
+        shell.notify(request, mailbox_page.NOT_AVAILABLE)
+        return HttpResponseRedirect(request.path, status=303)
+    return HttpResponseRedirect(url, status=303)
+
+
 ACTIONS: dict[str, Callable[[HttpRequest, FlowSettings], HttpResponse]] = {
     "channels": _channels,
     "reload": _reload,
@@ -211,6 +238,7 @@ ACTIONS: dict[str, Callable[[HttpRequest, FlowSettings], HttpResponse]] = {
     "mail_save": _mail_save,
     "mail_switch": _mail_switch,
     "mail_reissue": _mail_reissue,
+    "mailbox_read": _mailbox_read,
 }
 
 
@@ -239,4 +267,18 @@ def flow_settings(request: HttpRequest, slug: str) -> HttpResponse:
         if action is None:
             raise Http404
         return action(request, settings)
-    return _page(request, settings)
+    return _page(request, settings, mail=_returned(request))
+
+
+def _returned(request: HttpRequest) -> list[MailPanel] | None:
+    """공급자에서 돌아왔으면 그 업무 칸에 결과를 싣는다(받기 권한 뒤엔 폴더 칸에 초점)."""
+    outcome = mailbox_link.provider().outcome(request)
+    if outcome is None:
+        return None
+    mail = mail_settings.panels()
+    key = request.GET.get("flow", "")
+    for p in mail:
+        if p.d.key == key:
+            p.notice = mailbox_page.notice(outcome)
+            p.focus_folder = outcome.done == "read_added"
+    return mail

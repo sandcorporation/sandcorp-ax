@@ -14,8 +14,9 @@ from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.core.models import Tenant
 
 from accounts.testing import Seat, seat
-from intake import slack_link
+from intake import mailbox_link, slack_link
 from intake.models import FlowDef, FlowSettings
+from intake.tests.mailbox_fake import FakeMailbox, outlook
 from intake.tests.slack_fake import FakeSlack
 from mailgate.fake import FakeMailService
 
@@ -29,6 +30,19 @@ def _slack() -> Generator[None]:
     old = slack_link.use(FakeSlack())
     yield
     slack_link.use(old)
+
+
+@pytest.fixture(autouse=True)
+def _mailbox() -> Generator[None]:
+    """`mailbox` 받기는 받기 범위가 있는 Outlook 연결·폴더를 골라야 저장된다(#103)."""
+    fake = FakeMailbox()
+    fake.add("alpha", outlook())
+    old = mailbox_link.use(fake)
+    yield
+    mailbox_link.use(old)
+
+
+MAILBOX = {"mailbox": "c1", "folder": "f-ask"}
 
 
 @pytest.fixture(autouse=True)
@@ -96,7 +110,8 @@ def test_scenario_16_admin_sees_only_allowed_routes(db: None) -> None:
     assert ops.post(EDIT, edit).status_code == 303
     panel = _panel(admin)
     assert 'value="mailbox"' in panel and 'value="customer"' in panel
-    assert _save_routes(admin, mail_route="mailbox", reply_route="customer").status_code == 303
+    r = _save_routes(admin, mail_route="mailbox", reply_route="customer", **MAILBOX)
+    assert r.status_code == 303
     s = _settings(admin)
     assert (s.mail_route, s.reply_route) == ("mailbox", "customer")
 
@@ -106,7 +121,8 @@ def test_scenario_16_route_in_use_cannot_be_removed(db: None) -> None:
     ops = _operator()
     both = _def(inlets=["forward", "mailbox"], outlets=["ours", "customer"])
     ops.post("/ops/tenants/alpha/defs/new/", both)
-    _save_routes(admin, mail_route="mailbox", reply_route="ours")
+    r = _save_routes(admin, mail_route="mailbox", reply_route="ours", **MAILBOX)
+    assert r.status_code == 303
 
     r = ops.post(EDIT, _def(inlets=["forward"], outlets=["customer"]))
     page = r.content.decode()
