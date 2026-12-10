@@ -136,6 +136,39 @@ class LedgerEntry(TenantScoped):
         return f"{self.at:%Y-%m-%d %H:%M} {self.action}"
 
 
+class UnitMemory(TenantScoped):
+    """환산 기억: 거래처·품목·말 단위 → 사람이 정한 단위와 배수(확인 때 해석기가 남긴다)."""
+
+    key = models.CharField(max_length=200)
+    unit = models.CharField(max_length=16)
+    ratio = models.FloatField()
+
+    class Meta:
+        constraints = [  # noqa: RUF012 — Django Meta
+            models.UniqueConstraint(fields=["tenant", "key"], name="orders_unitmemory_key")
+        ]
+
+    def __str__(self) -> str:
+        return self.key
+
+
+class Handoff(TenantScoped):
+    """넘길 일: 확인 때 해석기가 다른 팀(경리·상담팀·배차 등)에 넘기라고 한 것."""
+
+    message = models.ForeignKey(Message, on_delete=models.PROTECT, related_name="handoffs")
+    at = models.DateTimeField(default=now)
+    to = models.CharField(max_length=32)
+    customer = models.CharField(max_length=100, blank=True)
+    text = models.TextField()
+    reason = models.CharField(max_length=500)
+
+    class Meta:
+        ordering = ("-at", "-id")
+
+    def __str__(self) -> str:
+        return f"{self.to}: {self.reason}"
+
+
 # ── 기준 자료: 해석기가 쓰는 테넌트별 거래처·품목·애매한 말 ─────────────────────────────
 
 

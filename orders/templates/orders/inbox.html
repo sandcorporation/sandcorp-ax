@@ -1,7 +1,7 @@
 {% extends "web/base.html" %}
 {% load orders_tags %}
 {% block title %}확인함 · {{ tenant.name }} · AX{% endblock %}
-{% block nav %}<span>{{ tenant.name }}</span>{% if can_manage %} <a href="{% url 'accounts:members' slug=tenant.slug %}">직원</a>{% endif %}{% endblock %}
+{% block nav %}{% include "orders/_tabs.html" with tab="inbox" %}{% endblock %}
 {% block head %}
 <style>
 .cards { list-style:none; padding:0; margin:0; }
@@ -14,6 +14,8 @@
 .dropped ul { list-style:none; margin:0; padding:.5rem .75rem; border:1px dashed var(--line); border-radius:8px; }
 .dropped li { display:flex; flex-wrap:wrap; align-items:center; gap:.25rem .5rem; overflow-wrap:anywhere; }
 form.inline { display:inline; }
+dl.answers { display:grid; grid-template-columns:auto 1fr; gap:.1rem .75rem; margin:.5rem 0; }
+dl.answers dd { margin:0; overflow-wrap:anywhere; }
 .chip { display:inline-block; margin:0 0 .25rem; padding:0 .5rem; border:1px solid currentColor; border-radius:999px; font-size:.85rem; }
 .card .pair { display:grid; gap:.75rem; }
 @media (min-width:48rem) { .card .pair { grid-template-columns:1fr 1.4fr; } }
@@ -118,6 +120,9 @@ legend { font-weight:600; }
 <legend>기존 주문</legend>
 {% for link in d.links %}<label class="check"><input type="checkbox" name="link" value="{{ link.id }}"{% if link.id in d.selected_links %} checked{% endif %}> {{ link.summary }}</label>{% empty %}<p class="muted">{{ d.link_note }}</p>{% endfor %}
 </fieldset>
+{% if card.answers %}<dl class="answers" aria-label="답할 정보">{% for a in card.answers %}
+<dt>주문</dt><dd>{{ a.order }}</dd><dt>배송일</dt><dd>{{ a.delivery }}</dd><dt>회차</dt><dd>{{ a.round }}</dd>
+{% endfor %}</dl>{% endif %}
 {% endif %}
 
 {% if d.kind == "order" or d.kind == "change" %}

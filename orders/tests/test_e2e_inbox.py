@@ -121,3 +121,20 @@ def test_keyboard_only_manual_excel_close(page: Page, live_server: LiveServer, s
     expect(done).to_contain_text("엑셀 직접 넣음")
     expect(done.get_by_role("button")).to_have_count(0)
     _no_side_scroll(page)
+
+
+def test_keyboard_tabs_handoffs_and_prices_at_390px(
+    page: Page, live_server: LiveServer, staff: Seat
+) -> None:
+    page.context.add_cookies(
+        [{"name": "sessionid", "value": staff.client.cookies["sessionid"].value,
+          "url": live_server.url}]
+    )  # fmt: skip
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(staff.url())
+    for name in ("넘길 일", "단가 확인"):
+        page.get_by_role("link", name=name).focus()
+        page.keyboard.press("Enter")
+        expect(page.get_by_role("heading", level=1, name=name)).to_be_visible()
+        expect(page.get_by_role("link", name=name)).to_have_attribute("aria-current", "page")
+        _no_side_scroll(page)

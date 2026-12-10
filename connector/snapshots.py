@@ -92,3 +92,13 @@ def last_read() -> Snapshot | None:
 
 def mismatch_count() -> int:
     return SnapshotRow.objects.filter(mismatch=True).count()
+
+
+def rows(sheet: str) -> list[tuple[str, dict[str, Any]]]:
+    """문맥 테넌트의 그 시트 마지막 사본에서 id 가 있는 줄(키, 값)들, 줄 차례대로."""
+    return list(
+        SnapshotRow.objects.filter(snapshot__sheet=sheet)
+        .exclude(key="")
+        .order_by("row")
+        .values_list("key", "values")
+    )

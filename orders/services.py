@@ -14,47 +14,98 @@ from django.utils import timezone
 from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.ids import new_ulid
 
+from connector import snapshots
+from connector.models import Sheet
 from orders import parser, reference
-from orders.models import LedgerEntry, Message, OrderLine, Paste
+from orders.models import Handoff, LedgerEntry, Message, OrderLine, Paste, UnitMemory
 
 
 def _who(user: AbstractBaseUser) -> str:
     return user.get_username()
 
 
-def ledger_rows() -> list[parser.Row]:
-    """해석기 장부: 문맥 테넌트의 확인한 주문 줄."""
-    return [
-        parser.Row(
-            id=x.id,
-            received_at=x.received_on.isoformat(),
-            at=x.at,
-            by=x.by,
-            source=x.source,
-            customer_name=x.customer_name,
-            customer_code=x.customer_code,
-            item_raw=x.item_raw,
-            code=x.code,
-            qty=parser.number(x.qty),
-            unit=x.unit,
-            price=x.price,
-            delivery_date=x.delivery_on.isoformat() if x.delivery_on else "",
-            status=x.status,
-            check=x.asked,
-            note=x.note,
-            printed=x.printed,
-            alert=x.alert,
+def _line_row(x: OrderLine) -> parser.Row:
+    return parser.Row(
+        id=x.id,
+        received_at=x.received_on.isoformat(),
+        at=x.at,
+        by=x.by,
+        source=x.source,
+        customer_name=x.customer_name,
+        customer_code=x.customer_code,
+        item_raw=x.item_raw,
+        code=x.code,
+        qty=parser.number(x.qty),
+        unit=x.unit,
+        price=x.price,
+        delivery_date=x.delivery_on.isoformat() if x.delivery_on else "",
+        status=x.status,
+        check=x.asked,
+        note=x.note,
+        printed=x.printed,
+        alert=x.alert,
+    )
+
+
+def _text(v: Any) -> str:
+    return "" if v is None else str(v).strip()
+
+
+def _sheet_row(key: str, v: dict[str, Any]) -> parser.Row | None:
+    """엑셀 주문장부 사본 한 줄 → 장부 줄. 받은 날이 없으면 장부로 쓰지 않는다."""
+    received = _text(v.get("received_at"))[:10]
+    if not received:
+        return None
+    qty, price = _text(v.get("qty")), _text(v.get("price"))
+    try:
+        return parser.Row(
+            id=key,
+            received_at=received,
+            at=_text(v.get("at")),
+            by=_text(v.get("by")),
+            source=_text(v.get("source")),
+            customer_name=_text(v.get("customer_name")),
+            customer_code=_text(v.get("customer_code")) or None,
+            item_raw=_text(v.get("item_raw")),
+            code=_text(v.get("code")) or None,
+            qty=parser.number(qty) if qty else 0,
+            unit=_text(v.get("unit")),
+            price=parser.number(price) if price else None,
+            delivery_date=_text(v.get("delivery_date"))[:10],
+            status=_text(v.get("status")) or "정상",
+            check=_text(v.get("check")),
+            note=_text(v.get("note")),
+            seq=_text(v.get("seq")),
+            driver=_text(v.get("driver")),
+            shipped=bool(v.get("shipped")),
         )
-        for x in OrderLine.objects.all()
-    ]
+    except TypeError, ValueError:
+        return None
+
+
+def ledger_rows() -> list[parser.Row]:
+    """해석기 장부: 엑셀 주문장부 사본(id 가 있는 줄) + 아직 사본에 없는 확인 주문 줄."""
+    rows: dict[str, parser.Row] = {}
+    for key, values in snapshots.rows(Sheet.ORDERS):
+        row = _sheet_row(key, values)
+        if row is not None:
+            rows.setdefault(key, row)
+    for line in OrderLine.objects.exclude(pk__in=list(rows)):
+        rows[line.id] = _line_row(line)
+    return list(rows.values())
+
+
+def unit_memory() -> dict[str, parser.UnitMemo]:
+    return {m.key: parser.UnitMemo(m.unit, m.ratio) for m in UnitMemory.objects.all()}
 
 
 def drafts(paste: Paste) -> list[parser.Draft]:
     """붙여넣은 글을 메시지별로 나눠 문맥 테넌트의 기준 자료로 초안을 만든다."""
-    ref, rows = reference.current(), ledger_rows()
+    ref, rows, memory = reference.current(), ledger_rows(), unit_memory()
     today = timezone.localdate(paste.pasted_at).isoformat()
     return [
-        parser.parse(ref, part, today=today, ledger=rows) for part in parser.split_paste(paste.text)
+        parser.parse(ref, part, today=today, ledger=rows, unit_memory=memory)
+        for part in parser.split_paste(paste.text)
     ]
 
 
@@ -175,7 +226,8 @@ def confirm(message_id: str, edits: Edits, by: AbstractBaseUser) -> list[str]:
     ref, rows = reference.current(), ledger_rows()
     draft = apply_edits(current_draft(message), edits)
     message.draft = parser.draft_to_dict(draft)
-    result = parser.confirm(ref, draft, parser.State(ledger=rows), by=_who(by))
+    state = parser.State(ledger=rows, unit_memory=unit_memory())
+    result = parser.confirm(ref, draft, state, by=_who(by))
     added: list[str] = []
     for row in result.added:
         row.id = new_ulid()
@@ -188,6 +240,16 @@ def confirm(message_id: str, edits: Edits, by: AbstractBaseUser) -> list[str]:
         by.pk,
     )
     message.save()
+    for key, memo in result.state.unit_memory.items():
+        if state.unit_memory.get(key) != memo:
+            UnitMemory.objects.update_or_create(
+                key=key, defaults={"unit": memo.unit, "ratio": float(memo.ratio)}
+            )
+    for h in result.state.handoffs:
+        Handoff.objects.create(
+            message=message, at=message.decided_at, to=h.to, customer=h.customer,
+            text=h.text, reason=h.reason,
+        )  # fmt: skip
     LedgerEntry.objects.create(
         at=message.decided_at,
         action=LedgerEntry.Action.CONFIRMED,

@@ -21,7 +21,7 @@ from sandcorp_kit.perm.check import Allowed, check, current_principal
 from accounts.access import member_api, member_page
 from connector import snapshots, writes
 from orders import ai, parser, reference, services
-from orders.models import FlowSettings, Message, Paste
+from orders.models import FlowSettings, Handoff, Message, Paste
 
 
 class PasteForm(forms.Form):
@@ -37,6 +37,16 @@ class Card:
     duplicates: dict[int, list[parser.DupRow]] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
     missing: set[str] = field(default_factory=set)
+    answers: list[Answer] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class Answer:
+    """배송 문의에 답할 정보(읽기 전용): 주문, 배송일, 회차."""
+
+    order: str
+    delivery: str
+    round: str
 
 
 def _number(raw: str) -> parser.Number | None:
@@ -76,6 +86,10 @@ class Group:
     dropped: list[Message] = field(default_factory=list)
 
 
+def _md(ymd: str) -> str:
+    return parser.md(ymd) if ymd else "—"
+
+
 def _groups(ref: parser.Reference, failed: Card | None = None) -> list[Group]:
     rows = services.ledger_rows()
     groups: dict[str, Group] = {}
@@ -85,6 +99,13 @@ def _groups(ref: parser.Reference, failed: Card | None = None) -> list[Group]:
         else:
             card = Card(message, services.current_draft(message))
         card.duplicates = {d.line: d.rows for d in parser.find_duplicates(ref, card.draft, rows)}
+        if card.draft.kind == "inquiry":
+            by_id = {r.id: r for r in rows}
+            card.answers = [
+                Answer(link.summary, _md(by_id[link.id].delivery_date), by_id[link.id].seq or "—")
+                for link in card.draft.links
+                if link.id in by_id
+            ]
         groups.setdefault(message.paste_id, Group(message.paste)).cards.append(card)
     dropped = Message.objects.filter(paste_id__in=groups, state=Message.State.SKIPPED)
     for message in dropped:
@@ -173,6 +194,25 @@ def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
         )
         return _page(request, PasteForm(), failed=card, status=400)
     return HttpResponseRedirect(back, status=303)
+
+
+def _tab_context(request: HttpRequest, items: object) -> dict[str, object]:
+    can_manage = isinstance(check(current_principal(request), "member.manage"), Allowed)
+    return {"tenant": current_tenant(), "can_manage": can_manage, "items": items}
+
+
+@member_page("orders.paste")
+def handoffs(request: HttpRequest, slug: str) -> HttpResponse:
+    items = Handoff.objects.exclude(to="접수 확인").select_related("message")[:100]
+    return render(request, "orders/handoffs.html", _tab_context(request, items))
+
+
+@member_page("orders.paste")
+def prices(request: HttpRequest, slug: str) -> HttpResponse:
+    ref = reference.current()
+    rows = [r for r in services.ledger_rows() if parser.needs_price(r)]
+    items = [(parser.row_summary(ref, r), parser.row_origin(r)) for r in rows]
+    return render(request, "orders/prices.html", _tab_context(request, items))
 
 
 @member_api("orders.read")
