@@ -28,6 +28,8 @@ git init -q "$repo"
   echo 'bind 0.0.0.0:8000'
   echo 'docs 192.0.2.10 198.51.100.7 203.0.113.9'
   echo 'version = "6.0.12.20261206"'
+  echo 'version = "1.2.1.0"'
+  echo 'brotlicffi-1.2.1.0-cp314-cp314t-win32.whl'
   echo 'url https://app.example.com /home/<사용자>/x'
   echo 'ALLOWED_HOSTS=example.test'
 } >"$repo/ok.txt"

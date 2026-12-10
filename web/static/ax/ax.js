@@ -1,0 +1,90 @@
+// 화면 안 확인 상자: Esc 는 「그만두기」와 같다.
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  const cancel = document.querySelector("[data-esc]");
+  if (cancel) {
+    event.preventDefault();
+    cancel.click();
+  }
+});
+
+// 처리 결과 알림: 쪽을 다 그린 뒤 live 영역에 넣어야 화면 낭독기가 읽는다.
+document.addEventListener("DOMContentLoaded", () => {
+  const live = document.querySelector("[data-say]");
+  if (live && live.dataset.say) {
+    requestAnimationFrame(() => {
+      live.textContent = live.dataset.say;
+    });
+  }
+  // 나누기·확인·버리기 뒤엔 다음 초안(없으면 목록)으로 초점을 옮긴다.
+  const next = document.querySelector("[data-focus]");
+  if (next) next.focus();
+});
+
+// 처리를 바꾸면 그 처리에만 쓰는 칸(data-kinds)을 바로 보이거나 숨긴다.
+document.addEventListener("change", (event) => {
+  const select = event.target;
+  if (!(select instanceof HTMLSelectElement) || select.name !== "kind" || !select.form) return;
+  for (const box of select.form.querySelectorAll("[data-kinds]")) {
+    box.hidden = box.disabled = !box.dataset.kinds.split(" ").includes(select.value);
+  }
+});
+
+// 거래처를 고르면 「기존 주문」 후보를 그 거래처의 것으로 바로 바꾼다(고르기 전엔 거래처 후보들).
+document.addEventListener("change", (event) => {
+  const input = event.target;
+  const form = input.form;
+  if (!form || !["customer", "customer_other"].includes(input.name)) return;
+  const box = form.querySelector("[data-links]");
+  if (!box) return;
+  const other = form.querySelector('[name="customer_other"]');
+  const picked =
+    (other && other.value) ||
+    (form.querySelector('[name="customer"]:checked') || {}).value ||
+    (form.querySelector('select[name="customer"]') || {}).value ||
+    "";
+  const pool = picked ? [picked] : box.dataset.links.split(" ").filter(Boolean);
+  let shown = 0;
+  for (const label of box.querySelectorAll("[data-customer]")) {
+    const on = pool.includes(label.dataset.customer);
+    const check = label.querySelector("input");
+    label.hidden = !on;
+    check.disabled = !on;
+    if (!on) check.checked = false;
+    shown += on ? 1 : 0;
+  }
+  box.querySelector("[data-link-count]").textContent = shown ? ` · 후보 ${shown}건` : "";
+  box.querySelector("[data-link-empty]").hidden = shown > 0;
+});
+
+// 인쇄 단추(data-print): 브라우저 인쇄 창을 연다.
+document.addEventListener("click", (event) => {
+  if (event.target instanceof Element && event.target.closest("[data-print]")) window.print();
+});
+
+// AI 후보 채움(워커)이 끝나면 상태 줄(role=status)을 바꿔 알린다. 쪽은 다시 그리지 않는다.
+document.addEventListener("DOMContentLoaded", () => {
+  const box = document.querySelector("[data-ai-poll]");
+  if (!box) return;
+  const poll = async () => {
+    try {
+      const response = await fetch(box.dataset.aiPoll, { headers: { Accept: "application/json" } });
+      if (response.ok && (await response.json()).working === 0) {
+        box.querySelector("[data-ai-text]").textContent = "AI 후보를 다 찾았습니다";
+        return;
+      }
+    } catch {
+      // 연결이 잠깐 끊겨도 다음 차례에 다시 묻는다.
+    }
+    setTimeout(poll, 3000);
+  };
+  setTimeout(poll, 3000);
+});
+
+// 좁은 화면 메뉴(data-open): 이름·남은 수가 보이는 서랍을 연다.
+document.addEventListener("click", (event) => {
+  const opener = event.target instanceof Element && event.target.closest("[data-open]");
+  if (!opener) return;
+  const drawer = document.getElementById(opener.dataset.open);
+  if (drawer instanceof HTMLDialogElement) drawer.showModal();
+});

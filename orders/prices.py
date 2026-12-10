@@ -1,0 +1,147 @@
+"""단가 확인: 단가가 빈 주문 줄과 단가 넣기.
+
+확인 주문 줄엔 단가를 넣는다. 아직 집히지 않은 쓰기 일감이 그 줄을 싣고 있으면 거기에 싣고,
+아니면 엑셀 줄의 단가 칸만 쓰는 일감을 도우미에게 보낸다(다음 사본에서 빠진다). 사본에 없는(지워진)
+줄이면 도우미가 「엑셀에 줄 없음」 불일치로 돌려주고 화면에 남는다.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from django.db import transaction
+
+from connector import jobs, snapshots
+from connector.models import Job
+from orders import flow, parser, reference, services
+from orders.models import OrderLine
+
+PURPOSE = "price"  # 단가 칸만 쓰는 일감의 표지(payload)
+_PENDING = (Job.Status.OPEN, Job.Status.LEASED, Job.Status.WRITING)
+
+
+class NotPriceable(ValueError):
+    """단가 빈 줄 목록에 없는 id 이거나 엑셀에 같은 id 두 줄."""
+
+
+@dataclass(frozen=True)
+class Item:
+    id: str
+    customer: str
+    item: str
+    qty: str
+    sending: int | None  # 엑셀로 보내는 중인 단가
+    origin: str
+
+
+def origin(row: parser.Row) -> str:
+    when = f"{parser.md(row.at[:10])} {row.at[11:16]}".strip() if row.at else ""
+    when = when or (parser.md(row.received_at) if row.received_at else "")
+    by = f"입력 {row.by}" if row.by else ""
+    return " · ".join(x for x in (when, row.source, by) if x)
+
+
+def sending() -> dict[str, int]:
+    """엑셀에 아직 안 쓴 단가 일감: 줄 id → 단가."""
+    out: dict[str, int] = {}
+    pending = Job.objects.filter(kind=Job.Kind.WRITE, status__in=_PENDING)
+    for job in pending.filter(payload__purpose=PURPOSE).order_by("created_at"):
+        for line in job.payload.get("lines", []):
+            out[line["id"]] = int(line["cells"]["price"])
+    return out
+
+
+@dataclass(frozen=True)
+class Unwritten:
+    what: str  # 거래처 · 품목 수량(일감을 만들 때 적어 둔 것)
+    price: int
+    at: object  # 도우미가 보고한 시각
+
+
+UNWRITTEN_SHOWN = 20
+
+
+def unwritten() -> list[Unwritten]:
+    """엑셀에서 줄을 찾지 못해 쓰지 않은 단가 일감(최근 것부터)."""
+    rows = Job.objects.filter(
+        kind=Job.Kind.WRITE, status=Job.Status.MISMATCH, payload__purpose=PURPOSE
+    ).order_by("-done_at", "-created_at")[:UNWRITTEN_SHOWN]
+    missing = (
+        (job, set(job.result.get("missing") or [])) for job in rows if isinstance(job.result, dict)
+    )
+    return [
+        Unwritten(
+            str(job.payload.get("what", {}).get(line["id"]) or "엑셀 줄"),
+            int(line["cells"]["price"]),
+            job.done_at,
+        )
+        for job, ids in missing
+        for line in job.payload.get("lines", [])
+        if line["id"] in ids
+    ]
+
+
+def items() -> list[Item]:
+    ref = reference.current()
+    sent = sending()
+    rows = [r for r in services.ledger_rows() if parser.needs_price(r) or r.id in sent]
+    return [
+        Item(
+            id=r.id,
+            customer=parser.row_customer_label(ref, r),
+            item=parser.row_item_label(ref, r),
+            qty=f"{parser.number(r.qty)}{r.unit or ''}",
+            sending=sent.get(r.id),
+            origin=origin(r),
+        )
+        for r in rows
+    ]
+
+
+@transaction.atomic
+def set_price(line_id: str, price: int) -> None:
+    rows, sheet = services.ledger()
+    row = next((r for r in rows if r.id == line_id and parser.needs_price(r)), None)
+    if row is None:
+        raise NotPriceable(line_id)
+    if line_id in sheet and not snapshots.writable(services.SHEET, line_id):
+        raise NotPriceable(line_id)
+    line = OrderLine.objects.filter(ref=line_id).first()
+    if line is not None:
+        line.price = price
+        line.save(update_fields=["price"])
+    carried = line is not None and _refresh_open_writes(line)
+    if line_id in sheet or not carried:  # 사본에 없는 줄은 도우미가 「엑셀에 줄 없음」으로
+        cells = {"price": price}
+        jobs.create(
+            Job.Kind.WRITE,
+            {
+                "sheet": services.SHEET,
+                "purpose": PURPOSE,
+                "update_only": True,  # 엑셀에 없는 줄을 덧붙이지 않는다
+                "lines": [{"id": line_id, "cells": cells}],
+                "what": {line_id: _what(row)},  # 못 썼을 때 화면에 보일 이름(id 대신)
+            },
+        )
+
+
+def _what(row: parser.Row) -> str:
+    ref = reference.current()
+    customer, item = parser.row_customer_label(ref, row), parser.row_item_label(ref, row)
+    return f"{customer} · {item} {parser.number(row.qty)}{row.unit or ''}"
+
+
+def _refresh_open_writes(line: OrderLine) -> bool:
+    """아직 집히지 않은 쓰기 일감이 이 줄을 싣고 있으면 새 단가로 싣는다. 실었으면 True."""
+    carried = False
+    for job in Job.objects.select_for_update().filter(kind=Job.Kind.WRITE, status=Job.Status.OPEN):
+        lines = job.payload.get("lines", [])
+        if job.payload.get("purpose") == PURPOSE or not any(x["id"] == line.ref for x in lines):
+            continue
+        (fresh,) = flow.write_lines([line])  # 「있는 줄만」 규칙도 flow 한 곳에서
+        job.payload["lines"] = [
+            {**x, **fresh} if x["id"] == line.ref else x for x in lines
+        ]  # 줄의 다른 표시는 그대로 둔다
+        job.save(update_fields=["payload"])
+        carried = True
+    return carried

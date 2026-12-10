@@ -1,0 +1,274 @@
+"""주문 흐름의 일: 장부(엑셀 사본 + 확인 주문 줄), 초안 만들기·고치기, 확인 결과 저장."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal
+from typing import Any
+
+from django.contrib.auth.models import AbstractBaseUser
+from django.utils import timezone
+from sandcorp_kit.core.ids import new_ulid
+
+from connector import snapshots, writes
+from intake import flows, printing
+from intake.models import Message, Paste
+from orders import parser, reference
+from orders.models import OrderLine, UnitMemory
+
+SHEET = "orders"  # 엑셀 주문장부 — 어댑터 시트 키
+
+
+def _who(user: AbstractBaseUser) -> str:
+    return user.get_username()
+
+
+def _line_row(x: OrderLine) -> parser.Row:
+    return parser.Row(
+        id=x.ref,
+        received_at=x.received_on.isoformat(),
+        at=x.at,
+        by=x.by,
+        source=x.source,
+        customer_name=x.customer_name,
+        customer_code=x.customer_code,
+        item_raw=x.item_raw,
+        code=x.code,
+        qty=parser.number(x.qty),
+        unit=x.unit,
+        price=x.price,
+        delivery_date=x.delivery_on.isoformat() if x.delivery_on else "",
+        status=x.status,
+        check=x.asked,
+        note=x.note,
+    )
+
+
+def _text(v: Any) -> str:
+    return "" if v is None else str(v).strip()
+
+
+def _sheet_row(key: str, v: dict[str, Any]) -> parser.Row | None:
+    """엑셀 주문장부 사본 한 줄 → 장부 줄. 받은 날이 없으면 장부로 쓰지 않는다."""
+    received = _text(v.get("received_at"))[:10]
+    if not received:
+        return None
+    qty, price = _text(v.get("qty")), _text(v.get("price"))
+    try:
+        return parser.Row(
+            id=key,
+            received_at=received,
+            at=_text(v.get("at")),
+            by=_text(v.get("by")),
+            source=_text(v.get("source")),
+            customer_name=_text(v.get("customer_name")),
+            customer_code=_text(v.get("customer_code")) or None,
+            item_raw=_text(v.get("item_raw")),
+            code=_text(v.get("code")) or None,
+            qty=parser.number(qty) if qty else 0,
+            unit=_text(v.get("unit")),
+            price=parser.number(price) if price else None,
+            delivery_date=_text(v.get("delivery_date"))[:10],
+            status=_text(v.get("status")) or "정상",
+            check=_text(v.get("check")),
+            note=_text(v.get("note")),
+            seq=_text(v.get("seq")),
+            driver=_text(v.get("driver")),
+            shipped=bool(v.get("shipped")),
+        )
+    except TypeError, ValueError:
+        return None
+
+
+def ledger(twins: bool = False) -> tuple[list[parser.Row], set[str]]:
+    """해석기 장부와 엑셀 사본에서 온 줄 id.
+
+    장부 = 엑셀 주문장부 사본(id 가 있는 줄) + 아직 사본에 없는 확인 주문 줄(「직접 넣음」으로
+    닫힌 쓰기의 줄은 빼고 — 손으로 넣은 엑셀 줄이 그 주문이다). 출력 여부와
+    「출력 뒤 변경」 표시는 엑셀이 아니라 출력 틀(`intake.printing`)에 남긴 값을 겹친다.
+    엑셀에 같은 id 두 줄이면 첫 줄만 싣고, `twins` 면(배차표) 둘째 줄부터도 사본 차례에 싣는다.
+    """
+    rows: dict[str, parser.Row] = {}
+    order: list[parser.Row] = []
+    for key, values in snapshots.rows(SHEET):
+        row = _sheet_row(key, values)
+        if row is not None and (twins or key not in rows):
+            rows.setdefault(key, row)
+            order.append(row)
+    sheet = set(rows)
+    twice = snapshots.mismatches(SHEET)
+    for row in order:
+        row.mismatch = row.id in twice
+    manual = writes.manual_lines()
+    for line in OrderLine.objects.exclude(ref__in=manual):
+        row = rows.setdefault(line.ref, _line_row(line))
+        # 엑셀에 쓴 줄: 주문장부에 누가·언제·출처 열이 없으면 사본엔 빈 값 — 확인 기록으로 채운다.
+        row.at, row.by, row.source = row.at or line.at, row.by or line.by, row.source or line.source
+    every = order + [r for key, r in rows.items() if key not in sheet]
+    printed = printing.printed(rows)
+    changes = printing.changes(rows)
+    for row in every:
+        row.printed = row.printed or row.id in printed
+        row.alert = changes.get(row.id, row.alert)
+    return every, sheet
+
+
+def unsynced(rows: list[parser.Row], sheet: set[str]) -> set[str]:
+    """엑셀 사본에 있는 줄 중 앱에서 고쳤는데 아직 엑셀에 반영되지 않은 줄을 앱 값으로 바꾼다.
+
+    회차·기사·출고·출력 표시는 사본 줄 것을 둔다. 바꾼 줄 id 들을 돌려준다(겹친 줄은 건너뛴다).
+    """
+    pending = writes.pending_lines(SHEET) & sheet
+    lines = {x.ref: x for x in OrderLine.objects.filter(ref__in=pending)}
+    out: set[str] = set()
+    for i, row in enumerate(rows):
+        line = lines.get(row.id)
+        if line is None or row.mismatch:
+            continue
+        new = _line_row(line)
+        new.seq, new.driver, new.shipped = row.seq, row.driver, row.shipped
+        new.printed, new.alert = row.printed, row.alert
+        rows[i] = new
+        out.add(row.id)
+    return out
+
+
+def ledger_rows() -> list[parser.Row]:
+    return ledger()[0]
+
+
+def unit_memory() -> dict[str, parser.UnitMemo]:
+    return {m.key: parser.UnitMemo(m.unit, m.ratio) for m in UnitMemory.objects.all()}
+
+
+def parse(text: str, today: str) -> list[parser.Draft]:
+    """붙여넣은 글을 메시지별로 나눠 문맥 테넌트의 기준 자료로 초안을 만든다."""
+    ref, rows, memory = reference.current(), ledger_rows(), unit_memory()
+    return [
+        parser.parse(ref, part, today=today, ledger=rows, unit_memory=memory)
+        for part in parser.split_paste(text, ref)
+    ]
+
+
+def drafts(paste: Paste) -> list[parser.Draft]:
+    return parse(paste.text, timezone.localdate(paste.pasted_at).isoformat())
+
+
+# ── 확인 ─────────────────────────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class LineEdit:
+    code: str | None
+    qty: parser.Number | None
+    unit: str | None
+    at: int  # 화면에 그린 초안의 몇째 줄인가(초안보다 크면 새 줄)
+
+
+@dataclass(frozen=True)
+class Edits:
+    """확인할 건에서 사람이 고른·고친 값."""
+
+    kind: parser.Kind
+    customer: str | None
+    lines: list[LineEdit]
+    delivery_date: str
+    note: str
+    selected_links: list[str]
+    dup_ok: dict[int, list[str]]
+    lines_posted: bool = True  # 줄 칸을 보냈나(뺀 줄 빼고 남은 것이 `lines`)
+
+
+def current_draft(message: Message) -> parser.Draft:
+    """저장한 초안에 지금의 장부(확인한 주문)을 다시 맞춘다."""
+    ref, rows = reference.current(), ledger_rows()
+    draft = parser.draft_from_dict(message.draft)
+    if draft.ref_past:
+        draft.past_orders = parser.past_orders(ref, draft, rows)
+    return parser.refresh_links(ref, draft, rows)
+
+
+def apply_edits(draft: parser.Draft, edits: Edits) -> parser.Draft:
+    ref, rows = reference.current(), ledger_rows()
+    known = {r.id for r in rows}  # 폼이 보낸 줄 id 는 이 테넌트 장부에 있는 것만
+    if edits.kind != draft.kind:
+        parser.set_kind(ref, draft, edits.kind, rows)
+    if edits.customer != draft.customer.code:
+        parser.set_customer(ref, draft, edits.customer, rows)
+    kept: list[parser.Line] = []
+    for edit in edits.lines:
+        line = draft.lines[edit.at] if edit.at < len(draft.lines) else parser.Line()
+        if edit.code != line.code:
+            line.code = edit.code
+            if line.qty_raw is not None:
+                parser.apply_unit(ref, line, draft)
+        line.qty, line.unit = edit.qty, edit.unit or None
+        line.dup_ok = [x for x in edits.dup_ok.get(edit.at, []) if x in known]
+        kept.append(line)
+    if edits.lines_posted:
+        draft.lines = kept
+    draft.delivery_date = edits.delivery_date
+    draft.note = edits.note
+    draft.selected_links = [x for x in edits.selected_links if x in known]
+    return draft
+
+
+def _to_date(ymd: str) -> date | None:
+    return date.fromisoformat(ymd) if ymd else None
+
+
+def _save(row: parser.Row, message: Message) -> OrderLine:
+    fields: dict[str, Any] = {
+        "received_on": date.fromisoformat(row.received_at),
+        "at": row.at,
+        "source": row.source,
+        "by": row.by,
+        "customer_code": row.customer_code or "",
+        "customer_name": row.customer_name,
+        "item_raw": row.item_raw[:500],
+        "code": row.code or "",
+        "qty": Decimal(str(row.qty)),
+        "unit": row.unit,
+        "price": row.price,
+        "delivery_on": _to_date(row.delivery_date),
+        "status": row.status,
+        "note": row.note[:500],
+        "asked": row.check[:1000],
+    }
+    line, _ = OrderLine.objects.update_or_create(
+        ref=row.id, defaults=fields, create_defaults={**fields, "message": message}
+    )
+    return line
+
+
+def confirm(message: Message, edits: Edits, by: AbstractBaseUser) -> flows.Confirmed:
+    """확인: 빈 칸이 있으면 `parser.MissingFields`. 더하거나 고친 줄을 저장한다."""
+    ref, rows = reference.current(), ledger_rows()
+    draft = apply_edits(current_draft(message), edits)
+    message.draft = parser.draft_to_dict(draft)
+    state = parser.State(ledger=rows, unit_memory=unit_memory())
+    result = parser.confirm(ref, draft, state, by=_who(by))
+    added: list[str] = []
+    for row in result.added:
+        row.id = new_ulid()
+        added.append(_save(row, message).ref)
+    for row in result.changed:
+        _save(row, message)
+    for row in [*result.added, *result.changed]:
+        if row.alert:
+            printing.mark_changed(row.id, row.alert)
+    for key, memo in result.state.unit_memory.items():
+        if state.unit_memory.get(key) != memo:
+            UnitMemory.objects.update_or_create(
+                key=key, defaults={"unit": memo.unit, "ratio": float(memo.ratio)}
+            )
+    changed = [r.id for r in result.changed]
+    return flows.Confirmed(
+        data={"kind": draft.kind, "added": added, "changed": changed},
+        writes=[*added, *changed],
+        handoffs=[
+            flows.HandoffNote(h.to, h.customer, h.text, h.reason) for h in result.state.handoffs
+        ],
+        done=result.done,
+    )

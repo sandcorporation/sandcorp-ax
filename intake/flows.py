@@ -1,0 +1,237 @@
+"""흐름 꽂개와 등록부.
+
+흐름은 업무 하나(붙여넣은 글 → 초안 → 확인 → 쓰기)다. 확인할 건·원장·쓰기 상태·출력 틀·AI 단계는
+틀이 맡고, 흐름은 아래 자리를 채운다. 흐름은 코드에서 `register` 로 등록한다(설정 화면 없음).
+
+- 초안 칸 정의와 검사: `fields`·`kinds`·`card_template`, 확인 때 `Missing`
+- 원문 → 초안: `drafts`
+- 후보 찾기: `cards`(확인할 건에 그릴 값)·`ai_ask`·`ai_found`
+- 어댑터 쓰기 내용과 원래 줄 찾기: `write_sheet`·`write_rows`·`sheets`·`on_snapshot`
+- 출력물(선택): `output` 에 흐름의 화면을 걸고 `intake.printing` 을 쓴다
+- 확인 필요 보기(선택): `review` 에 흐름이 모을 것을 보이는 화면을 걸고 `review_count` 로 센다
+- 화면에 그릴 말: `noun`·`pipe`·`summary`·`flags`·`alerts`·`evidence`·`ok_label`
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+from django.contrib.auth.base_user import AbstractBaseUser
+from django.http import QueryDict
+
+from intake.models import FlowSettings, Message
+
+
+@dataclass(frozen=True)
+class Field:
+    """초안 칸 하나(AI가 하지 않는 일을 고를 때도 쓴다). `long` 이면 여러 줄 칸."""
+
+    name: str
+    label: str
+    long: bool = False
+
+
+@dataclass(frozen=True)
+class Slot:
+    """흐름이 틀의 자리(출력물·확인 필요 보기)에 꽂는 화면: URL 이름, 표시 이름."""
+
+    url: str
+    label: str
+
+
+@dataclass(frozen=True)
+class Flag:
+    """확인할 건 줄에 붙는 표시. `tone` 은 neutral·info·warning·danger·ai."""
+
+    text: str
+    tone: str = "neutral"
+
+
+@dataclass(frozen=True)
+class Alert:
+    """초안 위 경고 한 줄. `tone` 은 info·warning·danger."""
+
+    title: str
+    body: str
+    tone: str = "warning"
+
+
+@dataclass
+class Card:
+    """확인 전 한 건을 그리는 값. `extra` 는 흐름 몫(중복·답할 정보 등)."""
+
+    message: Message
+    draft: Any
+    errors: list[str] = field(default_factory=list)
+    missing: set[str] = field(default_factory=set)
+    extra: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class HandoffNote:
+    to: str
+    customer: str
+    text: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class Confirmed:
+    """확인 결과. `data` 는 원장 확인 줄에 그대로, `writes` 는 어댑터로 쓸 항목 id."""
+
+    data: dict[str, Any]
+    writes: list[str] = field(default_factory=list)
+    handoffs: list[HandoffNote] = field(default_factory=list)
+    done: list[str] = field(default_factory=list)
+
+
+class Missing(Exception):
+    """확인할 수 없음: 빈 칸들. 항목마다 {"field": 칸 이름, "msg": 보일 말}."""
+
+    def __init__(self, missing: list[dict[str, str]]) -> None:
+        super().__init__(", ".join(m["msg"] for m in missing))
+        self.missing = missing
+
+
+@dataclass(frozen=True)
+class AiAsk:
+    """AI 단계에 물을 것: 프롬프트 목적, 변수, 물은 칸."""
+
+    purpose: str
+    variables: dict[str, str]
+    wanted: list[str]
+
+
+NO_SENDER = "보낸 사람 없음"
+
+
+class Flow:
+    """흐름의 기본값. 흐름은 이것을 이어받아 필요한 자리만 채운다."""
+
+    key: str = ""
+    label: str = ""
+    kinds: Mapping[str, str] = {}
+    fields: Sequence[Field] = ()
+    card_template: str = "intake/_card.html"  # 칸마다 글 상자 하나
+    batch_prefix: str = "B"  # 묶음 이름 앞자리(B-1210-03)
+    noun: str = "글"  # 「확인할 글이 없습니다」의 글
+    source_label: str = "받은 글"  # 원문 머리
+    pipe: str = ""  # 들어오는 곳 → 쓰는 곳(사이드 메뉴)
+    kind_tones: Mapping[str, str] = {}  # 건 종류 → 배지 tone(없으면 neutral)
+    output: Slot | None = None  # 출력물 화면
+    review: Slot | None = None  # 확인 필요 보기 화면
+    # 「확인」 뒤에 붙는 흐름의 단추들. 「확인」 앞에 두면 Enter 가 그 단추를 누른다.
+    card_actions_template: str = ""
+    sheets: Mapping[str, str] = {}
+    write_sheet: str = ""
+
+    def drafts(self, text: str, today: str) -> list[tuple[str, dict[str, Any]]]:
+        """붙여넣은 글 → 건마다 (원문, 초안)."""
+        raise NotImplementedError
+
+    def page_context(self) -> dict[str, Any]:
+        return {}
+
+    def cards(self, messages: Sequence[Message], failed: Card | None) -> list[Card]:
+        return [
+            failed if failed and failed.message.pk == m.pk else Card(m, m.draft) for m in messages
+        ]
+
+    def failed_card(self, message: Message, post: QueryDict, error: Missing) -> Card:
+        return Card(
+            message,
+            message.draft,
+            errors=[m["msg"] for m in error.missing],
+            missing={m["field"] for m in error.missing},
+        )
+
+    def confirm(self, message: Message, post: QueryDict, by: AbstractBaseUser) -> Confirmed:
+        """사람이 고친 값으로 확인. 빈 칸이면 `Missing`. `message.draft` 를 고쳐 둔다."""
+        raise NotImplementedError
+
+    def headline(self, message: Message) -> str:
+        """초안 없이 원문만으로 한 줄(버린 건 목록 등). 무슨 건인지(누구·무엇)가 앞에 온다."""
+        return message.text
+
+    def rework(self, message: Message, post: QueryDict, action: str) -> bool:
+        """확인 말고 초안만 고치는 동작(예: 줄 더하기). 맡았으면 고친 초안을 저장하고 True."""
+        return False
+
+    def write_rows(self, ids: Sequence[str]) -> list[dict[str, Any]]:
+        """어댑터가 쓸 줄들: [{"id": 원래 줄을 찾는 id, "cells": {칸: 값}}]."""
+        return []
+
+    def on_snapshot(self, sheet: str, rows: list[dict[str, Any]]) -> None:
+        """어댑터가 읽어 온 시트(id 가 겹치지 않는 줄)를 흐름 기준 자료로."""
+
+    def review_count(self) -> int | None:
+        """확인 필요 보기에 모인 수(메뉴 옆 숫자)."""
+        return None
+
+    def title(self, card: Card) -> str:
+        """확인할 건 줄·쓰기 상태 줄의 제목(누구 건인가)."""
+        draft = card.message.draft if isinstance(card.message.draft, Mapping) else {}
+        return str(draft.get("sender") or NO_SENDER)
+
+    def summary(self, card: Card) -> str:
+        """확인할 건 줄·쓰기 상태 줄의 한 줄 요약."""
+        draft = card.draft if isinstance(card.draft, Mapping) else {}
+        return " · ".join(str(draft.get(f.name) or "") for f in self.fields if draft.get(f.name))
+
+    def flags(self, card: Card) -> list[Flag]:
+        draft = card.draft if isinstance(card.draft, Mapping) else {}
+        return [Flag("넘길 일", "info")] if draft.get("handoffs") else []
+
+    def alerts(self, card: Card) -> list[Alert]:
+        draft = card.draft if isinstance(card.draft, Mapping) else {}
+        return [Alert("확인하세요.", str(w)) for w in draft.get("warnings") or []]
+
+    def evidence(self, card: Card) -> list[str]:
+        """원문에서 강조할 구절(초안 값의 근거)."""
+        draft = card.draft if isinstance(card.draft, Mapping) else {}
+        return [str(draft[f.name]) for f in self.fields if draft.get(f.name)]
+
+    def ok_label(self, card: Card) -> str:
+        return "확인"
+
+    def ai_ask(self, message: Message, skip: Iterable[str]) -> AiAsk | None:
+        return None
+
+    def ai_found(self, ask: AiAsk, answer: object) -> dict[str, Any]:
+        return {}
+
+
+_flows: dict[str, Flow] = {}
+
+
+def register(flow: Flow) -> Flow:
+    _flows[flow.key] = flow
+    return flow
+
+
+def unregister(key: str) -> None:
+    _flows.pop(key, None)
+
+
+def get(key: str) -> Flow:
+    """그 키의 흐름, 없으면(빈 키 등) 등록된 첫 흐름."""
+    return _flows.get(key) or next(iter(_flows.values()))
+
+
+def choices() -> list[tuple[str, str]]:
+    return [(f.key, f.label) for f in _flows.values()]
+
+
+def current() -> Flow:
+    """문맥 테넌트가 고른 흐름."""
+    return get(FlowSettings.current().flow)
+
+
+def of(message: Message) -> Flow:
+    return get(message.paste.flow)
+
+
+def for_sheet(sheet: str) -> list[Flow]:
+    return [f for f in _flows.values() if sheet in f.sheets]

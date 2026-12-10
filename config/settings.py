@@ -26,7 +26,12 @@ INSTALLED_APPS = [
     "sandcorp_kit.auth",
     "sandcorp_kit.usage",
     "sandcorp_kit.storage",
+    "sandcorp_kit.ai",
     "web",
+    "accounts",
+    "intake",
+    "orders",
+    "connector",
 ]
 
 MIDDLEWARE = [
@@ -36,6 +41,10 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    # 화면 요청에 온 키트 JSON 거부(401·403)를 앱의 막힘 화면으로 — 키트 미들웨어 바깥.
+    "web.blocked.BlockedPageMiddleware",
+    # 연결 도우미의 기계 자격(Bearer) — 보호 경로(`/helper/`)만 읽는다. 테넌트 해석 앞.
+    "sandcorp_kit.auth.resource.BearerMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "sandcorp_kit.audit.middleware.AuditMiddleware",
     "sandcorp_kit.core.middleware.TenantMiddleware",
@@ -86,12 +95,54 @@ _LOGIN_PROVIDERS = (
             "client_id": _OIDC_CLIENT_ID,
             "client_secret": _OIDC_CLIENT_SECRET,
             "redirect_uri": env.text("OIDC_REDIRECT_URI"),
-            "scope": "openid",
+            "scope": "openid email",
             "id_token_alg": env.text("OIDC_ID_TOKEN_ALG", default="EdDSA"),
         }
     }
     if _OIDC_ISSUER and _OIDC_CLIENT_ID and _OIDC_CLIENT_SECRET
     else {}
+)
+
+# 운영자(테넌트를 만드는 우리 쪽) 메일. 첫 로그인 때 관리 화면 권한을 받는다.
+AX_OPERATOR_EMAILS = env.items("AX_OPERATOR_EMAILS")
+
+# 초대 만료(일). 보내거나 다시 보낸 때부터 잰다.
+AX_INVITE_DAYS = int(env.text("AX_INVITE_DAYS", "7"))
+
+# 역할별 스코프. owner 는 `*` 고정(키트).
+ROLES = {
+    "admin": {
+        "name": "관리자",
+        "scopes": [
+            "role.read",
+            "role.manage",
+            "member.manage",
+            "audit.read",
+            "intake.*",
+            "flow.manage",
+            # 월 AI 비용 한도(키트 `set_limit`) — 설정 화면.
+            "usage.manage",
+        ],
+    },
+    "staff": {"name": "직원", "scopes": ["intake.*"]},
+    # 연결 도우미 기계 자격(사람 아님). 도우미 끝점만.
+    "helper": {"name": "연결 도우미", "scopes": ["helper.run"]},
+}
+
+# 연결 도우미 기계 자격을 내는 인증 서버(client_credentials). 비어 있으면 도우미 끝점이 닫힌다.
+AX_HELPER_ISSUER = env.text("HELPER_TOKEN_ISSUER")
+# 검토 환경 전용: 엑셀 파일에 바로 쓰는 가짜 도우미 명령(`fake_helper`). 운영에서는 비운다.
+AX_FAKE_HELPER = env.flag("FAKE_HELPER")
+_HELPER_ISSUERS = (
+    [
+        {
+            "iss": AX_HELPER_ISSUER,
+            "jwks_uri": env.text("HELPER_JWKS_URI"),
+            "audience": env.text("HELPER_AUDIENCE"),
+        }
+    ]
+    if AX_HELPER_ISSUER
+    else []
 )
 
 _STORAGE_BACKEND = env.text("STORAGE_BACKEND", "local")
@@ -107,15 +158,30 @@ _STORAGE_OPTIONS = (
     else {"ROOT": env.text("STORAGE_LOCAL_ROOT", str(BASE_DIR / "var" / "storage"))}
 )
 
+# AI 후보 모델과 단가(USD/100만 토큰).
+_AI_MODEL = env.text("AI_MODEL", "claude-haiku-5-5")
+_AI_PRICE = {"input": "0.10", "output": "0.50", "cached": "0.01"}
+
 SANDCORP_KIT: dict[str, Any] = {
     # 고객사마다 테넌트.
     "TENANCY": "multi",
+    # 직원 화면은 `/t/<slug>/`, 연결 도우미는 서버가 기계 자격에서 정한다.
+    "TENANT_RESOLVERS": [
+        "sandcorp_kit.core.tenancy.from_token_claim",
+        "accounts.tenancy.from_path",
+        "connector.tenancy.from_client",
+    ],
+    "PERM": {"ROLES": ROLES},
     "AUDIT": {"TRUSTED_PROXIES": env.items("TRUSTED_PROXIES")},
     "AUTH": {
-        "MODES": ["session"],
+        "MODES": ["session", "resource_server"] if _HELPER_ISSUERS else ["session"],
+        "TRUSTED_ISSUERS": _HELPER_ISSUERS,
+        "PROTECTED_PATHS": ["/helper/"],
         "KEY_ENCRYPTION_KEY": env.text("KIT_ENCRYPTION_KEY"),
         "LOGIN_URL": LOGIN_URL,
         "PROVIDERS": _LOGIN_PROVIDERS,
+        # 확인된 메일에 열린 초대가 있거나 운영자일 때만 가입.
+        "ON_FIRST_SOCIAL_LOGIN": "accounts.members.on_first_social_login",
     },
     "OUTBOUND": {"ALLOW": env.items("OUTBOUND_ALLOW")},
     # 백업 작업이 상태를 적는 파일과 목적지. 비어 있으면 `kit_check --deploy` 가 실패한다.
@@ -123,12 +189,20 @@ SANDCORP_KIT: dict[str, Any] = {
         "STATUS_FILE": env.text("BACKUP_STATUS_FILE"),
         "DESTINATION": env.text("BACKUP_DESTINATION"),
     },
+    # 파서가 비운 칸의 후보(orders.ai). 월 한도는 키트 규칙 `ai.monthly.cost`(테넌트별 값).
+    "AI": {"ROUTES": {"orders.fill": [f"anthropic:{_AI_MODEL}"]}, "MAX_TOKENS": 1024},
+    "USAGE": {"PRICES": {f"anthropic:{_AI_MODEL}": _AI_PRICE}},
     "SLOTS": {"storage.backend": _STORAGE_BACKEND},
     "ADAPTERS": {
         "storage.backend": {
             _STORAGE_BACKEND: {
                 "default": {"ID": f"ax-{_STORAGE_BACKEND}", "OPTIONS": _STORAGE_OPTIONS}
             }
-        }
+        },
+        "ai.provider": {
+            "anthropic": {
+                "default": {"ID": "ax-anthropic", "OPTIONS": {"API_KEY": env.text("AI_API_KEY")}}
+            }
+        },
     },
 }

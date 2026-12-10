@@ -1,0 +1,23 @@
+{% extends "web/base.html" %}
+{% block main %}
+<section class="sc-panel" aria-labelledby="home-h">
+<div class="sc-panel-section" style="gap: var(--space-3); align-items: flex-start">
+{% if not request.user.is_authenticated %}
+<h1 id="home-h" class="sc-page-head-title">AX</h1>
+<a class="sc-btn" href="{{ login_url }}">로그인</a>
+{% elif not tenants and not invites and not operator %}
+<h1 id="home-h" class="sc-page-head-title">이 계정은 아직 어느 회사에도 초대되지 않았습니다</h1>
+<p>{{ request.user.email }} 으로 들어왔습니다. 받은 초대 메일의 주소로 로그인하거나, 회사 관리자에게 초대를 요청하세요.</p>
+<a class="ax-link" href="{{ login_url }}">다른 계정으로 로그인</a>
+{% else %}
+<h1 id="home-h" class="sc-page-head-title">AX</h1>
+{% if invites %}<h2 class="sc-panel-title">받은 초대</h2>
+<ul class="sc-list" aria-label="받은 초대" style="width: 100%">{% for i in invites %}<li><span class="ax-grow">{{ i.tenant.name }} · {{ i.get_role_display }}</span>
+<form method="post" action="{% url 'accounts:accept_invite' invite_id=i.pk %}" class="ax-inline">{% csrf_token %}<button type="submit" class="sc-btn sc-btn--sm" aria-label="{{ i.tenant.name }} 초대 받아들이기">받아들이기</button></form></li>{% endfor %}</ul>
+{% endif %}
+{% if tenants %}<ul class="sc-list" aria-label="회사" style="width: 100%">{% for t in tenants %}<li><a class="ax-link" href="{% url 'intake:inbox' slug=t.slug %}">{{ t.name }}</a></li>{% endfor %}</ul>{% endif %}
+{% if operator %}<a class="ax-link" href="{% url 'accounts:ops_tenants' %}">테넌트 관리</a>{% endif %}
+{% endif %}
+</div>
+</section>
+{% endblock %}

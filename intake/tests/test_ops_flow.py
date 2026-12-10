@@ -1,0 +1,55 @@
+"""운영자가 테넌트의 흐름을 켜고 끄고, AI가 하지 않는 일과 월 AI 한도 값을 정한다."""
+
+import pytest
+from django.contrib.auth.models import User
+from django.core.management import call_command
+from django.test import Client
+from sandcorp_kit.core.context import with_tenant
+
+from accounts.testing import Seat
+from intake.models import FlowSettings
+
+
+def _operator() -> Client:
+    client = Client()
+    user = User.objects.create(username="ops@example.test", email="ops@example.test", is_staff=True)
+    client.force_login(user)
+    return client
+
+
+def test_flow_off_closes_paste_only_for_that_tenant(two_tenants: tuple[Seat, Seat]) -> None:
+    a, b = two_tenants
+    ops = _operator()
+    r = ops.post("/ops/tenants/alpha/flow/", {"ai_enabled": "on", "ai_skip": ["qty"]})
+    assert r.status_code == 303
+    with with_tenant(a.tenant):
+        flow = FlowSettings.current()
+        assert (flow.enabled, flow.ai_enabled, flow.ai_skip) == (False, True, ["qty"])
+
+    page = a.client.get(a.url())
+    assert "흐름이 꺼져 있습니다." in page.content.decode()
+    assert a.client.post(a.url(), {"text": "[선우길] 상토 두포"}).status_code == 409
+    assert "흐름이 꺼져 있습니다." not in b.client.get(b.url()).content.decode()
+
+    ops.post("/ops/tenants/alpha/flow/", {"enabled": "on"})
+    assert "흐름이 꺼져 있습니다." not in a.client.get(a.url()).content.decode()
+
+
+def test_flow_page_is_for_operators_only(two_tenants: tuple[Seat, Seat]) -> None:
+    a, _ = two_tenants
+    assert a.client.get("/ops/tenants/alpha/flow/").status_code == 403
+    assert a.client.post("/ops/tenants/alpha/flow/", {}).status_code == 403
+
+
+def test_set_ai_limit_command_changes_the_shown_limit(two_tenants: tuple[Seat, Seat]) -> None:
+    ops = _operator()
+    call_command("set_ai_limit", "alpha", "2.5", "시험: 작은 가게")
+    assert "$2.50" in ops.get("/ops/tenants/alpha/flow/").content.decode()
+    assert "$2.50" not in ops.get("/ops/tenants/bravo/flow/").content.decode()
+
+
+@pytest.mark.skip(reason="kit #331 기다림: 운영자가 웹에서 테넌트 한도 값을 쓰는 길")
+def test_operator_sets_ai_limit_on_the_web(two_tenants: tuple[Seat, Seat]) -> None:
+    ops = _operator()
+    ops.post("/ops/tenants/alpha/flow/", {"enabled": "on", "limit_usd": "3"})
+    assert "$3.00" in ops.get("/ops/tenants/alpha/flow/").content.decode()

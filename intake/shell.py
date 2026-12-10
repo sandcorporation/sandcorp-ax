@@ -1,0 +1,149 @@
+"""직원 화면의 공통 틀: 사이드 메뉴·상단 줄·띠·알림.
+
+틀이 가진 자리(확인할 건·쓰기 상태·넘길 일·설정)와 흐름이 꽂는 자리(출력물·확인 필요 보기)를
+권한에 따라 메뉴로 만든다. 화면마다 `context(request, "<key>")` 를 문맥에 더한다.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any
+
+from django.http import HttpRequest
+from django.urls import reverse
+from sandcorp_kit.core.clock import now
+from sandcorp_kit.core.context import current_tenant
+from sandcorp_kit.perm.check import Allowed, check, current_principal
+
+from connector import snapshots, writes
+from connector.models import Helper, Write
+from intake import flows, report
+from intake.models import LedgerEntry, Message
+
+HELPER_STALE = timedelta(minutes=2)  # 도우미는 5초마다 온다 — 2분 안 오면 꺼짐
+NOTICE_KEY = "ax_notice"
+
+
+@dataclass(frozen=True)
+class NavItem:
+    key: str
+    label: str
+    href: str
+    count: int | None = None
+
+
+@dataclass(frozen=True)
+class NavGroup:
+    title: str
+    items: list[NavItem]
+
+
+@dataclass(frozen=True)
+class HelperState:
+    on: bool
+    seen: bool
+    copy_at: datetime | None
+    mismatches: int = 0
+
+
+def can(request: HttpRequest, scope: str) -> bool:
+    return isinstance(check(current_principal(request), scope), Allowed)
+
+
+def notify(
+    request: HttpRequest, text: str, undo: str = "", focus: bool = False, reopen: int = 0
+) -> None:
+    """다음 화면에 한 번 띄울 알림. `undo` 는 되살릴 건 id, `reopen` 은 처리함을 되돌릴 넘길 일 id,
+    `focus` 면 다음 화면이 초점을 옮긴다."""
+    request.session[NOTICE_KEY] = {"text": text, "undo": undo, "focus": focus, "reopen": reopen}
+
+
+def helper_state() -> HelperState:
+    helper = Helper.objects.first()
+    snap = snapshots.last_read()
+    copy_at = snap.read_at if snap else None
+    twice = snapshots.mismatch_count() if snap else 0
+    if helper is None:
+        return HelperState(on=False, seen=False, copy_at=copy_at, mismatches=twice)
+    on = now() - helper.seen_at < HELPER_STALE
+    return HelperState(on=on, seen=True, copy_at=copy_at, mismatches=twice)
+
+
+def ai_limited() -> bool:
+    start, end = report.bounds(report.month_of(None))
+    return LedgerEntry.objects.filter(
+        action=LedgerEntry.Action.AI_LIMITED, at__gte=start, at__lt=end
+    ).exists()
+
+
+def _nav(request: HttpRequest, flow: flows.Flow) -> list[NavGroup]:
+    slug = current_tenant().slug
+
+    def url(name: str) -> str:
+        return reverse(name, kwargs={"slug": slug})
+
+    groups: list[NavGroup] = []
+    if can(request, "intake.paste"):
+        groups.append(
+            NavGroup(
+                "",
+                [
+                    NavItem(
+                        "inbox",
+                        "확인할 건",
+                        url("intake:inbox"),
+                        Message.objects.filter(state__in=Message.OPEN).count(),
+                    ),
+                    NavItem(
+                        "writes",
+                        "쓰기 상태",
+                        url("intake:writes"),
+                        Write.objects.filter(status__in=writes.OPEN).count(),
+                    ),
+                    NavItem("handoffs", "넘길 일", url("intake:handoffs")),
+                ],
+            )
+        )
+        own = []
+        if flow.output:
+            own.append(NavItem("output", flow.output.label, url(flow.output.url)))
+        if flow.review:
+            own.append(
+                NavItem("review", flow.review.label, url(flow.review.url), flow.review_count())
+            )
+        if own:
+            groups.append(NavGroup(flow.label, own))
+    admin = []
+    if can(request, "member.manage"):
+        admin.append(NavItem("settings", "설정", url("accounts:members")))
+        admin.append(NavItem("report", "보고서", url("intake:report")))
+    if admin:
+        groups.append(NavGroup("관리", admin))
+    return groups
+
+
+def context(request: HttpRequest, tab: str, title: str = "") -> dict[str, Any]:
+    """공통 틀 문맥. `tab` 은 메뉴에서 지금 쪽, `title` 은 경로 끝 이름."""
+    flow = flows.current()
+    nav = _nav(request, flow)
+    label = title or next((i.label for g in nav for i in g.items if i.key == tab), "")
+    section = "관리" if tab in ("settings", "report") else flow.label
+    user = request.user
+    name = (user.get_full_name() if hasattr(user, "get_full_name") else "") or (
+        getattr(user, "email", "") or ""
+    ).split("@")[0]
+    return {
+        "tenant": current_tenant(),
+        "tab": tab,
+        "page_title": label,
+        "crumb_section": section,
+        "nav": nav,
+        "flow_def": flow,
+        "can_manage": can(request, "member.manage"),
+        "me_name": name,
+        "me_role": "관리자" if can(request, "member.manage") else "직원",
+        "helper": helper_state(),
+        "ai_limited": ai_limited(),
+        "toast": request.session.pop(NOTICE_KEY, None),
+    }

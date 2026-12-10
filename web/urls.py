@@ -1,3 +1,7 @@
-from django.urls import URLPattern, URLResolver
+from django.urls import URLPattern, URLResolver, path
 
-urlpatterns: list[URLPattern | URLResolver] = []
+from web import views
+
+urlpatterns: list[URLPattern | URLResolver] = [
+    path("assets/<path:path>", views.static, name="static"),
+]

@@ -1,0 +1,144 @@
+"""단가 확인: 줄마다 거래처·품목·수량·단가가 보이고 그 자리에서 단가를 넣는다(#30)."""
+
+from datetime import timedelta
+
+from sandcorp_kit.core.clock import FixedClock, use_clock
+from sandcorp_kit.core.context import with_tenant
+
+from accounts.testing import Seat
+from axhelper.excel import FakeExcel, SheetMap
+from axhelper.loop import Helper
+from connector.fake_helper import LocalServer
+from connector.models import Job
+from orders.models import OrderLine
+from orders.tests.test_hints import SHEET_ROW, T0, _confirm, _load, _paste, _sheet
+
+ORDERS = SheetMap(
+    tab="주문장부",
+    id_col="A",
+    columns={"received_at": "B", "customer_code": "C", "customer_name": "D", "code": "E",
+             "qty": "F", "unit": "G", "price": "H"},
+)  # fmt: skip
+
+
+def _excel() -> FakeExcel:
+    row = {"A": "XL1", "B": "2026-04-13", "C": "C001", "D": "박말순", "E": "F03", "F": 4, "G": "포"}
+    return FakeExcel({"주문장부": {1: {"A": "id"}, 2: row}})
+
+
+def test_excel_row_shows_values_and_takes_a_price(two_tenants: tuple[Seat, Seat]) -> None:
+    a, b = two_tenants
+    _load(a)
+    excel = _excel()
+    helper = Helper(LocalServer(a.tenant), excel, {"orders": ORDERS})
+    with use_clock(FixedClock(T0)):
+        helper.send_snapshots()
+
+    page = a.client.get(a.url("prices/")).content.decode()
+    assert "<strong>박말순</strong> · 흙살이 가축분퇴비" in page
+    assert "4포 · 단가 없음" in page and "· · 입력 ?" not in page
+    assert 'aria-label="박말순 흙살이 가축분퇴비' in page  # 단가 칸
+
+    assert b.client.post(b.url("prices/"), {"id": "XL1", "price": "9"}).status_code == 409
+    assert a.client.post(a.url("prices/"), {"id": "XL1", "price": "만원"}).status_code == 400
+    assert a.client.post(a.url("prices/"), {"id": "XL1", "price": "12,000"}).status_code == 303
+    page = a.client.get(a.url("prices/")).content.decode()
+    assert '단가 12000원 <span class="ax-muted">엑셀로 보내는 중' in page
+
+    with use_clock(FixedClock(T0 + timedelta(minutes=1))):
+        assert helper.tick() == 1
+    assert excel.tabs["주문장부"][2]["H"] == 12000  # 그 줄의 단가 칸만
+    assert excel.tabs["주문장부"][2]["F"] == 4
+    assert "단가가 빈 주문이 없습니다." in a.client.get(a.url("prices/")).content.decode()
+
+
+def test_unwritten_order_gets_price_into_its_pending_write(two_tenants: tuple[Seat, Seat]) -> None:
+    a, _ = two_tenants
+    _load(a)
+    m = _paste(a, "[선우길] [오전 5:50] 상토 삼십포")
+    assert _confirm(a, m, timedelta(seconds=10)) == 303
+    with with_tenant(a.tenant):
+        ref = OrderLine.objects.get().ref
+    assert "단가 없음" in a.client.get(a.url("prices/")).content.decode()
+
+    assert a.client.post(a.url("prices/"), {"id": ref, "price": "8000"}).status_code == 303
+    with with_tenant(a.tenant):
+        assert OrderLine.objects.get().price == 8000
+        (job,) = Job.objects.filter(kind=Job.Kind.WRITE)
+    assert job.payload["lines"][0]["cells"]["price"] == 8000
+    assert "단가가 빈 주문이 없습니다." in a.client.get(a.url("prices/")).content.decode()
+
+
+def test_price_job_never_appends_a_row_missing_from_excel(two_tenants: tuple[Seat, Seat]) -> None:
+    a, _ = two_tenants
+    _load(a)
+    excel = _excel()
+    helper = Helper(LocalServer(a.tenant), excel, {"orders": ORDERS})
+    with use_clock(FixedClock(T0)):
+        helper.send_snapshots()
+    assert a.client.post(a.url("prices/"), {"id": "XL1", "price": "12000"}).status_code == 303
+    del excel.tabs["주문장부"][2]  # 단가를 보내는 사이 사람이 엑셀에서 그 줄을 지웠다
+
+    with use_clock(FixedClock(T0 + timedelta(minutes=1))):
+        assert helper.tick() == 1
+    assert list(excel.tabs["주문장부"]) == [1]  # 새 줄을 덧붙이지 않는다
+    with with_tenant(a.tenant):
+        (job,) = Job.objects.filter(kind=Job.Kind.WRITE)
+    assert (job.status, job.result) == ("mismatch", {"missing": ["XL1"]})
+    page = a.client.get(a.url("prices/")).content.decode()
+    listed = page.split('aria-label="엑셀에 못 쓴 단가"', 1)[1].split("</ul>", 1)[0]
+    assert "박말순 · " in listed and "12000원" in listed and "XL1" not in listed
+
+
+def test_price_for_row_deleted_from_excel_stays_as_mismatch(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    """엑셀에서 지워진 확인 주문 줄에 넣은 단가: 앱엔 저장, 「엑셀에 줄 없음」으로 남는다(#97)."""
+    a, _ = two_tenants
+    _load(a)
+    excel = FakeExcel({"주문장부": {1: {"A": "id"}}})
+    helper = Helper(LocalServer(a.tenant), excel, {"orders": ORDERS})
+    m = _paste(a, "[선우길] [오전 5:50] 상토 삼십포")
+    assert _confirm(a, m, timedelta(seconds=10)) == 303
+    with use_clock(FixedClock(T0 + timedelta(minutes=1))):
+        assert helper.tick() == 1  # 엑셀에 썼다
+    (row,) = [n for n in excel.tabs["주문장부"] if n != 1]
+    del excel.tabs["주문장부"][row]  # 사람이 엑셀에서 그 줄을 지웠다
+    with use_clock(FixedClock(T0 + timedelta(minutes=2))):
+        helper.send_snapshots()
+    with with_tenant(a.tenant):
+        ref = OrderLine.objects.get().ref
+    assert "단가 없음" in a.client.get(a.url("prices/")).content.decode()
+
+    assert a.client.post(a.url("prices/"), {"id": ref, "price": "8000"}).status_code == 303
+    with with_tenant(a.tenant):
+        assert OrderLine.objects.get().price == 8000
+    page = a.client.get(a.url("prices/")).content.decode()
+    assert '단가 8000원 <span class="ax-muted">엑셀로 보내는 중' in page  # 조용히 사라지지 않는다
+
+    with use_clock(FixedClock(T0 + timedelta(minutes=3))):
+        assert helper.tick() == 1
+    assert row not in excel.tabs["주문장부"]  # 새 줄을 덧붙이지 않는다
+    page = a.client.get(a.url("prices/")).content.decode()
+    listed = page.split('aria-label="엑셀에 못 쓴 단가"', 1)[1].split("</ul>", 1)[0]
+    assert "선우길 · " in listed and "8000원" in listed
+
+
+def test_price_keeps_update_only_on_open_change_write(two_tenants: tuple[Seat, Seat]) -> None:
+    """열린 변경 일감의 줄을 새 단가로 갈아 끼워도 「있는 줄만」 표시는 남는다(#109)."""
+    a, _ = two_tenants
+    _load(a)
+    _sheet(a, ("XL1", SHEET_ROW))
+    m = _paste(a, "[박말순] [오전 9:00] 가축분퇴비 세포로 바꿔줘요")
+    assert m.draft["kind"] == "change"
+    assert _confirm(a, m, timedelta(seconds=10)) == 303
+    with with_tenant(a.tenant):
+        (job,) = Job.objects.filter(kind=Job.Kind.WRITE)
+    assert job.payload["lines"][0]["update_only"] is True
+
+    assert a.client.post(a.url("prices/"), {"id": "XL1", "price": "9000"}).status_code == 303
+    with with_tenant(a.tenant):
+        job.refresh_from_db()
+    (line,) = job.payload["lines"]
+    assert line["update_only"] is True
+    assert line["cells"]["price"] == 9000

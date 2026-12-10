@@ -1,0 +1,388 @@
+"""주문 흐름: 확인할 건 틀(`intake`)에 꽂는 자리.
+
+초안 칸(거래처·품목·수량·배송일), 파서, 후보(거래처·품목·「저번 거」·중복·단가), 변경·취소,
+배송 문의 답, 엑셀 주문장부 쓰기 칸과 원래 줄(id) 찾기, 배차(출력)를 맡는다.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, replace
+from decimal import Decimal
+from typing import Any
+
+from django.contrib.auth.base_user import AbstractBaseUser
+from django.http import QueryDict
+
+from axhelper.loop import norm
+from connector import snapshots, writes
+from intake import flows
+from intake.models import Message
+from orders import ai, dispatch, parser, reference, services
+from orders.models import OrderLine
+
+
+@dataclass(frozen=True)
+class Answer:
+    """배송 문의에 답할 정보(읽기 전용): 주문, 배송일, 회차."""
+
+    order: str
+    delivery: str
+    round: str
+
+
+def _number(raw: str) -> parser.Number | None:
+    try:
+        return parser.number(raw) if raw.strip() else None
+    except ValueError:
+        return None
+
+
+MAX_LINES = 20
+
+
+def edits(post: QueryDict) -> services.Edits:
+    """확인할 건에서 사람이 고른·고친 값. 「이 줄 빼기」를 고른 줄은 뺀다."""
+    kind = post.get("kind", "other")
+    count = min(int(post.get("lines", "0") or 0), MAX_LINES)
+    return services.Edits(
+        kind=kind if kind in parser.KIND_LABEL else "other",  # type: ignore[arg-type]
+        customer=post.get("customer_other") or post.get("customer") or None,
+        lines=[
+            services.LineEdit(
+                code=post.get(f"code-{i}") or None,
+                qty=_number(str(post.get(f"qty-{i}", ""))),
+                unit=str(post.get(f"unit-{i}", "")).strip() or None,
+                at=i,
+            )
+            for i in range(count)
+            if not post.get(f"drop-{i}")
+        ],
+        delivery_date=str(post.get("delivery_date", "")),
+        note=str(post.get("note", "")).strip(),
+        selected_links=post.getlist("link"),
+        dup_ok={i: post.getlist(f"dup-{i}") for i in range(count)},
+        lines_posted=count > 0,
+    )
+
+
+def _md(ymd: str) -> str:
+    return parser.md(ymd) if ymd else "—"
+
+
+def cells(line: OrderLine) -> dict[str, Any]:
+    """엑셀 주문장부 한 줄의 칸들(서버 칸 이름 → 값). 도우미 설정이 칸 이름을 열에 잇는다."""
+    qty = line.qty.normalize() if isinstance(line.qty, Decimal) else line.qty
+    return {
+        "id": line.ref,
+        "received_at": line.received_on.isoformat(),
+        "at": line.at,
+        "source": line.source,
+        "by": line.by,
+        "customer_code": line.customer_code,
+        "customer_name": line.customer_name,
+        "item_raw": line.item_raw,
+        "code": line.code,
+        "qty": str(qty),
+        "unit": line.unit,
+        "price": line.price,
+        "delivery_date": line.delivery_on.isoformat() if line.delivery_on else "",
+        "status": line.status,
+        "check": line.asked,
+        "note": line.note,
+    }
+
+
+def write_cells(line: OrderLine, sheet: dict[str, Any] | None) -> dict[str, Any]:
+    """쓰기 일감에 실을 칸. 엑셀 사본에 있는 줄은 사본과 다른 칸만 — 손 편집한 칸을 덮지 않는다."""
+    full = cells(line)
+    if sheet is None:
+        return full
+    return {k: v for k, v in full.items() if k != "id" and norm(v) != norm(sheet.get(k))}
+
+
+def write_lines(lines: Sequence[OrderLine]) -> list[dict[str, Any]]:
+    """쓰기 일감의 줄들. 「있는 줄만」(`update_only`) 규칙은 여기 한 곳에서 정한다(#108·#109).
+
+    사본에 있는 줄(다른 칸만 싣는다)이나 이미 엑셀에 한 번 쓴 줄은 「있는 줄만」 — 엑셀에서
+    사라졌으면 덧붙이지 않고 불일치(`missing`)로 멈춘다. 한 번도 안 쓴 새 줄만 덧붙인다."""
+    refs = [x.ref for x in lines]
+    sheet = snapshots.values(services.SHEET, refs)
+    done = writes.written(refs)
+    out: list[dict[str, Any]] = []
+    for line in lines:
+        row = sheet.get(line.ref)
+        item: dict[str, Any] = {"id": line.ref, "cells": write_cells(line, row)}
+        if row is not None or line.ref in done:
+            item["update_only"] = True
+        out.append(item)
+    return out
+
+
+OK_LABEL = {
+    "change": "원래 주문에 적용",
+    "cancel": "원래 주문 취소",
+    "inquiry": "주문 아님",
+    "other": "주문 아님",
+}
+
+
+def _draft(card: flows.Card) -> parser.Draft:
+    d = card.draft
+    return d if isinstance(d, parser.Draft) else parser.draft_from_dict(d)
+
+
+def qty_text(qty: parser.Number) -> str:
+    return f"{qty:g}" if isinstance(qty, float) else str(qty)
+
+
+LINK_KINDS = ("change", "cancel", "inquiry")
+
+
+@dataclass(frozen=True)
+class LinkPicker:
+    """「기존 주문」 고르기 칸. 처리를 바꾸는 즉시 보이도록 다른 처리의 초안에도 후보를 둔다.
+
+    거래처를 바꾸는 즉시 보이도록 장부의 모든 거래처 후보를 (거래처 코드, 후보) 로 싣고, 지금
+    거래처(없으면 거래처 후보들 `pool`)의 것만 보인다.
+    """
+
+    shown: bool
+    links: list[tuple[str, parser.Link]]
+    pool: list[str]
+    selected: list[str]
+    note: str  # 보이는 후보 위의 알림(말한 품목과 맞는 주문이 없음 등)
+    empty: str  # 보이는 후보가 없을 때
+
+    @property
+    def rows(self) -> list[tuple[str, parser.Link, bool]]:
+        """(거래처 코드, 후보, 지금 보임)."""
+        return [(code, link, code in self.pool) for code, link in self.links]
+
+    @property
+    def count(self) -> int:
+        return sum(1 for code, _ in self.links if code in self.pool)
+
+
+class LinkIndex:
+    """확인할 건 한 번 그리는 동안의 장부: 거래처별로 한 번 묶고, 같은 (거래처, 처리, 말한 품목)
+    후보는 초안이 몇이든 한 번만 만든다."""
+
+    def __init__(self, ref: parser.Reference, rows: Sequence[parser.Row]) -> None:
+        self.ref = ref
+        self.by_code: dict[str, list[parser.Row]] = {}
+        for r in rows:
+            for code in [r.customer_code] if r.customer_code else r.customer_cands:
+                self.by_code.setdefault(code, []).append(r)
+        self._probes: dict[tuple[str, str, tuple[str, ...]], tuple[list[parser.Link], str]] = {}
+
+    def probe(self, draft: parser.Draft, code: str, kind: str) -> tuple[list[parser.Link], str]:
+        key = (code, kind, tuple(draft.mentioned_codes))
+        if key not in self._probes:
+            one = replace(
+                draft,
+                kind=kind,  # type: ignore[arg-type]
+                customer=parser.CustomerPick(code),
+                selected_links=[],
+                links=[],
+            )
+            probe = parser.refresh_links(self.ref, one, self.by_code.get(code, []))
+            self._probes[key] = (probe.links, probe.link_note)
+        return self._probes[key]
+
+
+def _link_picker(index: LinkIndex, draft: parser.Draft, options: list[str]) -> LinkPicker:
+    shown = draft.kind in LINK_KINDS
+    kind = draft.kind if shown else "change"
+    pool = [draft.customer.code] if draft.customer.code else list(options)
+    codes = dict.fromkeys([*pool, *index.by_code])
+    links: list[tuple[str, parser.Link]] = []
+    note = ""
+    for code in codes:
+        found, link_note = index.probe(draft, code, kind)
+        links += [(code, link) for link in found]
+        if code in pool and found and link_note:
+            note = link_note
+    empty = "이 거래처의 장부 주문이 없음" if kind == "inquiry" else "연결할 미출고 주문이 없음"
+    selected = draft.selected_links if shown else []
+    return LinkPicker(shown, links, pool, selected, note, empty)
+
+
+class OrderFlow(flows.Flow):
+    key = "orders"
+    label = "주문"
+    kinds = parser.KIND_LABEL
+    fields = (
+        flows.Field("customer", "거래처"),
+        flows.Field("item", "품목"),
+        flows.Field("qty", "수량"),
+    )
+    card_template = "orders/_card.html"
+    noun = "주문"
+    source_label = "카톡 글"
+    pipe = "카톡 글 → 주문장부"
+    kind_tones = {"change": "warning", "cancel": "warning"}  # noqa: RUF012
+    output = flows.Slot("orders:dispatch", "배차표")
+    review = flows.Slot("orders:prices", "단가 확인 필요")
+    card_actions_template = "orders/_card_actions.html"
+    sheets = {"customers": "거래처", "products": "품목", services.SHEET: "주문장부"}  # noqa: RUF012
+    write_sheet = services.SHEET
+
+    def drafts(self, text: str, today: str) -> list[tuple[str, dict[str, Any]]]:
+        return [(d.original, parser.draft_to_dict(d)) for d in services.parse(text, today)]
+
+    def page_context(self) -> dict[str, Any]:
+        return {"ref": reference.current()}
+
+    def cards(self, messages: Sequence[Message], failed: flows.Card | None) -> list[flows.Card]:
+        ref, rows = reference.current(), services.ledger_rows()
+        by_id = {r.id: r for r in rows}
+        index = LinkIndex(ref, rows)
+        picks = dispatch.picks()
+        out: list[flows.Card] = []
+        for message in messages:
+            if failed and failed.message.pk == message.pk:
+                card = failed
+            else:
+                card = flows.Card(message, services.current_draft(message))
+            draft: parser.Draft = card.draft
+            card.extra["ref"] = ref
+            card.extra["line_miss"] = {
+                i: {f.split(".", 1)[1] for f in card.missing if f.startswith(f"line{i}.")}
+                for i in range(len(draft.lines))
+            }
+            customers = [*(card.message.ai or {}).get("customer", []), *draft.customer.candidates]
+            card.extra["customer_options"] = list(dict.fromkeys(customers))
+            card.extra["picker"] = _link_picker(index, draft, card.extra["customer_options"])
+            card.extra["duplicates"] = {
+                d.line: d.rows for d in parser.find_duplicates(ref, draft, rows)
+            }
+            if draft.kind == "inquiry":
+                card.extra["answers"] = [
+                    Answer(
+                        link.summary,
+                        _md(by_id[link.id].delivery_date),
+                        dispatch.round_of(by_id[link.id], picks) or "—",
+                    )
+                    for link in draft.links
+                    if link.id in by_id
+                ]
+            out.append(card)
+        return out
+
+    def failed_card(self, message: Message, post: QueryDict, error: flows.Missing) -> flows.Card:
+        draft = services.apply_edits(services.current_draft(message), edits(post))
+        return flows.Card(
+            message,
+            draft,
+            errors=[m["msg"] for m in error.missing],
+            missing={m["field"] for m in error.missing},
+        )
+
+    def confirm(self, message: Message, post: QueryDict, by: AbstractBaseUser) -> flows.Confirmed:
+        try:
+            return services.confirm(message, edits(post), by)
+        except parser.MissingFields as e:
+            raise flows.Missing([{"field": m["field"], "msg": m["msg"]} for m in e.missing]) from e
+
+    def headline(self, message: Message) -> str:
+        """「보낸 사람 · 본문」 — 원문의 날짜 줄·[이름] [시각] 머리는 뺀다."""
+        draft = message.draft or {}
+        body = str(draft.get("text") or "").replace("\n", " ") or message.text
+        sender = str(draft.get("sender") or "")
+        return f"{sender} · {body}" if sender else body
+
+    def rework(self, message: Message, post: QueryDict, action: str) -> bool:
+        """「줄 더하기」: 지금 고친 값(뺀 줄 포함)을 남기고 빈 줄 하나를 더한다."""
+        if action != "add_line":
+            return False
+        change = edits(post)
+        draft = services.apply_edits(services.current_draft(message), change)
+        if len(draft.lines) < MAX_LINES:
+            draft.lines.append(parser.Line())
+        hints = message.ai.get("lines") if isinstance(message.ai, dict) else None
+        if (
+            isinstance(hints, dict) and change.lines_posted
+        ):  # AI 후보(줄 번호 열쇠)도 남은 줄을 따라간다
+            moved = {
+                str(new): hints[str(e.at)]
+                for new, e in enumerate(change.lines)
+                if str(e.at) in hints
+            }
+            if moved:
+                message.ai["lines"] = moved
+            else:
+                message.ai.pop("lines")
+        message.draft = parser.draft_to_dict(draft)
+        message.save(update_fields=["draft", "ai"])
+        return True
+
+    def write_rows(self, ids: Sequence[str]) -> list[dict[str, Any]]:
+        return write_lines(list(OrderLine.objects.filter(ref__in=list(ids)).order_by("ref")))
+
+    def on_snapshot(self, sheet: str, rows: list[dict[str, Any]]) -> None:
+        if sheet in ("customers", "products"):
+            reference.replace_part(sheet, rows)
+
+    def review_count(self) -> int:
+        return sum(1 for r in services.ledger_rows() if parser.needs_price(r))
+
+    def title(self, card: flows.Card) -> str:
+        """확인한 주문은 그 거래처, 확인 전은 거래처 후보(파서·AI) 첫째, 없으면 보낸 사람."""
+        draft = _draft(card)
+        ai = (
+            (card.message.ai or {}).get("customer", []) if isinstance(card.message.ai, dict) else []
+        )
+        code = draft.customer.code or next(iter([*draft.customer.candidates, *ai]), None)
+        if code:
+            ref: parser.Reference = card.extra.setdefault("ref", reference.current())
+            found = ref.customer(code)
+            if found is not None:
+                return found.name
+        return super().title(card)
+
+    def summary(self, card: flows.Card) -> str:
+        draft = _draft(card)
+        if draft.kind == "inquiry":
+            return "배송 문의"
+        ref = card.extra.get("ref") or reference.current()
+        parts = []
+        for line in draft.lines:
+            product = ref.product(line.code)
+            name = product.name if product else line.raw
+            qty = f" {qty_text(line.qty)}{line.unit or ''}" if line.qty is not None else ""
+            parts.append(f"{name}{qty}")
+        return " · ".join(parts) or self.kinds.get(draft.kind, "")
+
+    def flags(self, card: flows.Card) -> list[flows.Flag]:
+        draft = _draft(card)
+        out = []
+        if len(draft.customer.candidates) > 1:
+            out.append(flows.Flag("동명 거래처", "warning"))
+        if card.message.ai:
+            out.append(flows.Flag("AI 후보", "ai"))
+        if draft.dup_warn or any(card.extra.get("duplicates", {}).values()):
+            out.append(flows.Flag("중복 의심", "danger"))
+        if any(line.conversion for line in draft.lines):
+            out.append(flows.Flag("환산", "info"))
+        if draft.handoffs:
+            out.append(flows.Flag("넘길 일", "info"))
+        return out
+
+    def alerts(self, card: flows.Card) -> list[flows.Alert]:
+        draft = _draft(card)
+        out = [flows.Alert("중복 등록 의심.", w, "danger") for w in draft.dup_warn]
+        out += [flows.Alert("확인하세요.", w, "warning") for w in draft.warnings]
+        return out
+
+    def evidence(self, card: flows.Card) -> list[str]:
+        return [line.raw for line in _draft(card).lines if line.raw]
+
+    def ok_label(self, card: flows.Card) -> str:
+        return OK_LABEL.get(_draft(card).kind, "확인")
+
+    def ai_ask(self, message: Message, skip: Iterable[str]) -> flows.AiAsk | None:
+        return ai.ask(parser.draft_from_dict(message.draft), skip)
+
+    def ai_found(self, ask: flows.AiAsk, answer: object) -> dict[str, Any]:
+        return ai.candidates(reference.current(), ask.wanted, answer)

@@ -4,5 +4,10 @@
 !manage.py
 !config
 !web
+!accounts
+!intake
+!orders
+!connector
+!axhelper
 **/__pycache__
 **/tests

@@ -1,11 +1,15 @@
-<!doctype html>
+{% load ax %}<!doctype html>
 <html lang="ko">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}AX{% endblock %}</title>
+<link rel="stylesheet" href="{% design 'fonts.css' %}">
+<link rel="stylesheet" href="{% design 'sandcorp.css' %}">
+<link rel="stylesheet" href="/assets/ax/ax.css">
+<script src="/assets/ax/ax.js" defer></script>
 </head>
-<body>
-<main>{% block main %}{% endblock %}</main>
+<body class="ax-root">
+{% block body %}<main class="ax-solo">{% block main %}{% endblock %}</main>{% endblock %}
 </body>
 </html>

@@ -1,0 +1,231 @@
+"""첫 화면과 운영자 관리 화면(테넌트·첫 관리자 만들기)."""
+
+from urllib.parse import urlencode
+
+from django import forms
+from django.conf import settings
+from django.contrib.auth.models import User
+from django.contrib.auth.views import redirect_to_login
+from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect
+from django.shortcuts import get_object_or_404, redirect, render
+from django.views.decorators.http import require_POST
+from sandcorp_kit.core.models import Membership, Tenant
+from sandcorp_kit.perm.check import check, current_principal
+from sandcorp_kit.perm.roles import RoleProtected
+from sandcorp_kit.usage.errors import LimitConflict
+from sandcorp_kit.usage.limits import MANAGE_SCOPE
+
+from accounts import members, tenancy
+from accounts.access import member_page, operator_page
+from accounts.models import Invite
+from intake import shell
+from intake.money import usd
+from intake.ops import NOT_AI, LimitForm, flow_summary, limit_initial, set_monthly_limit
+
+# 키트 소셜 콜백은 시작 때 `next` 가 없으면 JSON 을 돌려준다 — 화면 링크는 늘 돌아갈 곳을 준다.
+HOME_LOGIN_URL = f"{settings.LOGIN_URL}?{urlencode({'next': '/'})}"
+
+
+def home(request: HttpRequest) -> HttpResponse:
+    user = request.user
+    if not isinstance(user, User):
+        return render(request, "accounts/home.html", {"tenants": [], "login_url": HOME_LOGIN_URL})
+    tenants = members.active_tenants(user)
+    invites = members.open_invites(user.email)
+    operator = members.is_operator(user)
+    if len(tenants) == 1 and not invites and not operator:
+        return redirect("intake:inbox", slug=tenants[0].slug)
+    context = {
+        "tenants": tenants,
+        "invites": invites,
+        "operator": operator,
+        "login_url": HOME_LOGIN_URL,
+    }
+    return render(request, "accounts/home.html", context)
+
+
+@require_POST
+def accept_invite(request: HttpRequest, invite_id: int) -> HttpResponse:
+    """초대 받아들이기 — 로그인한 사람이 자기 메일의 열린 초대를 누를 때만."""
+    user = request.user
+    if not isinstance(user, User):
+        return redirect_to_login("/", settings.LOGIN_URL)
+    if members.accept_open(user, invite_id) is None:
+        raise Http404
+    return HttpResponseRedirect("/", status=303)
+
+
+class TenantForm(forms.Form):
+    name = forms.CharField(label="고객사 이름", max_length=200)
+    slug = forms.RegexField(
+        label="주소 이름",
+        regex=rf"^{tenancy.SLUG}$",
+        error_messages={"invalid": "영문 소문자·숫자·하이픈(-)만 씁니다."},
+    )
+    admin_email = forms.EmailField(label="첫 관리자 메일")
+
+    def clean_slug(self) -> str:
+        slug: str = self.cleaned_data["slug"]
+        if Tenant.objects.filter(slug=slug).exists():
+            raise forms.ValidationError("이미 있는 주소 이름입니다.")
+        return slug
+
+
+MAIL_NOTICE = "ax_mail_notice"
+
+
+def _mailed(
+    request: HttpRequest, sent: bool, invite: Invite, done: str = "", **resend: str
+) -> None:
+    """초대 메일 결과를 다음 화면 알림으로. 실패면 그 알림에 다시 보내기(`resend` 숨은 칸)."""
+    result = "보냈습니다" if sent else "보내지 못했습니다"
+    text = f"{done} {invite.email} 에 초대 메일을 {result}.".strip()
+    request.session[MAIL_NOTICE] = {"ok": sent, "text": text, **resend}
+
+
+def _notice(request: HttpRequest) -> dict[str, object] | None:
+    notice: dict[str, object] | None = request.session.pop(MAIL_NOTICE, None)
+    return notice
+
+
+@operator_page
+def ops_tenants(request: HttpRequest) -> HttpResponse:
+    if request.method == "POST" and request.POST.get("action") == "resend":
+        tenant = get_object_or_404(Tenant, slug=request.POST.get("tenant", ""))
+        made = members.first_admin_invite(tenant)
+        if made is None:
+            raise Http404
+        members.renew(made)
+        sent = members.send_invite(made, request.build_absolute_uri("/"))
+        _mailed(request, sent, made, tenant=tenant.slug)
+        return HttpResponseRedirect(request.path, status=303)
+    form = TenantForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        tenant = members.create_tenant(
+            slug=form.cleaned_data["slug"],
+            name=form.cleaned_data["name"],
+            admin_email=form.cleaned_data["admin_email"],
+            by=request.user if request.user.is_authenticated else None,
+        )
+        made = members.first_admin_invite(tenant)
+        assert made is not None
+        sent = members.send_invite(made, request.build_absolute_uri("/"))
+        _mailed(
+            request, sent, made, f"테넌트 「{tenant.name}」를 만들었습니다.", tenant=tenant.slug
+        )
+        return HttpResponseRedirect(request.path, status=303)
+    tenants = [(t, members.first_admin_invite(t)) for t in Tenant.objects.order_by("name")]
+    context = {"form": form, "tenants": tenants, "mail_notice": _notice(request)}
+    return render(request, "accounts/ops_tenants.html", context)
+
+
+class InviteForm(forms.Form):
+    email = forms.EmailField(label="메일")
+    role = forms.ChoiceField(
+        label="역할",
+        choices=[(Invite.Role.STAFF, "직원"), (Invite.Role.ADMIN, "관리자")],
+    )
+
+
+NOTICE = "ax_settings_notice"
+"""설정 화면 다음 그림에 한 번 띄울 상태 알림(한도·초대 취소·막기·되살리기)."""
+
+
+def _limit(request: HttpRequest) -> LimitForm | HttpResponse:
+    """한도 바꾸기 POST — 바뀌면 303, 틀리면 다시 그릴 폼. 스코프 없으면 키트가 403."""
+    principal = current_principal(request)
+    form = LimitForm(request.POST)
+    if form.is_valid():
+        try:
+            set_monthly_limit(principal, form)
+        except LimitConflict:
+            # 지금 값·판으로 다시 채운다(까닭은 그대로).
+            form = LimitForm({**limit_initial(), "reason": form.cleaned_data["reason"]})
+            form.is_valid()
+            form.add_error(
+                None, "그새 다른 사람이 한도를 바꿨습니다. 지금 값을 보고 다시 바꾸세요."
+            )
+        else:
+            request.session[NOTICE] = f"월 AI 한도를 {usd(form.cleaned_data['usd'])} 로 바꿨습니다."
+            return HttpResponseRedirect(request.path, status=303)
+    return form
+
+
+def _member_action(request: HttpRequest, action: str) -> HttpResponse:
+    """초대 취소·구성원 막기·되살리기. 테넌트 밖 대상은 404, 역할 보호 규칙은 같은 화면 알림."""
+    principal = current_principal(request)
+    by = request.user if request.user.is_authenticated else None
+    if action == "cancel":
+        canceled = members.cancel_invite(request.POST.get("email", ""), by)
+        if canceled is None:
+            raise Http404
+        request.session[NOTICE] = f"{canceled.email} 초대를 취소했습니다."
+    else:
+        try:
+            membership_id = int(request.POST.get("membership", ""))
+        except ValueError:
+            raise Http404 from None
+        change = members.block if action == "block" else members.restore
+        try:
+            done = change(principal, membership_id)
+        except RoleProtected:
+            request.session[NOTICE] = members.refusal(principal, membership_id, action)
+        else:
+            word = "막았습니다" if action == "block" else "되살렸습니다"
+            request.session[NOTICE] = f"{done.user.email} 을(를) {word}."
+    return HttpResponseRedirect(request.path, status=303)
+
+
+MEMBER_ACTIONS = ("cancel", "block", "restore")
+
+
+@member_page("member.manage")
+def tenant_members(request: HttpRequest, slug: str) -> HttpResponse:
+    """설정(관리자만): 직원·초대, 흐름 값(읽기 전용), 월 AI 한도(`usage.manage`)."""
+    limit_form: LimitForm | None = None
+    if request.method == "POST" and request.POST.get("action") == "limit":
+        done = _limit(request)
+        if isinstance(done, HttpResponse):
+            return done
+        limit_form = done
+    if request.method == "POST" and request.POST.get("action") in MEMBER_ACTIONS:
+        return _member_action(request, request.POST["action"])
+    if request.method == "POST" and request.POST.get("action") == "resend":
+        made = members.open_invite(request.POST.get("email", ""))
+        if made is None:
+            raise Http404
+        members.renew(made)
+        sent = members.send_invite(made, request.build_absolute_uri("/"))
+        _mailed(request, sent, made, email=made.email)
+        return HttpResponseRedirect(request.path, status=303)
+    form = InviteForm((request.POST or None) if limit_form is None else None)
+    if request.method == "POST" and form.is_valid():
+        try:
+            made = members.invite(
+                form.cleaned_data["email"],
+                form.cleaned_data["role"],
+                request.user if request.user.is_authenticated else None,
+            )
+        except members.AlreadyMember as e:
+            blocked = e.args[1] == Membership.Status.DISABLED
+            form.add_error("email", "막힌 사람입니다." if blocked else "이미 들어온 사람입니다.")
+        else:
+            sent = members.send_invite(made, request.build_absolute_uri("/"))
+            _mailed(request, sent, made, email=made.email)
+            return HttpResponseRedirect(request.path, status=303)
+    rows = members.roster(request.user.pk)
+    summary = flow_summary()
+    can_limit = bool(check(current_principal(request), MANAGE_SCOPE))
+    if can_limit and limit_form is None:
+        limit_form = LimitForm(initial=limit_initial())
+    context = shell.context(request, "settings") | {
+        "form": form,
+        "limit_form": limit_form if can_limit else None,
+        "notice": request.session.pop(NOTICE, None),
+        "mail_notice": _notice(request),
+        "rows": rows,
+        "flow": [(k, v) for k, v in summary if k != NOT_AI],
+        "not_ai": [x for k, v in summary if k == NOT_AI for x in v.split(", ") if v != "없음"],
+    }
+    failed = form.errors or (limit_form is not None and limit_form.errors)
+    return render(request, "accounts/members.html", context, status=400 if failed else 200)
