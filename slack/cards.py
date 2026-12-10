@@ -36,9 +36,10 @@ from sandcorp_kit.slack.cards import CardAction, CardView, register_card_kind
 from sandcorp_kit.slack.models import SlackCard, SlackInstallation
 
 from connector.models import Write
-from intake import confirming, services, slack_card, slack_cases
+from intake import confirming, report, services, slack_card, slack_cases
 from intake.card_hooks import Percent
 from intake.models import Message
+from intake.money import monthly_limit, usd
 from slack.models import AlreadyShown, SlackChannels
 
 CASE = "ax.case"
@@ -106,8 +107,12 @@ def render_write(tenant: Tenant, target_id: str) -> CardView:
 
 def render_limit(tenant: Tenant, target_id: str) -> CardView:
     month, _, percent = target_id.partition(":")
-    shape = slack_card.limit_card(100 if percent == "100" else 80, month)
-    return _view("limit", shape, case_id="", url="", prefix=LIMIT_PREFIX)
+    cost = usd(report.ai_cost(report.month_of(month)))
+    shape = slack_card.limit_card(
+        100 if percent == "100" else 80, month, cost=cost, limit=usd(monthly_limit())
+    )
+    url = f"{site_origin()}/t/{tenant.slug}/members/"
+    return _view("limit", shape, case_id="", url=url, prefix=LIMIT_PREFIX)
 
 
 def _mark_already(message: Message) -> str:
