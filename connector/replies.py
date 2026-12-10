@@ -23,6 +23,7 @@ from typing import Any, Literal
 from django.conf import settings
 from django.contrib.auth.models import AbstractBaseUser
 from django.db import transaction
+from django.db.models.functions import Lower
 from django.utils import timezone
 from sandcorp_kit.core import outbox
 from sandcorp_kit.core.clock import now
@@ -435,8 +436,9 @@ def _bounced(report: DsnReport) -> ReplyMail | None:
         return None
     around = (report.received_at - DSN_WINDOW, report.received_at + DSN_WINDOW)
     rows = list(
-        ReplyMail.objects.filter(
-            to__in=to,
+        ReplyMail.objects.annotate(to_lower=Lower("to"))
+        .filter(
+            to_lower__in=to,
             sent_at__range=around,
             write__message__paste__mail__message_id=answered,
         )[:2]
@@ -482,18 +484,21 @@ def look_unknown() -> int:
 
 def _looked(reply: ReplyMail, at: datetime) -> Lookup:
     """그 판이 보내졌나. 우리 발송 길은 메일 서비스에 우리 `Message-ID` 를, 연결 계정은 그 연결의
-    보낸편지함에서 받는 이 + `In-Reply-To`(답한 받은 메일) + `at` ±1시간으로 찾는다(하나면 보냄).
-    연결 계정은 「보내지 못함」을 가리지 않는다 — 못 찾아도 알 수 없음 그대로(다시 보내지 않음)."""
+    보낸편지함에서 받는 이 + `In-Reply-To`(답한 받은 메일, 없으면 그 대화 `conversationId`) +
+    `at` ±1시간으로 찾는다(하나면 보냄). 연결 계정은 「보내지 못함」을 가리지 않는다 — 못 찾아도
+    알 수 없음 그대로(다시 보내지 않음)."""
     if reply.route != "customer":
         return mail.service().lookup(f"<{reply.message_id}>")
     head = MailHead.objects.filter(paste_id=reply.write.message.paste_id).first()
     theirs = _mid(head.message_id) if head is not None else ""
-    if not theirs:  # 답한 메일을 모르면 받는 이·시각만으로는 가리지 않는다
+    thread = head.thread_id.strip() if head is not None else ""
+    if not theirs and not thread:  # 답한 메일·대화를 모르면 받는 이·시각만으로는 가리지 않는다
         return "unknown"
     return mailbox_out.look(
         reply.connection_id,
         to=reply.to.strip().lower(),
-        in_reply_to=f"<{theirs}>",
+        in_reply_to=f"<{theirs}>" if theirs else None,
+        conversation_id=None if theirs else thread,
         window=(at - DSN_WINDOW, at + DSN_WINDOW),
     )
 

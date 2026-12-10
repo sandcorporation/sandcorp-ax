@@ -95,15 +95,22 @@ def reads(line: MailConnection) -> bool:
 
 
 def look(
-    connection_id: str, *, to: str, in_reply_to: str, window: tuple[datetime, datetime]
+    connection_id: str,
+    *,
+    to: str,
+    in_reply_to: str | None = None,
+    conversation_id: str | None = None,
+    window: tuple[datetime, datetime],
 ) -> mail.Lookup:
-    """보낸편지함에서 받는 이 + `In-Reply-To` + 보낸 시각 창으로 찾는다. 하나면 `sent`, 없거나 둘
+    """보낸편지함에서 받는 이 + `In-Reply-To`(또는 `conversationId`) + 보낸 시각 창으로 찾는다. 하나면 `sent`, 없거나 둘
     이상이면 판정하지 않고 `unknown`. 읽을 수 없는 연결이면 부르지 않는다(`unknown`)."""
     line = MailConnection.objects.filter(pk=connection_id).first() if connection_id else None
     if line is None or not reads(line):
         return "unknown"
     try:
-        found = service.find_sent(line, to=to, in_reply_to=in_reply_to, window=window)
+        found = service.find_sent(
+            line, to=to, in_reply_to=in_reply_to, conversation_id=conversation_id, window=window
+        )
     except KitError:  # 다시 연결 필요·끊음·닿지 못함 — 다음 회차에 다시
         log.warning("연결 %s: 보낸편지함 조회 실패", connection_id, exc_info=True)
         return "unknown"

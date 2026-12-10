@@ -294,6 +294,23 @@ def test_graph_bounce_matches_by_recipient_thread_and_hour(admin: Seat, server: 
     assert _write(admin).status == "bounced"
 
 
+def test_graph_bounce_matches_mixed_case_recipient(admin: Seat, server: FakeServer) -> None:
+    fakes = server.fakes
+    _, m = _ready(admin, fakes)
+    form = {"action": "confirm", "f1": "김고객", "f2": "Customer@Example.com", "f4": ANSWER}
+    assert admin.client.post(admin.url(f"m/{m.pk}/"), form).status_code == 303
+    _work()
+    assert _write(admin).reply.to == "Customer@Example.com"
+
+    _tick(30)  # 반송 보고의 주소는 소문자 — 대소문자 무시로 맞춘다
+    fakes.put_dsn(
+        "help", INBOX, received_at=clock().now(), original_message_id="<graph-made@example.com>",
+        original_to=(CUSTOMER,), failed=(CUSTOMER,), original_in_reply_to="<q1@example.com>",
+    )  # fmt: skip
+    assert _poll(admin).bounced == 1
+    assert _write(admin).status == "bounced"
+
+
 # ── 알 수 없음 lookup(#107, 시나리오 13) ──
 
 
@@ -333,6 +350,29 @@ def test_unknown_lookup_none_stays_unknown(admin: Seat, server: FakeServer) -> N
     _lost(admin, fakes, recorded=False)
     assert replies.look_unknown() == 1
     assert _write(admin).status == "unknown" and fakes.sent == []
+
+
+def test_unknown_lookup_without_message_id_uses_conversation(
+    admin: Seat, server: FakeServer
+) -> None:
+    _lost(admin, server.fakes)
+    with with_tenant(admin.tenant):  # 답한 메일의 Message-ID 를 모른다 — 대화(thread_id)로 찾는다
+        MailHead.objects.update(message_id="")
+        assert MailHead.objects.get().thread_id
+    assert replies.look_unknown() == 1
+    assert _write(admin).status == "sent"
+
+
+def test_unknown_lookup_without_message_id_or_thread_never_looks(
+    admin: Seat, server: FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _lost(admin, server.fakes)
+    with with_tenant(admin.tenant):
+        MailHead.objects.update(message_id="", thread_id="")
+    called: list[object] = []
+    monkeypatch.setattr("sandcorp_kit.mailbox.service.find_sent", lambda *a, **k: called.append(a))
+    assert replies.look_unknown() == 1
+    assert called == [] and _write(admin).status == "unknown"
 
 
 def test_unreadable_connection_never_looks_then_admin_decides(
