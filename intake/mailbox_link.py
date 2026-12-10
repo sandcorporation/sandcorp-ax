@@ -86,7 +86,8 @@ class Connection:
     last_received: datetime | None = None
     reason: str = ""  # needs_reconnect 이유 코드(키트 오류 가름)
     since: datetime | None = None  # needs_reconnect 가 된 때
-    gap_days: int = 0  # 마지막 다시 연결 전 끊겨 있던 날 수
+    gap_days: int = 0  # 시작점이 만료돼 다시 받을 때 끊겨 있던 날 수(`MailboxPoll`)
+    gap_at: datetime | None = None  # 그렇게 다시 받은 때 — `GAP_SHOWN` 동안 카드가 알린다
 
     @property
     def label(self) -> str:
@@ -133,6 +134,7 @@ def _connection(line: MailConnection) -> Connection:
         reason=line.reason,
         since=line.reason_at,
         gap_days=gap.gap_days if gap else 0,
+        gap_at=gap.gap_at if gap else None,
     )
 
 

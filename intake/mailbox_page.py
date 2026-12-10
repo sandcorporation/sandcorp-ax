@@ -8,12 +8,15 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 
 from django.db import transaction
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect
 from django.shortcuts import render
 from django.urls import reverse
+from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import current_tenant
+from sandcorp_kit.mailbox import conf
 
 from accounts.access import member_page
 from intake import mailbox_link, shell
@@ -103,6 +106,39 @@ class Card:
     @property
     def reason(self) -> str:
         return reason(self.c)
+
+    @property
+    def send_only(self) -> bool:
+        """보내기만 허락받은 Outlook 연결 — 받기는 [받기 권한 더하기]로 동의를 한 번 더 지난다."""
+        c = self.c
+        return c.provider == "microsoft" and not c.can_read and c.state == "connected"
+
+    @property
+    def refill_days(self) -> int:
+        """시작점이 만료됐을 때 거꾸로 메우는 날 수(키트 `GAP_DAYS`)."""
+        return conf.gap_days()
+
+    @property
+    def down_days(self) -> int:
+        """끊긴 지 며칠 — 「…부터」와 같은 값(`since`)에서 잰다. 끊기지 않았으면 0."""
+        if self.c.state == "connected" or self.c.since is None:
+            return 0
+        return (now() - self.c.since).days
+
+    @property
+    def refill_short(self) -> bool:
+        """지금 다시 연결해도 끊긴 동안 메일을 다 받지 못할 수 있나."""
+        return self.down_days >= self.refill_days
+
+    @property
+    def gap_shown(self) -> bool:
+        """다시 받으며 일부만 메웠다는 경고 — 연결된 뒤(받기를 다시 시작한 뒤)의 일이다."""
+        return self.c.state == "connected" and self.c.gap_days > self.refill_days
+
+    @property
+    def gap_until(self) -> datetime | None:
+        """그 경고가 사라지는 때."""
+        return self.c.gap_at + mailbox_link.GAP_SHOWN if self.c.gap_at else None
 
 
 def _start(request: HttpRequest, url: str) -> HttpResponse:

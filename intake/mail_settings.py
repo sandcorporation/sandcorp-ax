@@ -107,6 +107,12 @@ class MailPanel:
         return "mailbox" in self.d.inlets or any(c.value == "customer" for c in self.outlets)
 
     @property
+    def offers_inlet(self) -> bool:
+        """받기 경로에 연결 메일함이 있나 — 있으면 폴더 칸을 늘 그린다(경로를 고른 자리에서 바로
+        쓰게, 스크립트는 다른 경로일 때 숨기기만 한다)."""
+        return "mailbox" in self.d.inlets
+
+    @property
     def uses_mailbox(self) -> bool:
         return self.mail_route == "mailbox" or self.reply_route == "customer"
 
@@ -131,8 +137,16 @@ class MailPanel:
         return bool(c and c.provider == "microsoft" and not c.can_read)
 
     @property
+    def broken(self) -> bool:
+        """고른 연결이 끊겨 다시 연결해야 하나 — 폴더 목록을 못 읽어 저장한 폴더만 보인다."""
+        c = self.chosen
+        return bool(c and c.state != "connected")
+
+    @property
     def folders(self) -> Folders:
         c = self.chosen
+        if c and self.broken:
+            return folder_choices(self.settings, c)
         if not (c and c.provider == "microsoft" and c.can_read):
             return Folders()
         return mailbox_link.folders(c.id)
@@ -206,6 +220,16 @@ def check_routes(d: FlowDef, mail_route: str, reply_route: str) -> dict[str, str
     return errors
 
 
+def folder_choices(saved: FlowSettings, c: Connection) -> Folders:
+    """받을 폴더 후보. 연결이 끊겨 목록을 못 읽으면 그 연결로 저장해 둔 폴더 하나 — 다시 연결하면
+    그 폴더에서 다시 받으니 설정을 잃은 것이 아니다."""
+    if c.state == "connected":
+        return mailbox_link.folders(c.id)
+    if saved.mailbox_id == c.id and saved.mailbox_folder_id:
+        return Folders([Folder(saved.mailbox_folder_id, saved.mailbox_folder_name)])
+    return Folders()
+
+
 def check_mailbox(
     flow_key: str, mail_route: str, reply_route: str, mailbox_id: str, folder_id: str
 ) -> tuple[dict[str, str], Folder | None]:
@@ -221,7 +245,8 @@ def check_mailbox(
         return {"mail_route": "Gmail 연결은 받는 곳으로 고를 수 없습니다. 보내기만 됩니다."}, None
     if not c.can_read:
         return {"mail_route": "받기 권한을 더해야 합니다."}, None
-    folder = next((f for f in mailbox_link.folders(c.id) if f.id == folder_id), None)
+    choices = folder_choices(FlowSettings.current(flow_key), c)
+    folder = next((f for f in choices if f.id == folder_id), None)
     if folder is None:
         return {"folder": "폴더를 고르세요."}, None
     same = FlowSettings.objects.filter(mailbox_id=c.id, mailbox_folder_id=folder.id)
@@ -263,17 +288,30 @@ def _default(route: str, choices: list[RouteChoice]) -> str:
     return route if route in values else (values[0] if values else "")
 
 
+def _preselect(connections: list[Connection]) -> str:
+    """아직 연결을 안 골랐을 때 골라 둘 연결 — 받기 되는 Outlook, 없으면 연결된 것, 없으면 첫 것.
+    폴더 칸이 고른 자리에서 바로 차도록. 그 연결을 쓰는 경로로 저장할 때만 설정에 남는다."""
+    order = sorted(
+        connections,
+        key=lambda c: (c.state != "connected", not (c.provider == "microsoft" and c.can_read)),
+    )
+    return order[0].id if order else ""
+
+
 def panel(d: FlowDef, settings: FlowSettings, draft: Mapping[str, str] | None = None) -> MailPanel:
     inquiry = settings.inquiry_address
     staff = "\n".join(settings.staff_addresses)
     ins, outs = allowed(d)
     routes = _default(settings.mail_route, ins), _default(settings.reply_route, outs)
-    mailbox_id, folder_id = settings.mailbox_id, settings.mailbox_folder_id
+    connections = mailbox_link.connections()
+    mailbox_id = settings.mailbox_id or _preselect(connections)
+    folder_id = settings.mailbox_folder_id
     only = settings.mailbox_inquiry_only
     if draft is not None:
         inquiry, staff = draft.get("inquiry", ""), draft.get("staff", "")
         routes = draft.get("mail_route", routes[0]), draft.get("reply_route", routes[1])
-        mailbox_id, folder_id = draft.get("mailbox", ""), draft.get("folder", "")
+        # 폴더 칸이 꺼져(목록 없음) 안 실려 왔으면 저장된 폴더를 그대로 둔다
+        mailbox_id, folder_id = draft.get("mailbox", ""), draft.get("folder", folder_id)
         only = "inquiry_only" in draft
     filtered = inbound.recent_filtered(d.key)
     return MailPanel(
@@ -288,7 +326,7 @@ def panel(d: FlowDef, settings: FlowSettings, draft: Mapping[str, str] | None = 
         mailbox_id,
         folder_id,
         only,
-        connections=mailbox_link.connections(),
+        connections=connections,
         stale_forward=sum(f.reason == Reason.ROUTE_CHANGED for f in filtered),
     )
 

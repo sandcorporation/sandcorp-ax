@@ -193,7 +193,8 @@ def _mail_save(request: HttpRequest, settings: SlackChannels) -> HttpResponse:
         return _mail_invalid(request, settings, d.key, errors)
     mine.inquiry_address, mine.staff_addresses = inquiry, staff
     mine.mail_route, mine.reply_route = mail_route, reply_route
-    mine.mailbox_id = mailbox_id
+    if mail_route == "mailbox" or reply_route == "customer":  # 골라 두기만 한 연결은 남기지 않는다
+        mine.mailbox_id = mailbox_id
     if folder:
         mine.mailbox_folder_id, mine.mailbox_folder_name = folder.id, folder.name[:255]
         mine.mailbox_inquiry_only = "inquiry_only" in request.POST
