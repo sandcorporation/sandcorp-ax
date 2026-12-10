@@ -17,3 +17,12 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 });
+
+// 처리를 바꾸면 그 처리에만 쓰는 칸(data-kinds)을 바로 보이거나 숨긴다.
+document.addEventListener("change", (event) => {
+  const select = event.target;
+  if (!(select instanceof HTMLSelectElement) || select.name !== "kind" || !select.form) return;
+  for (const box of select.form.querySelectorAll("[data-kinds]")) {
+    box.hidden = box.disabled = !box.dataset.kinds.split(" ").includes(select.value);
+  }
+});

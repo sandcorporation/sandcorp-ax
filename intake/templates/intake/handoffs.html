@@ -3,7 +3,9 @@
 <section class="ax-view" aria-labelledby="h-h">
 <div class="sc-page-head"><div><h1 id="h-h" class="sc-page-head-title">넘길 일</h1></div></div>
 {% if items %}<ul class="sc-list" aria-label="넘길 일">{% for h in items %}
-<li><div class="ax-grow"><div class="sc-list-title">{{ h.customer|default:"거래처 없음" }} · <span style="font-weight: 400">{{ h.reason }}</span></div><div class="sc-list-meta">원문 「{{ h.text|truncatechars:80 }}」</div></div><span class="sc-badge sc-badge--info">{{ h.to }}</span><span class="sc-list-meta"><span class="ax-mono">{{ h.at|date:"n/j H:i" }}</span>{% if h.message.decided_by %} {{ h.message.decided_by.get_full_name|default:h.message.decided_by.email }} 넘김{% endif %}</span></li>
+<li{% if h.done_at %} class="ax-dim"{% endif %}><div class="ax-grow"><div class="sc-list-title">{{ h.customer|default:"거래처 없음" }} · <span style="font-weight: 400">{{ h.reason }}</span></div><div class="sc-list-meta">원문 「{{ h.text|truncatechars:80 }}」</div></div><span class="sc-badge sc-badge--info"><strong>{{ h.to }}</strong></span><span class="sc-list-meta"><span class="ax-mono">{{ h.at|date:"n/j H:i" }}</span>{% if h.message.decided_by %} {{ h.message.decided_by.get_full_name|default:h.message.decided_by.email }} 넘김{% endif %}</span>
+{% if h.done_at %}<span class="sc-badge sc-badge--success ax-dot"><span class="ok">처리함</span></span><span class="sc-list-meta"><span class="ax-mono">{{ h.done_at|date:"n/j H:i" }}</span>{% if h.done_by %} {{ h.done_by.get_full_name|default:h.done_by.email }}{% endif %}</span>
+{% else %}<form method="post" class="ax-inline">{% csrf_token %}<input type="hidden" name="id" value="{{ h.pk }}"><button type="submit" class="sc-btn sc-btn--secondary sc-btn--sm" aria-label="{{ h.to }} {{ h.customer|default:'' }} 처리함 표시">처리함 표시</button></form>{% endif %}</li>
 {% endfor %}</ul>
 {% else %}<section class="ax-empty" aria-labelledby="h-empty"><h2 id="h-empty" class="sc-panel-title">넘길 일이 없습니다</h2></section>{% endif %}
 </section>

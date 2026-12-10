@@ -210,6 +210,13 @@ def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
             return _writes_page(request, status=400, notice=notice)
         if action in STEPS:
             STEPS[action](message.pk, request.user)
+        elif action and action != "confirm":
+            with transaction.atomic():
+                locked = Message.objects.select_for_update().get(pk=message.pk)
+                if locked.state not in Message.OPEN:
+                    raise services.AlreadyDecided(locked.state)
+                if not flows.of(message).rework(locked, request.POST, action):
+                    return HttpResponse(status=400)
         else:
             with transaction.atomic():
                 services.confirm(message.pk, request.POST, request.user)
@@ -223,6 +230,8 @@ def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
     except flows.Missing as e:
         card = flows.of(message).failed_card(message, request.POST, e)
         return _page(request, PasteForm(), failed=card, status=400)
+    if action and action not in STEPS and action != "confirm":  # 초안만 고쳤다 — 그 건에 머문다
+        return HttpResponseRedirect(f"{back}?m={message.pk}", status=303)
     done = DONE.get(action) or "확인했습니다."
     shell.notify(
         request, f"{label_of(message)} {done}", undo=message.pk if action == "skip" else ""
@@ -317,9 +326,17 @@ def writes_page(request: HttpRequest, slug: str) -> HttpResponse:
 
 @member_page("intake.paste")
 def handoffs(request: HttpRequest, slug: str) -> HttpResponse:
-    items = Handoff.objects.exclude(to="접수 확인").select_related(
-        "message", "message__decided_by"
-    )[:100]
+    if request.method == "POST":
+        assert request.user.is_authenticated
+        raw = request.POST.get("id", "")
+        handoff = get_object_or_404(Handoff, pk=int(raw) if raw.isdigit() else 0)
+        services.mark_handoff_done(handoff.pk, request.user)
+        return HttpResponseRedirect(request.path, status=303)
+    shown = Handoff.objects.exclude(to="접수 확인").select_related(
+        "message", "message__decided_by", "done_by"
+    )
+    done = shown.exclude(done_at=None).order_by("-done_at")
+    items = [*shown.filter(done_at=None)[:100], *done[:50]]
     return render(
         request, "intake/handoffs.html", shell.context(request, "handoffs") | {"items": items}
     )

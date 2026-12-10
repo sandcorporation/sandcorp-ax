@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Any
 
@@ -36,10 +36,13 @@ def _number(raw: str) -> parser.Number | None:
         return None
 
 
+MAX_LINES = 20
+
+
 def edits(post: QueryDict) -> services.Edits:
-    """확인함에서 사람이 고른·고친 값."""
+    """확인함에서 사람이 고른·고친 값. 「이 줄 빼기」를 고른 줄은 뺀다."""
     kind = post.get("kind", "other")
-    count = int(post.get("lines", "0") or 0)
+    count = min(int(post.get("lines", "0") or 0), MAX_LINES)
     return services.Edits(
         kind=kind if kind in parser.KIND_LABEL else "other",  # type: ignore[arg-type]
         customer=post.get("customer_other") or post.get("customer") or None,
@@ -48,13 +51,16 @@ def edits(post: QueryDict) -> services.Edits:
                 code=post.get(f"code-{i}") or None,
                 qty=_number(str(post.get(f"qty-{i}", ""))),
                 unit=str(post.get(f"unit-{i}", "")).strip() or None,
+                at=i,
             )
-            for i in range(min(count, 20))
+            for i in range(count)
+            if not post.get(f"drop-{i}")
         ],
         delivery_date=str(post.get("delivery_date", "")),
         note=str(post.get("note", "")).strip(),
         selected_links=post.getlist("link"),
-        dup_ok={i: post.getlist(f"dup-{i}") for i in range(min(count, 20))},
+        dup_ok={i: post.getlist(f"dup-{i}") for i in range(count)},
+        lines_posted=count > 0,
     )
 
 
@@ -102,6 +108,26 @@ def qty_text(qty: parser.Number) -> str:
     return f"{qty:g}" if isinstance(qty, float) else str(qty)
 
 
+LINK_KINDS = ("change", "cancel", "inquiry")
+
+
+@dataclass(frozen=True)
+class LinkPicker:
+    """「기존 주문」 고르기 칸. 처리를 바꾸는 즉시 보이도록 다른 처리의 초안에도 후보를 둔다."""
+
+    shown: bool
+    links: list[parser.Link]
+    selected: list[str]
+    note: str
+
+
+def _link_picker(ref: parser.Reference, draft: parser.Draft, rows: list[parser.Row]) -> LinkPicker:
+    if draft.kind in LINK_KINDS:
+        return LinkPicker(True, draft.links, draft.selected_links, draft.link_note)
+    probe = parser.refresh_links(ref, replace(draft, kind="change", selected_links=[]), rows)
+    return LinkPicker(False, probe.links, [], probe.link_note)
+
+
 class OrderFlow(flows.Flow):
     key = "orders"
     label = "주문 접수"
@@ -118,6 +144,7 @@ class OrderFlow(flows.Flow):
     kind_tones = {"change": "warning", "cancel": "warning"}  # noqa: RUF012
     output = flows.Slot("orders:dispatch", "배차표")
     review = flows.Slot("orders:prices", "단가 확인 필요")
+    card_actions_template = "orders/_card_actions.html"
     sheets = {"customers": "거래처", "products": "품목", services.SHEET: "주문장부"}  # noqa: RUF012
     write_sheet = services.SHEET
 
@@ -144,6 +171,7 @@ class OrderFlow(flows.Flow):
             }
             customers = [*(card.message.ai or {}).get("customer", []), *draft.customer.candidates]
             card.extra["customer_options"] = list(dict.fromkeys(customers))
+            card.extra["picker"] = _link_picker(ref, draft, rows)
             card.extra["duplicates"] = {
                 d.line: d.rows for d in parser.find_duplicates(ref, draft, rows)
             }
@@ -174,6 +202,28 @@ class OrderFlow(flows.Flow):
             return services.confirm(message, edits(post), by)
         except parser.MissingFields as e:
             raise flows.Missing([{"field": m["field"], "msg": m["msg"]} for m in e.missing]) from e
+
+    def headline(self, message: Message) -> str:
+        """「보낸 사람 · 본문」 — 원문의 날짜 줄·[이름] [시각] 머리는 뺀다."""
+        draft = message.draft or {}
+        body = str(draft.get("text") or "").replace("\n", " ") or message.text
+        sender = str(draft.get("sender") or "")
+        return f"{sender} · {body}" if sender else body
+
+    def rework(self, message: Message, post: QueryDict, action: str) -> bool:
+        """「줄 더하기」: 지금 고친 값(뺀 줄 포함)을 남기고 빈 줄 하나를 더한다."""
+        if action != "add_line":
+            return False
+        change = edits(post)
+        draft = services.apply_edits(services.current_draft(message), change)
+        if len(draft.lines) < MAX_LINES:
+            draft.lines.append(parser.Line())
+        hints = message.ai.get("lines") if isinstance(message.ai, dict) else None
+        if isinstance(hints, list) and change.lines_posted:  # AI 후보도 남은 줄을 따라간다
+            message.ai["lines"] = [hints[e.at] if e.at < len(hints) else {} for e in change.lines]
+        message.draft = parser.draft_to_dict(draft)
+        message.save(update_fields=["draft", "ai"])
+        return True
 
     def write_rows(self, ids: Sequence[str]) -> list[dict[str, Any]]:
         lines = OrderLine.objects.filter(ref__in=list(ids)).order_by("ref")

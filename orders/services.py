@@ -98,7 +98,9 @@ def ledger() -> tuple[list[parser.Row], set[str]]:
         rows[key].mismatch = True
     manual = writes.manual_lines()
     for line in OrderLine.objects.exclude(ref__in=manual):
-        rows.setdefault(line.ref, _line_row(line))
+        row = rows.setdefault(line.ref, _line_row(line))
+        # 엑셀에 쓴 줄: 주문장부에 누가·언제·출처 열이 없으면 사본엔 빈 값 — 확인 기록으로 채운다.
+        row.at, row.by, row.source = row.at or line.at, row.by or line.by, row.source or line.source
     for line_id in printing.printed(rows):
         rows[line_id].printed = True
     for line_id, text in printing.changes(rows).items():
@@ -135,6 +137,7 @@ class LineEdit:
     code: str | None
     qty: parser.Number | None
     unit: str | None
+    at: int  # 화면에 그린 초안의 몇째 줄인가(초안보다 크면 새 줄)
 
 
 @dataclass(frozen=True)
@@ -148,6 +151,7 @@ class Edits:
     note: str
     selected_links: list[str]
     dup_ok: dict[int, list[str]]
+    lines_posted: bool = True  # 줄 칸을 보냈나(뺀 줄 빼고 남은 것이 `lines`)
 
 
 def current_draft(message: Message) -> parser.Draft:
@@ -166,18 +170,18 @@ def apply_edits(draft: parser.Draft, edits: Edits) -> parser.Draft:
         parser.set_kind(ref, draft, edits.kind, rows)
     if edits.customer != draft.customer.code:
         parser.set_customer(ref, draft, edits.customer, rows)
-    for i, edit in enumerate(edits.lines):
-        if i >= len(draft.lines):
-            draft.lines.append(parser.Line())
-        line = draft.lines[i]
+    kept: list[parser.Line] = []
+    for edit in edits.lines:
+        line = draft.lines[edit.at] if edit.at < len(draft.lines) else parser.Line()
         if edit.code != line.code:
             line.code = edit.code
             if line.qty_raw is not None:
                 parser.apply_unit(ref, line, draft)
         line.qty, line.unit = edit.qty, edit.unit or None
-        line.dup_ok = [x for x in edits.dup_ok.get(i, []) if x in known]
-    if edits.lines:
-        draft.lines = draft.lines[: len(edits.lines)]
+        line.dup_ok = [x for x in edits.dup_ok.get(edit.at, []) if x in known]
+        kept.append(line)
+    if edits.lines_posted:
+        draft.lines = kept
     draft.delivery_date = edits.delivery_date
     draft.note = edits.note
     draft.selected_links = [x for x in edits.selected_links if x in known]

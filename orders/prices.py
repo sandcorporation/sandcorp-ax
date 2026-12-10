@@ -1,0 +1,103 @@
+"""단가 확인: 단가가 빈 주문 줄과 단가 넣기.
+
+엑셀 주문장부에 있는 줄은 그 줄의 단가 칸만 쓰는 일감을 도우미에게 보낸다(다음 사본에서 빠진다).
+아직 엑셀에 없는 확인 주문 줄은 줄에 단가를 넣고, 대기 중인 쓰기 일감에도 바로 싣는다.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from django.db import transaction
+
+from connector import jobs, snapshots
+from connector.models import Job
+from orders import flow, parser, reference, services
+from orders.models import OrderLine
+
+PURPOSE = "price"  # 단가 칸만 쓰는 일감의 표지(payload)
+_PENDING = (Job.Status.OPEN, Job.Status.LEASED, Job.Status.WRITING)
+
+
+class NotPriceable(ValueError):
+    """단가 빈 줄 목록에 없는 id 이거나 엑셀에 같은 id 두 줄."""
+
+
+@dataclass(frozen=True)
+class Item:
+    id: str
+    customer: str
+    item: str
+    qty: str
+    sending: int | None  # 엑셀로 보내는 중인 단가
+    origin: str
+
+
+def origin(row: parser.Row) -> str:
+    when = f"{parser.md(row.at[:10])} {row.at[11:16]}".strip() if row.at else ""
+    when = when or (parser.md(row.received_at) if row.received_at else "")
+    by = f"입력 {row.by}" if row.by else ""
+    return " · ".join(x for x in (when, row.source, by) if x)
+
+
+def sending() -> dict[str, int]:
+    """엑셀에 아직 안 쓴 단가 일감: 줄 id → 단가."""
+    out: dict[str, int] = {}
+    pending = Job.objects.filter(kind=Job.Kind.WRITE, status__in=_PENDING)
+    for job in pending.filter(payload__purpose=PURPOSE).order_by("created_at"):
+        for line in job.payload.get("lines", []):
+            out[line["id"]] = int(line["cells"]["price"])
+    return out
+
+
+def items() -> list[Item]:
+    ref = reference.current()
+    rows = [r for r in services.ledger_rows() if parser.needs_price(r)]
+    sent = sending()
+    return [
+        Item(
+            id=r.id,
+            customer=parser.row_customer_label(ref, r),
+            item=parser.row_item_label(ref, r),
+            qty=f"{parser.number(r.qty)}{r.unit or ''}",
+            sending=sent.get(r.id),
+            origin=origin(r),
+        )
+        for r in rows
+    ]
+
+
+@transaction.atomic
+def set_price(line_id: str, price: int) -> None:
+    rows, sheet = services.ledger()
+    if not any(r.id == line_id and parser.needs_price(r) for r in rows):
+        raise NotPriceable(line_id)
+    if line_id in sheet and not snapshots.writable(services.SHEET, line_id):
+        raise NotPriceable(line_id)
+    line = OrderLine.objects.filter(ref=line_id).first()
+    if line is not None:
+        line.price = price
+        line.save(update_fields=["price"])
+        _refresh_open_writes(line)
+    if line_id in sheet:
+        cells = {"price": price}
+        jobs.create(
+            Job.Kind.WRITE,
+            {
+                "sheet": services.SHEET,
+                "purpose": PURPOSE,
+                "lines": [{"id": line_id, "cells": cells}],
+            },
+        )
+
+
+def _refresh_open_writes(line: OrderLine) -> None:
+    """아직 집히지 않은 쓰기 일감이 이 줄을 싣고 있으면 새 단가로 싣는다."""
+    for job in Job.objects.select_for_update().filter(kind=Job.Kind.WRITE, status=Job.Status.OPEN):
+        lines = job.payload.get("lines", [])
+        if job.payload.get("purpose") == PURPOSE or not any(x["id"] == line.ref for x in lines):
+            continue
+        job.payload["lines"] = [
+            {"id": x["id"], "cells": flow.cells(line)} if x["id"] == line.ref else x for x in lines
+        ]
+        job.save(update_fields=["payload"])

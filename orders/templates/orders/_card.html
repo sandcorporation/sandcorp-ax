@@ -29,12 +29,14 @@
 </fieldset>
 {% endwith %}{% endif %}
 
-{% if d.kind == "change" or d.kind == "cancel" or d.kind == "inquiry" %}
-<fieldset class="ax-box"{% if "links" in card.missing %} aria-invalid="true"{% endif %}>
-<legend class="sc-field-label">{% if d.links %}원래 주문 후보 · {{ d.links|length }}건{% else %}원래 주문 후보 없음{% endif %}</legend>
-{% for link in d.links %}<label class="ax-opt" for="{{ m.id }}-link-{{ forloop.counter0 }}"><input type="checkbox" id="{{ m.id }}-link-{{ forloop.counter0 }}" name="link" value="{{ link.id }}"{% if link.id in d.selected_links %} checked{% endif %}><span style="min-width: 0"><span class="ax-opt-l">{{ link.summary }}</span><span class="ax-opt-n"><span class="ax-mono">{{ link.id }}</span> · 입력 {{ link.by }}</span></span></label>
-{% empty %}<p class="ax-hint">{{ d.link_note }}</p>{% endfor %}
+{% with picker=card.extra.picker %}
+<fieldset id="{{ m.id }}-links" class="ax-box" data-kinds="change cancel inquiry"{% if not picker.shown %} hidden disabled{% endif %}{% if "links" in card.missing %} aria-invalid="true"{% endif %}>
+<legend class="sc-field-label">기존 주문{% if picker.links %} · 후보 {{ picker.links|length }}건{% endif %}</legend>
+{% for link in picker.links %}<label class="ax-opt" for="{{ m.id }}-link-{{ forloop.counter0 }}"><input type="checkbox" id="{{ m.id }}-link-{{ forloop.counter0 }}" name="link" value="{{ link.id }}"{% if link.id in picker.selected %} checked{% endif %}><span style="min-width: 0"><span class="ax-opt-l">{{ link.summary }}</span><span class="ax-opt-n"><span class="ax-mono">{{ link.id }}</span> · 입력 {{ link.by }}</span></span></label>
+{% empty %}<p class="ax-hint">{{ picker.note }}</p>{% endfor %}
 </fieldset>
+{% endwith %}
+{% if d.kind == "change" or d.kind == "cancel" or d.kind == "inquiry" %}
 {% if card.extra.answers %}<div class="ax-box">
 <p class="sc-panel-title" style="margin: 0 0 var(--space-2)">답할 정보</p>
 <dl class="ax-kv" aria-label="답할 정보">{% for a in card.extra.answers %}<dt>주문</dt><dd>{{ a.order }}</dd><dt>배송일</dt><dd>{{ a.delivery }}</dd><dt>회차</dt><dd>{{ a.round }}</dd>{% endfor %}</dl>
@@ -75,6 +77,7 @@
 {% with dups=card.extra.duplicates|get:i %}{% if dups %}
 {% for r in dups %}<label class="ax-check"><input type="checkbox" name="dup-{{ i }}" value="{{ r.id }}"{% if r.id in line.dup_ok %} checked{% endif %}{% if "dup" in miss %} aria-invalid="true"{% endif %}><span><strong>장부에 같은 주문 · 따로 넣기</strong> — {{ r.summary }} ({{ r.origin }})</span></label>{% endfor %}
 {% endif %}{% endwith %}
+{% if d.lines|length > 1 %}<label class="ax-check"><input type="checkbox" name="drop-{{ i }}" value="1"><span>{{ forloop.counter }}줄 빼기</span></label>{% endif %}
 </div>
 {% endwith %}{% endfor %}
 </fieldset>

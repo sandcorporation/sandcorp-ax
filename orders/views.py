@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date
+from urllib.parse import urlencode
 
 from django.db import transaction
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
@@ -15,32 +16,35 @@ from accounts.access import member_page
 from connector import snapshots
 from intake import shell
 from intake.models import Printout
-from orders import dispatch, parser, reference, services
-from orders.flow import qty_text
+from orders import dispatch
+from orders import prices as order_prices
 
 
 @member_page("intake.paste")
 def prices(request: HttpRequest, slug: str) -> HttpResponse:
-    ref = reference.current()
-    rows = [r for r in services.ledger_rows() if parser.needs_price(r)]
-    items = [
-        {
-            "who": parser.row_customer_label(ref, r),
-            "what": f"{parser.row_item_label(ref, r)} {qty_text(r.qty)}{r.unit or ''}",
-            "origin": parser.row_origin(r),
-        }
-        for r in rows
-    ]
-    return render(
-        request, "orders/prices.html", shell.context(request, "review") | {"items": items}
-    )
+    error, status = "", 200
+    if request.method == "POST":
+        line_id, raw = request.POST.get("id", ""), request.POST.get("price", "").replace(",", "")
+        if not raw.strip().isdigit() or int(raw) <= 0:
+            error, status = "단가는 0보다 큰 원 단위 숫자로 넣습니다.", 400
+        else:
+            try:
+                order_prices.set_price(line_id, int(raw))
+            except order_prices.NotPriceable:
+                error, status = "그 줄에 단가를 넣을 수 없습니다. 목록을 새로 열어 봅니다.", 409
+            else:
+                return HttpResponseRedirect(
+                    reverse("orders:prices", kwargs={"slug": slug}), status=303
+                )
+    context = shell.context(request, "review") | {"items": order_prices.items(), "error": error}
+    return render(request, "orders/prices.html", context, status=status)
 
 
 def _day(raw: str | None) -> date:
     try:
         return date.fromisoformat(raw or "")
     except ValueError:
-        return timezone.localdate(now())
+        return dispatch.next_day(timezone.localdate(now()))
 
 
 @member_page("intake.paste")
@@ -64,6 +68,11 @@ def dispatch_board(request: HttpRequest, slug: str) -> HttpResponse:
                     return HttpResponseRedirect(to, status=303)
         except dispatch.NotARound:
             return HttpResponse(status=400)
+        except dispatch.NothingToLoad as empty:
+            dispatch.choose(day, choices, request.user)  # 고른 회차는 남긴다
+            back = reverse("orders:dispatch", kwargs={"slug": slug})
+            query = urlencode({"day": day.isoformat(), "round": str(empty), "empty": str(empty)})
+            return HttpResponseRedirect(f"{back}?{query}", status=303)
         back = reverse("orders:dispatch", kwargs={"slug": slug})
         shell.notify(request, "회차를 저장했습니다.")
         query = f"day={day.isoformat()}&round={request.POST.get('round', '')}"
@@ -82,6 +91,7 @@ def dispatch_board(request: HttpRequest, slug: str) -> HttpResponse:
         "lines": board.of(picked),
         "printouts": [p for p in board.printouts if p.group == picked],
         "copy": snapshots.last_read(),
+        "empty": request.GET.get("empty") if request.GET.get("empty") in dispatch.ROUNDS else "",
     }
     return render(request, "orders/dispatch.html", context)
 

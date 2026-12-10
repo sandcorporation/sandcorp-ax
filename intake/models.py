@@ -114,6 +114,12 @@ class Handoff(TenantScoped):
     customer = models.CharField(max_length=100, blank=True)
     text = models.TextField()
     reason = models.CharField(max_length=500)
+    done_at = models.DateTimeField(null=True, blank=True)  # 처리함 표시
+    done_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
+
+    HELD = "보류"  # 확인함에서 보류한 건의 넘길 곳
 
     class Meta:
         ordering = ("-at", "-id")

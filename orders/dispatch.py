@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 
 from django.contrib.auth.models import AbstractBaseUser
@@ -21,6 +21,10 @@ UNSET = ""
 
 class NotARound(ValueError):
     pass
+
+
+class NothingToLoad(ValueError):
+    """그 회차에 실을 주문(취소 아닌 줄)이 없다 — 출력하지 않는다."""
 
 
 def round_of(row: parser.Row, picks: Mapping[str, str]) -> str:
@@ -56,6 +60,16 @@ class Board:
         return [*out, (UNSET, self.of(UNSET), [])]
 
 
+def next_day(today: date) -> date:
+    """다음 배송 회차 날짜: 오늘부터 배송일이 잡힌 (취소 아닌) 주문 중 가장 이른 날, 없으면 내일."""
+    days = sorted(
+        r.delivery_date
+        for r in services.ledger_rows()
+        if r.delivery_date >= today.isoformat() and r.status != parser.CANCELLED and not r.shipped
+    )
+    return date.fromisoformat(days[0]) if days else today + timedelta(days=1)
+
+
 def board(day: date) -> Board:
     rows, sheet = services.ledger()
     chosen = picks()
@@ -87,6 +101,8 @@ def print_round(day: date, round_: str, by: AbstractBaseUser) -> Printout:
     if round_ not in ROUNDS:
         raise NotARound(round_)
     lines = board(day).of(round_)
+    if not any(not x.row["cancelled"] for x in lines):
+        raise NothingToLoad(round_)
     ids = [x.row["id"] for x in lines]
     rows: list[dict[str, Any]] = [{**x.row, "unwritten": x.unwritten} for x in lines]
     return printing.print_group(FLOW, day, round_, ids, rows, by)

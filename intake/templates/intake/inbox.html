@@ -76,6 +76,7 @@
 <div class="ax-actions">
 <button type="submit" name="action" value="confirm" class="sc-btn sc-btn--sm">{{ ok_label }} <span class="ax-kbd" aria-hidden="true">Enter</span></button>
 {% if m.state == "pending" %}<button type="submit" name="action" value="hold" class="sc-btn sc-btn--secondary sc-btn--sm" formnovalidate>보류</button>{% endif %}
+{% if flow_def.card_actions_template %}{% include flow_def.card_actions_template %}{% endif %}
 <button type="submit" name="action" value="skip" class="sc-btn sc-btn--danger sc-btn--sm ax-push" formnovalidate>버리기</button>
 </div>
 </form>
