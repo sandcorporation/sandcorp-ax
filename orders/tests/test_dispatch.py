@@ -52,8 +52,13 @@ def _say(seat: Seat, line: str, at: timedelta) -> Message:
     return m
 
 
-def _board(seat: Seat) -> str:
-    return seat.client.get(seat.url(f"dispatch/?day={SHIP}")).content.decode()
+def _board(seat: Seat, round: str | None = None) -> str:
+    pick = "" if round is None else f"&round={round}"
+    return seat.client.get(seat.url(f"dispatch/?day={SHIP}{pick}")).content.decode()
+
+
+def _chip(label: str, n: int) -> str:
+    return f'>{label} <span class="ax-mono">{n}</span></a>'
 
 
 def _post(seat: Seat, at: timedelta, **form: str) -> str:
@@ -74,8 +79,9 @@ def test_round_sheets_print_and_reprint(two_tenants: tuple[Seat, Seat]) -> None:
         unwritten = OrderLine.objects.get().ref
 
     board = _board(a)
-    assert 'aria-label="오전 주문"' in board and "박말순" in board  # 엑셀 회차 칸
-    assert "회차 미정 · 1건" in board and "엑셀 미기록" in board
+    assert _chip("오전", 1) in board and "박말순" in board  # 엑셀 회차 칸
+    assert _chip("미정", 1) in board
+    assert "주문장부 미기록" in _board(a, "")
 
     sheet_url = _post(
         a, timedelta(hours=1), **{f"round-{unwritten}": "오후", "action": "print:오전"}
@@ -88,15 +94,15 @@ def test_round_sheets_print_and_reprint(two_tenants: tuple[Seat, Seat]) -> None:
         assert printed.at == T0 + timedelta(hours=1)  # 출력 시각이 원장에
         assert printed.data["lines"] == ["XL1"]
         assert LedgerEntry.objects.get(action="grouped").data["groups"] == {unwritten: "오후"}
-    assert "오후 · 1건" in _board(a)
+    assert _chip("오후", 1) in _board(a)
 
     _say(a, "[박말순] [오전 9:00] 석회고토 세포로 바꿔줘요", timedelta(hours=2))
     assert "출력 뒤 변경" in _board(a)
 
     again = _post(a, timedelta(hours=3), action="print:오전")
     page = a.client.get(again).content.decode()
-    assert "이전 출력 <time" in page and "4/14 10:00" in page  # 앞선 출력 시각(서울)은 위에
-    assert page.index("이전 출력") < page.index("<h1>")
+    assert "이전 출력 <span" in page and "4/14 10:00" in page  # 앞선 출력 시각(서울)은 표 위에
+    assert page.index("이전 출력") < page.index("<table")
     assert "출력 뒤 변경" not in _board(a)  # 다시 출력하면 표시를 지운다
 
     with with_tenant(a.tenant):

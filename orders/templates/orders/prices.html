@@ -1,11 +1,10 @@
-{% extends "web/base.html" %}
-{% block title %}단가 확인 · {{ tenant.name }} · AX{% endblock %}
-{% block nav %}{% include "intake/_tabs.html" with tab="prices" %}{% endblock %}
+{% extends "web/app.html" %}
 {% block main %}
-<h1>단가 확인</h1>
-{% if items %}
-<ul aria-label="단가 빈 주문">{% for summary, origin in items %}
-<li>{{ summary }} <span class="muted">{{ origin }}</span></li>
+<section class="ax-view" aria-labelledby="p-h">
+<div class="sc-page-head"><div><h1 id="p-h" class="sc-page-head-title">{{ page_title }}</h1><p class="sc-page-head-sub"><span class="ax-mono">{{ items|length }}</span>건</p></div></div>
+{% if items %}<ul class="sc-list" aria-label="단가 빈 주문">{% for p in items %}
+<li><div class="ax-grow"><div class="sc-list-title">{{ p.who }} · <span style="font-weight: 400">{{ p.what }}</span></div><div class="sc-list-meta">{{ p.origin }}</div></div><span class="sc-badge sc-badge--warning">단가 없음</span></li>
 {% endfor %}</ul>
-{% else %}<p>단가가 빈 주문이 없습니다.</p>{% endif %}
+{% else %}<section class="ax-empty" aria-labelledby="p-empty"><h2 id="p-empty" class="sc-panel-title">단가가 빈 주문이 없습니다</h2></section>{% endif %}
+</section>
 {% endblock %}
