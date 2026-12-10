@@ -152,9 +152,29 @@ def write_card(
     return Shape((escape(status),), ("open",), status)
 
 
-def limit_card(percent: Literal[80, 100], month: str) -> Shape:
-    status = f"AI 월 사용 80% · {month}" if percent < 100 else f"AI 월 한도에 닿았습니다 · {month}"
-    return Shape((status,), (), status)
+LIMIT_OVER = "월 AI 한도를 넘었습니다"  # 웹 경고·관리자 메일과 같은 말
+LIMIT_STOPS = "AI 후보 없이 초안만 올라옵니다."
+
+
+def limit_card(percent: Literal[80, 100], month: str, *, cost: str, limit: str) -> Shape:
+    """AI 월 한도 알림 + [웹에서 열기](한도를 바꾸는 설정).
+
+    80% 는 지금 비용·한도, 100% 는 멈추는 것.
+
+    `cost`·`limit` 은 화면과 같은 표기(`$1,234.50`·「한도 없음」)로 받는다."""
+    if percent < 100:
+        status = f"월 AI 사용 80% · {month}"
+        detail = f"이번 달 AI 비용 {cost} · 한도 {limit}"
+    else:
+        status = f"{LIMIT_OVER} · {month}"
+        detail = LIMIT_STOPS
+    return Shape((escape(status), escape(detail)), ("open",), status)
+
+
+def backlog_card(more: int) -> Shape:
+    """다시 연결 뒤 카드로 다 보내지 않은 확인 대기 건 수 + [웹에서 열기]."""
+    status = f"확인 필요 외 {more}건은 웹에서"
+    return Shape((escape(status),), ("open",), status)
 
 
 def status_line(card: Shape) -> str:

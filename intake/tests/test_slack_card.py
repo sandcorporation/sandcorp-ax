@@ -137,13 +137,26 @@ def test_write_problem_card_then_resolved() -> None:
 
 
 def test_ai_limit_cards() -> None:
-    assert sc.limit_card(80, "2026-04").lines == ("AI 월 사용 80% · 2026-04",)
-    assert sc.limit_card(100, "2026-04").lines == ("AI 월 한도에 닿았습니다 · 2026-04",)
-    assert sc.limit_card(100, "2026-04").buttons == ()
+    near = sc.limit_card(80, "2026-04", cost="$24.00", limit="$30.00")
+    assert near.lines == ("월 AI 사용 80% · 2026-04", "이번 달 AI 비용 $24.00 · 한도 $30.00")
+    assert near.status == "월 AI 사용 80% · 2026-04"
+    over = sc.limit_card(100, "2026-04", cost="$30.10", limit="$30.00")
+    assert over.lines == ("월 AI 한도를 넘었습니다 · 2026-04", "AI 후보 없이 초안만 올라옵니다.")
+    assert near.buttons == over.buttons == ("open",)
+    blocks = sc.blocks(over, case_id="", web_url="https://example.test/t/a/members/")
+    (button,) = blocks[1]["elements"]
+    assert button["text"]["text"] == "웹에서 열기"
+    assert button["url"] == "https://example.test/t/a/members/"
+
+
+def test_backlog_card() -> None:
+    card = sc.backlog_card(3)
+    assert (card.lines, card.buttons) == (("확인 필요 외 3건은 웹에서",), ("open",))
 
 
 def _every_card() -> list[Shape]:
-    cards = [sc.limit_card(80, "2026-04"), sc.limit_card(100, "2026-04")]
+    cards = [sc.limit_card(p, "2026-04", cost="$1.00", limit="$2.00") for p in (80, 100)]
+    cards.append(sc.backlog_card(3))
     for kind in ("failed", "mismatch"):
         cards += [sc.write_card("x", kind, "y"), sc.write_card("x", kind, "y", resolved=True)]
     for state, missing, button in TABLE:
@@ -174,4 +187,3 @@ def test_blocks_are_slack_section_and_actions() -> None:
         "value": "01ABC",
         "text": {"type": "plain_text", "text": "보류"},
     }
-    assert len(sc.blocks(sc.limit_card(80, "2026-04"), case_id="", web_url="")) == 1

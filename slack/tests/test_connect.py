@@ -12,9 +12,13 @@ from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.perm.models import Role, RoleAssignment
 from sandcorp_kit.slack import fake, signing
-from sandcorp_kit.slack.models import SlackInstallation
+from sandcorp_kit.slack.models import SlackCard, SlackInstallation
 
 from accounts.testing import Seat, seat
+from intake.models import Message
+from orders import reference
+from orders.tests.test_confirm_box import BATCH, DATA, _form
+from slack.cards import CASE
 from slack.models import SlackChannels
 
 PAGE = "settings/flow/"
@@ -230,3 +234,32 @@ def test_slack_paths_take_no_tenant_from_the_request(admin: Seat) -> None:
     _connect(admin)
     assert _event("app_uninstalled", team="T0NOBODY", **{"X-Tenant": "alpha"}) == 200
     assert SlackInstallation.objects.get().status == "connected"
+
+
+def test_reconnect_posts_cards_for_cases_still_waiting(admin: Seat) -> None:
+    """끊김 → 건 둘(하나는 웹에서 확인) → 다시 연결 → 남은 한 건만 카드(#154)."""
+    _connect(admin)
+    admin.client.post(admin.url(PAGE), {"action": "channels", "work": "C1", "admin": "C2"})
+    assert _event("app_uninstalled") == 200
+    with with_tenant(admin.tenant):
+        reference.replace(json.loads(DATA.read_text()))
+    admin.client.post(admin.url(), {"text": BATCH})
+    with with_tenant(admin.tenant):
+        first, *rest = Message.objects.order_by("position")
+    assert admin.client.post(admin.url(f"m/{first.id}/"), _form(first)).status_code == 303
+    with with_tenant(admin.tenant):
+        assert not SlackCard.objects.exists()  # 끊긴 동안은 카드가 없다
+
+    _connect(admin, code="code-2")
+    with with_tenant(admin.tenant):
+        waiting = [m.pk for m in rest if m.state == "pending"]
+        first.refresh_from_db()
+        assert first.state == "confirmed" and waiting
+        carded = list(
+            SlackCard.objects.filter(target_kind=CASE).values_list("target_id", flat=True)
+        )
+    assert sorted(carded) == sorted(waiting)
+
+    _connect(admin, code="code-3")  # 다시 해도 같은 건 카드는 한 번
+    with with_tenant(admin.tenant):
+        assert SlackCard.objects.filter(target_kind=CASE).count() == len(waiting)

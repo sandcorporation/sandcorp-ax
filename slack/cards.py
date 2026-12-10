@@ -6,6 +6,8 @@
 - `post_case`(갈고리 `on_case_ready`): AI 후보 채움이 끝난 확인 필요 건을 업무 채널에 넣는다.
 - `refresh`(갈고리 `on_card_change`): 건이 바뀌면 그 건의 카드를 다시 그리고, 엑셀 쓰기가 처음
   실패·불일치하면 쓰기 카드를 넣는다.
+- `post_backlog`(Slack 다시 연결 뒤): 끊긴 동안 카드 없이 남은 확인 대기 건 카드를 최근 20장까지,
+  넘치면 「외 M건은 웹에서」 카드 하나.
 - `post_limit`(갈고리 `on_ai_limit`): AI 월 사용 80%·100% 를 관리자 채널에 달마다 각 한 번.
   카드 대상 id 가 `<달>:<퍼센트>` 라 kit 카드 줄의 (테넌트·종류·대상) 유일 제약이 한 번을 지킨다.
 - `handle_case`(kit 단추 처리기): [확인]은 공용 `confirm_draft(via=slack)`, [보류]는 웹 보류와
@@ -36,9 +38,10 @@ from sandcorp_kit.slack.cards import CardAction, CardView, register_card_kind
 from sandcorp_kit.slack.models import SlackCard, SlackInstallation
 
 from connector.models import Write
-from intake import confirming, services, slack_card, slack_cases
+from intake import confirming, report, services, slack_card, slack_cases
 from intake.card_hooks import Percent
 from intake.models import Message
+from intake.money import monthly_limit, usd
 from slack.models import AlreadyShown, SlackChannels
 
 CASE = "ax.case"
@@ -46,6 +49,9 @@ WRITE = "ax.write"
 WRITE_PREFIX = "axw"
 LIMIT = "ax.limit"
 LIMIT_PREFIX = "axl"
+BACKLOG = "ax.backlog"
+BACKLOG_PREFIX = "axb"
+BACKLOG_MAX = 20  # 다시 연결 뒤 한 번에 보내는 밀린 건 카드 수
 LINKS = frozenset(slack_card.LINK_BUTTONS)  # 웹으로 가는 단추 — Slack 이 알리기만 한다
 # 카드를 넣는 주체 — 테넌트 확인에만 쓰인다(kit `post_card`).
 SYSTEM = Principal(iss="kit:system", sub="ax.slack", kind="system", via="job", display="ax.slack")
@@ -106,8 +112,12 @@ def render_write(tenant: Tenant, target_id: str) -> CardView:
 
 def render_limit(tenant: Tenant, target_id: str) -> CardView:
     month, _, percent = target_id.partition(":")
-    shape = slack_card.limit_card(100 if percent == "100" else 80, month)
-    return _view("limit", shape, case_id="", url="", prefix=LIMIT_PREFIX)
+    cost = usd(report.ai_cost(report.month_of(month)))
+    shape = slack_card.limit_card(
+        100 if percent == "100" else 80, month, cost=cost, limit=usd(monthly_limit())
+    )
+    url = f"{site_origin()}/t/{tenant.slug}/members/"
+    return _view("limit", shape, case_id="", url=url, prefix=LIMIT_PREFIX)
 
 
 def _mark_already(message: Message) -> str:
@@ -166,8 +176,16 @@ def handle_write(action: CardAction) -> str:
     return action.action  # 쓰기 카드엔 웹으로 가는 단추뿐이다
 
 
+def render_backlog(tenant: Tenant, target_id: str) -> CardView:
+    more = int(target_id.partition(":")[0])
+    url = f"{site_origin()}/t/{tenant.slug}/"
+    return _view(
+        "backlog", slack_card.backlog_card(more), case_id="", url=url, prefix=BACKLOG_PREFIX
+    )
+
+
 def handle_limit(action: CardAction) -> str:
-    return action.action  # 한도 카드엔 단추가 없다
+    return action.action  # 한도·밀린 건 카드엔 웹으로 가는 단추뿐이다
 
 
 def register() -> None:
@@ -176,6 +194,7 @@ def register() -> None:
     register_card_kind(CASE, prefix=slack_card.CASE_PREFIX, handle=handle_case, render=render_case)
     register_card_kind(WRITE, prefix=WRITE_PREFIX, handle=handle_write, render=render_write)
     register_card_kind(LIMIT, prefix=LIMIT_PREFIX, handle=handle_limit, render=render_limit)
+    register_card_kind(BACKLOG, prefix=BACKLOG_PREFIX, handle=handle_limit, render=render_backlog)
 
 
 # ── 넣기·다시 그리기 ─────────────────────────────────────────────────────────────────────
@@ -215,6 +234,33 @@ def post_case(message: Message) -> None:
     if _cards(installation, CASE, message):
         return
     posting.post_card(SYSTEM, CASE, message.pk, channel)
+
+
+def post_backlog() -> int:
+    """다시 연결된 뒤 — 끊긴 동안 카드 없이 남은 확인 대기 건의 카드를 넣는다. 넣은 건 수.
+
+    `STALE_AFTER` 안에 붙여넣은 확인 대기 건 중 카드가 없는 것만, 최근 `BACKLOG_MAX` 건(오래된
+    것부터 게시)과 넘친 수를 알리는 카드 하나. 처리됐거나 닫힌 건·카드가 있는 건은 넣지 않는다.
+    """
+    installation, channel = _installation(), _channel()
+    if installation is None or not channel:
+        return 0
+    carded = SlackCard.objects.filter(target_kind=CASE).values("target_id")
+    waiting = (
+        Message.objects.filter(
+            state=Message.State.PENDING, paste__pasted_at__gte=now() - conf.stale_after()
+        )
+        .exclude(pk__in=carded)
+        .order_by("-paste__pasted_at", "-position")
+    )
+    recent = list(waiting[:BACKLOG_MAX])
+    more = waiting.count() - len(recent)
+    with transaction.atomic():
+        if more > 0:
+            posting.post_card(SYSTEM, BACKLOG, f"{more}:{now().isoformat()}", channel)
+        for message in reversed(recent):
+            posting.post_card(SYSTEM, CASE, message.pk, channel)
+    return len(recent)
 
 
 def _redraw(

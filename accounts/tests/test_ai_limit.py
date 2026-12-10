@@ -103,3 +103,27 @@ def test_staff_and_other_tenant_cannot_change(
     assert _usd(a) == before
     assert signals == []
     assert not AuditEvent.objects.filter(action="usage.limit.changed").exists()
+
+
+def test_limit_banner_follows_current_limit(two_tenants: tuple[Seat, Seat]) -> None:
+    a, _ = two_tenants
+    admin = seat("alpha", role=Invite.Role.ADMIN)
+    banner = "월 AI 한도를 넘었습니다."
+    _change(admin, "0", 0)
+    _load(a)
+    _paste(a, FakeProvider())
+    assert banner in a.client.get(a.url()).content.decode()
+
+    # 올리면 바로 사라지고, 다음 붙여넣기는 AI 를 부른다.
+    _change(admin, "30", 1, "다시 올림")
+    assert banner not in a.client.get(a.url()).content.decode()
+    fake = FakeProvider().script(_answer({"customer": "C001", "lines": []}), _answer({"lines": []}))
+    _paste(a, fake)
+    assert len(fake.requests) == 2
+    assert banner not in a.client.get(a.url()).content.decode()
+
+    # 이번 달 비용 아래로 내리면 다시 뜬다.
+    with with_tenant(a.tenant):
+        LedgerEntry.objects.create(action=LedgerEntry.Action.AI_SUGGESTED, data={"cost_usd": "2"})
+    _change(admin, "1", 2, "줄임")
+    assert banner in a.client.get(a.url()).content.decode()

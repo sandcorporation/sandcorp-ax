@@ -564,10 +564,11 @@ class HandoffRow:
 
 
 def _handoff_row(h: Handoff) -> HandoffRow:
-    """넘길 일 줄의 건 링크: 확인할 건에 남은 건은 그 건, 닫힌 건은 그 업무의 쓰기 상태."""
+    """넘길 일 줄의 건 링크: 확인할 건에 남은 건은 그 건(목록에서 연 건처럼 제목에 초점),
+    닫힌 건은 그 업무의 쓰기 상태."""
     m = h.message
     flow = flows.of(m)
-    url = shell.flow_url("inbox", flow) + f"?m={m.pk}" if m.state in Message.OPEN else ""
+    url = shell.flow_url("inbox", flow) + f"?m={m.pk}&from=list" if m.state in Message.OPEN else ""
     return HandoffRow(
         h, flows.label_of(m), url or shell.flow_url("writes", flow), m.get_state_display()
     )

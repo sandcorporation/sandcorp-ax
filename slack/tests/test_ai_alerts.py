@@ -108,7 +108,11 @@ def test_near_limit_goes_once_a_month(a: Seat) -> None:
     _spent(a, "0.30", T0)
     _spent(a, "0.05", T0)
     _work(2)
-    assert _admin_texts() == ["AI 월 사용 80% · 2026-04"]  # 두 번 넘어도 한 번
+    assert _admin_texts() == ["월 AI 사용 80% · 2026-04"]  # 두 번 넘어도 한 번
+    (card,) = [m for (ch, _), m in fake.WORKSPACES[TOKEN].messages.items() if ch == ADMIN]
+    section, actions = card.blocks
+    assert "이번 달 AI 비용 $0.85 · 한도 $1.00" in json.dumps(section, ensure_ascii=False)
+    assert str(actions["elements"][0]["url"]).endswith("/t/alpha/members/")  # type: ignore[index]
     may = datetime(2026, 5, 2, tzinfo=UTC)
     _spent(a, "0.79", may)
     with use_clock(FixedClock(may)):
@@ -117,7 +121,7 @@ def test_near_limit_goes_once_a_month(a: Seat) -> None:
     _spent(a, "0.01", may)
     with use_clock(FixedClock(may + timedelta(minutes=1))):
         worker.run_once("test")
-    assert _admin_texts() == ["AI 월 사용 80% · 2026-04", "AI 월 사용 80% · 2026-05"]
+    assert _admin_texts() == ["월 AI 사용 80% · 2026-04", "월 AI 사용 80% · 2026-05"]
 
 
 def test_over_limit_goes_with_the_mail_once_a_month(a: Seat) -> None:
@@ -129,7 +133,7 @@ def test_over_limit_goes_with_the_mail_once_a_month(a: Seat) -> None:
             worker.run_once("test")
     _work(20)
     assert len(mail.outbox) == 1
-    assert _admin_texts() == ["AI 월 한도에 닿았습니다 · 2026-04"]
+    assert _admin_texts() == ["월 AI 한도를 넘었습니다 · 2026-04"]
     work = [m for (ch, _), m in fake.WORKSPACES[TOKEN].messages.items() if ch == WORK]
     assert all("한도" not in m.text for m in work)
 
