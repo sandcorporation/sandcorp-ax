@@ -12,6 +12,7 @@ from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.core.models import Tenant
 
 from intake import shell
+from intake.flow_settings import FOCUS
 from slack.link import BACK_KEY
 from slack.models import SlackChannels
 
@@ -35,9 +36,9 @@ def back(request: HttpRequest) -> HttpResponse:
             channels = SlackChannels.current()
             channels.connected_by = request.user
             channels.save()
-        shell.notify(request, CONNECTED)
+        shell.notify(request, CONNECTED, focus=FOCUS)
     else:
-        shell.notify(request, REFUSED.get(request.GET.get("reason", ""), SLACK_ERROR))
+        shell.notify(request, REFUSED.get(request.GET.get("reason", ""), SLACK_ERROR), focus=FOCUS)
     return HttpResponseRedirect(
         reverse("intake:flow_settings", kwargs={"slug": tenant.slug}), status=303
     )
