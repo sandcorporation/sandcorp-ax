@@ -107,6 +107,9 @@ _LOGIN_PROVIDERS = (
 # 운영자(테넌트를 만드는 우리 쪽) 메일. 첫 로그인 때 관리 화면 권한을 받는다.
 AX_OPERATOR_EMAILS = env.items("AX_OPERATOR_EMAILS")
 
+# 초대 만료(일). 보내거나 다시 보낸 때부터 잰다.
+AX_INVITE_DAYS = int(env.text("AX_INVITE_DAYS", "7"))
+
 # 역할별 스코프. owner 는 `*` 고정(키트).
 ROLES = {
     "admin": {
@@ -118,6 +121,8 @@ ROLES = {
             "audit.read",
             "intake.*",
             "flow.manage",
+            # 월 AI 비용 한도(키트 `set_limit`) — 설정 화면.
+            "usage.manage",
         ],
     },
     "staff": {"name": "직원", "scopes": ["intake.*"]},

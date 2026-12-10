@@ -81,7 +81,7 @@ def test_round_sheets_print_and_reprint(two_tenants: tuple[Seat, Seat]) -> None:
     board = _board(a)
     assert _chip("오전", 1) in board and "박말순" in board  # 엑셀 회차 칸
     assert _chip("미정", 1) in board
-    assert "주문장부 미기록" in _board(a, "")
+    assert "엑셀에 아직 안 씀" in _board(a, "")
 
     sheet_url = _post(
         a, timedelta(hours=1), **{f"round-{unwritten}": "오후", "action": "print:오전"}
@@ -127,6 +127,34 @@ def test_round_sheets_print_and_reprint(two_tenants: tuple[Seat, Seat]) -> None:
         assert not LedgerEntry.objects.filter(action="grouped").exists()
     with with_tenant(a.tenant):
         assert LedgerEntry.objects.filter(action="grouped").count() == grouped
+
+
+def test_driver_is_saved_shown_again_and_printed(two_tenants: tuple[Seat, Seat]) -> None:
+    """기사 칸(#64): 넣고 저장 → 다시 열어도 남고 출력에 나온다. 남의 줄 id 는 404."""
+    a, b = two_tenants
+    with with_tenant(a.tenant):
+        snapshots.receive("orders", "h", [{"row": 2, "id": "XL1", "values": SHEET_ROW}])
+    assert 'name="driver-XL1" class="sc-input" value="기사 갑"' in _board(a, "오전")  # 엑셀 기사 칸
+
+    _post(a, timedelta(), action="round", **{"driver-XL1": "  김 기사 "})
+    assert 'name="driver-XL1" class="sc-input" value="김 기사"' in _board(a, "오전")
+    _post(a, timedelta(minutes=1), action="round", **{"driver-XL1": "김 기사"})  # 같은 값
+    with with_tenant(a.tenant):
+        named = LedgerEntry.objects.get(action=LedgerEntry.Action.DRIVER)
+        assert named.data["drivers"] == {"XL1": "김 기사"}
+
+    sheet = _post(a, timedelta(minutes=2), action="print:오전", **{"driver-XL1": "이 기사"})
+    page = a.client.get(sheet).content.decode()
+    assert "<td>이 기사</td>" in page  # 출력하며 바꾼 기사도 실린다
+
+    with use_clock(FixedClock(T0)):
+        r = b.client.post(b.url("dispatch/"), {"day": SHIP, "driver-XL1": "남의 기사"})
+    assert r.status_code == 404
+    with with_tenant(b.tenant):
+        assert not PrintMark.objects.exists()
+        assert not LedgerEntry.objects.filter(action=LedgerEntry.Action.DRIVER).exists()
+    with with_tenant(a.tenant):
+        assert PrintMark.objects.get(item_id="XL1").driver == "이 기사"
 
 
 def test_round_of_prefers_pick_over_sheet_column() -> None:

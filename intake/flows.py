@@ -1,11 +1,12 @@
 """흐름 꽂개와 등록부.
 
-흐름은 업무 하나(붙여넣은 글 → 초안 → 확인 → 쓰기)다. 확인함·원장·쓰기 상태·출력 틀·AI 단계는
+흐름은 업무 하나(붙여넣은 글 → 초안 → 확인 → 쓰기)다. 확인할 건·원장·쓰기 상태·출력 틀·AI 단계는
 틀이 맡고, 흐름은 아래 자리를 채운다. 흐름은 코드에서 `register` 로 등록한다(설정 화면 없음).
 
 - 초안 칸 정의와 검사: `fields`·`kinds`·`card_template`, 확인 때 `Missing`
+- 저장된 초안 그대로 확인(Slack): `confirm_form`·`missing`
 - 원문 → 초안: `drafts`
-- 후보 찾기: `cards`(확인함에 그릴 값)·`ai_ask`·`ai_found`
+- 후보 찾기: `cards`(확인할 건에 그릴 값)·`ai_ask`·`ai_found`
 - 어댑터 쓰기 내용과 원래 줄 찾기: `write_sheet`·`write_rows`·`sheets`·`on_snapshot`
 - 출력물(선택): `output` 에 흐름의 화면을 걸고 `intake.printing` 을 쓴다
 - 확인 필요 보기(선택): `review` 에 흐름이 모을 것을 보이는 화면을 걸고 `review_count` 로 센다
@@ -43,7 +44,7 @@ class Slot:
 
 @dataclass(frozen=True)
 class Flag:
-    """확인함 줄에 붙는 표시. `tone` 은 neutral·info·warning·danger·ai."""
+    """확인할 건 줄에 붙는 표시. `tone` 은 neutral·info·warning·danger·ai."""
 
     text: str
     tone: str = "neutral"
@@ -151,6 +152,26 @@ class Flow:
         """사람이 고친 값으로 확인. 빈 칸이면 `Missing`. `message.draft` 를 고쳐 둔다."""
         raise NotImplementedError
 
+    def confirm_form(self, message: Message) -> QueryDict:
+        """저장된 초안을 확인 폼 값으로 — 화면이 미리 채워 보내는 값(AI 후보는 넣지 않는다)."""
+        draft = message.draft if isinstance(message.draft, Mapping) else {}
+        form = QueryDict(mutable=True)
+        for f in self.fields:
+            form[f.name] = str(draft.get(f.name) or "")
+        return form
+
+    def missing(self, message: Message) -> list[dict[str, str]]:
+        """확인하지 않고 저장된 초안의 빈 필수 칸만(`Missing` 과 같은 판정). 애매 칸도 빈 칸.
+
+        기본은 칸마다 값이 있나만 본다. `confirm` 이 더 따지는 흐름은 덮어쓴다.
+        """
+        form = self.confirm_form(message)
+        return [
+            {"field": f.name, "msg": f.label}
+            for f in self.fields
+            if not str(form.get(f.name, "")).strip()
+        ]
+
     def headline(self, message: Message) -> str:
         """초안 없이 원문만으로 한 줄(버린 건 목록 등). 무슨 건인지(누구·무엇)가 앞에 온다."""
         return message.text
@@ -171,12 +192,12 @@ class Flow:
         return None
 
     def title(self, card: Card) -> str:
-        """확인함 줄·쓰기 상태 줄의 제목(누구 건인가)."""
+        """확인할 건 줄·쓰기 상태 줄의 제목(누구 건인가)."""
         draft = card.message.draft if isinstance(card.message.draft, Mapping) else {}
         return str(draft.get("sender") or NO_SENDER)
 
     def summary(self, card: Card) -> str:
-        """확인함 줄·쓰기 상태 줄의 한 줄 요약."""
+        """확인할 건 줄·쓰기 상태 줄의 한 줄 요약."""
         draft = card.draft if isinstance(card.draft, Mapping) else {}
         return " · ".join(str(draft.get(f.name) or "") for f in self.fields if draft.get(f.name))
 

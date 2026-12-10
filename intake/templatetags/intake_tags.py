@@ -4,6 +4,8 @@ from typing import Any
 
 from django import template
 
+from intake import money
+
 register = template.Library()
 
 
@@ -20,3 +22,6 @@ def seconds(value: float | None) -> str:
         return "—"
     minutes, sec = divmod(round(value), 60)
     return f"{minutes}분 {sec}초" if minutes else f"{sec}초"
+
+
+register.filter("usd", money.usd)

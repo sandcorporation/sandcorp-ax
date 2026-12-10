@@ -1,9 +1,9 @@
 {% extends "web/app.html" %}
 {% block main %}
 <section class="ax-view" aria-labelledby="d-h">
-<form method="post" id="board" aria-label="회차">{% csrf_token %}<input type="hidden" name="day" value="{{ board.day|date:'Y-m-d' }}"><input type="hidden" name="round" value="{{ picked }}"></form>
+<form method="post" id="board" aria-label="회차">{% csrf_token %}<input type="hidden" name="day" value="{{ board.day|date:'Y-m-d' }}"><input type="hidden" name="round" value="{{ picked }}"><button type="submit" name="action" value="round" class="sc-visually-hidden" tabindex="-1" aria-hidden="true">저장</button></form>
 <div class="sc-page-head">
-<div><h1 id="d-h" class="sc-page-head-title">배차표 · {{ board.day|date:"n/j(D)" }} {{ picked|default:"회차 미정" }}</h1><p class="sc-page-head-sub">주문장부 사본{% if copy %} <span class="ax-mono">{{ copy.read_at|date:"H:i" }}</span>{% endif %} 기준 · 미기록 확인 주문 포함</p></div>
+<div><h1 id="d-h" class="sc-page-head-title">배차표 · {{ board.day|date:"n/j(D)" }} {{ picked|default:"회차 미정" }}</h1><p class="sc-page-head-sub">엑셀 주문장부{% if copy %} <span class="ax-mono">{{ copy.read_at|date:"H:i" }}</span> 읽음{% endif %} · 엑셀에 아직 안 쓴 확인 주문 포함</p></div>
 <div class="sc-page-head-actions" style="align-items: center">
 <nav class="ax-seg" aria-label="배차 회차"><span class="sc-field-label">배차 회차</span><span class="ax-seg-opts">{% for key, label, n in chips %}<a class="sc-chip ax-seg-opt" href="?day={{ board.day|date:'Y-m-d' }}&amp;round={{ key }}"{% if key == picked %} aria-current="page"{% endif %}>{{ label }} <span class="ax-mono">{{ n }}</span></a>{% endfor %}</span></nav>
 {% if picked %}<button type="submit" form="board" name="action" value="print:{{ picked }}" class="sc-btn sc-btn--sm">{% include "web/_icon.html" with name="output" %}{{ picked }} 배차표 출력</button>{% endif %}
@@ -19,22 +19,23 @@
 {% if lines %}<div class="sc-table-scroll">
 <table class="sc-table">
 <caption class="sc-visually-hidden">배차표 {{ board.day|date:"n/j" }} {{ picked|default:"회차 미정" }}</caption>
-<thead><tr><th scope="col">순</th><th scope="col">거래처</th><th scope="col">품목 · 수량</th><th scope="col">표시</th><th scope="col">회차</th></tr></thead>
+<thead><tr><th scope="col">순</th><th scope="col">거래처</th><th scope="col">품목 · 수량</th><th scope="col">표시</th><th scope="col">회차 · 기사</th></tr></thead>
 <tbody>
 {% for x in lines %}<tr{% if x.row.alert or x.row.cancelled %} class="ax-row--danger"{% endif %}>
 <td class="ax-mono">{{ forloop.counter }}</td>
 <td{% if x.row.cancelled %} class="ax-struck"{% endif %}><strong>{{ x.row.customer }}</strong>{% if x.row.village %} · {{ x.row.village }}{% endif %}</td>
 <td{% if x.row.cancelled %} class="ax-struck"{% endif %}>{{ x.row.item }} {{ x.row.qty }}{% if x.row.note %}<div class="ax-muted">{{ x.row.note }}</div>{% endif %}</td>
-<td><span class="ax-marks">{% if x.unwritten %}<span class="sc-badge sc-badge--warning">주문장부 미기록</span>{% endif %}{% if x.row.alert %}<span class="sc-badge sc-badge--danger">출력 뒤 변경 · {{ x.row.alert }}</span>{% endif %}{% if x.row.cancelled %}<span class="sc-badge sc-badge--danger">출력 뒤 취소</span>{% endif %}{% if x.row.twin %}<span class="sc-badge sc-badge--danger">엑셀에 겹친 줄</span>{% endif %}</span></td>
-<td><div class="ax-pick"><select form="board" name="round-{{ x.row.id }}" class="sc-select" aria-label="{{ x.row.customer }} {{ x.row.item }} 회차">
+<td><span class="ax-marks">{% if x.unwritten %}<span class="sc-badge sc-badge--warning">엑셀에 아직 안 씀</span>{% endif %}{% if x.row.alert %}<span class="sc-badge sc-badge--danger">출력 뒤 변경 · {{ x.row.alert }}</span>{% endif %}{% if x.row.cancelled %}<span class="sc-badge sc-badge--danger">출력 뒤 취소</span>{% endif %}{% if x.row.twin %}<span class="sc-badge sc-badge--danger">엑셀에 겹친 줄</span>{% endif %}</span></td>
+<td><div class="ax-pick ax-pick--stack"><select form="board" name="round-{{ x.row.id }}" class="sc-select" aria-label="{{ x.row.customer }} {{ x.row.item }} 회차">
 <option value=""{% if not x.round %} selected{% endif %}>미정</option>
 {% for r in rounds %}<option value="{{ r }}"{% if x.round == r %} selected{% endif %}>{{ r }}</option>{% endfor %}
-</select></div></td>
+</select>
+<input type="text" form="board" name="driver-{{ x.row.id }}" class="sc-input" value="{{ x.driver }}" maxlength="40" autocomplete="off" placeholder="기사" aria-label="{{ x.row.customer }} {{ x.row.item }} 기사"></div></td>
 </tr>{% endfor %}
 </tbody>
 </table>
 </div>
-<div class="ax-actions"><button type="submit" form="board" name="action" value="round" class="sc-btn sc-btn--secondary sc-btn--sm">회차 저장</button></div>
+<div class="ax-actions"><button type="submit" form="board" name="action" value="round" class="sc-btn sc-btn--secondary sc-btn--sm">회차·기사 저장</button></div>
 {% else %}<section class="ax-empty" aria-labelledby="d-empty"><h2 id="d-empty" class="sc-panel-title">이 회차에 실린 주문이 없습니다</h2></section>{% endif %}
 </section>
 {% endblock %}

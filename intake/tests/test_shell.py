@@ -13,7 +13,7 @@ def test_menu_lists_every_screen_the_member_can_open(two_tenants: tuple[Seat, Se
     owner, _ = two_tenants
     staff = seat("alpha", role="staff")
     mine = _nav(staff.client.get(staff.url()).content.decode())
-    assert mine == ["확인함", "쓰기 상태", "넘길 일", "배차표", "단가 확인 필요"]
+    assert mine == ["확인할 건", "쓰기 상태", "넘길 일", "배차표", "단가 확인 필요"]
     for href in re.findall(
         r'class="sc-sidenav-item" href="([^"]+)"', staff.client.get(staff.url()).content.decode()
     ):
@@ -35,5 +35,5 @@ def test_settings_show_this_month_ai_cost_next_to_the_limit(
 ) -> None:
     owner, _ = two_tenants
     page = owner.client.get(owner.url("members/")).content.decode()
-    assert "<dt>이번 달 AI 비용</dt><dd>0.00 USD</dd>" in page
+    assert "<dt>이번 달 AI 비용</dt><dd>$0.00</dd>" in page
     assert page.index("한도") < page.index("이번 달 AI 비용")

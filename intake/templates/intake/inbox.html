@@ -1,7 +1,7 @@
 {% extends "web/app.html" %}
 {% load ax intake_tags %}
 {% block main %}
-<div class="sc-page-head"><div><h1 class="sc-page-head-title">확인함</h1><p class="sc-page-head-sub">남음 <span class="ax-mono">{{ left }}</span> · 보류 <span class="ax-mono">{{ held }}</span> · 건당 <span class="ax-mono">{{ median|seconds }}</span></p></div></div>
+<div class="sc-page-head"><div><h1 class="sc-page-head-title">확인할 건</h1><p class="sc-page-head-sub">남음 <span class="ax-mono">{{ left }}</span> · 보류 <span class="ax-mono">{{ held }}</span> · 건당 <span class="ax-mono">{{ median|seconds }}</span></p></div></div>
 {% if notice %}<div role="alert" tabindex="-1" autofocus class="sc-alert sc-alert--error ax-alert">{% include "web/_icon.html" with name="warn" %}<span>{{ notice }}</span></div>{% endif %}
 {% if flow.enabled %}<form method="post" action="{% url 'intake:inbox' slug=tenant.slug %}" class="sc-panel ax-paste" aria-labelledby="paste-l">
 {% csrf_token %}
@@ -13,6 +13,7 @@
 <p id="paste-meta" class="sc-field-hint" style="flex: 1 1 100%">오늘 붙여넣은 묶음 <span class="ax-mono">{{ today_pastes }}</span>개{% if last_paste %} · 마지막 <span class="ax-mono">{{ last_paste.pasted_at|date:"H:i" }}</span>{% endif %}</p>
 {% if form.text.errors %}<p id="paste-e" role="alert" class="sc-field-error" style="flex: 1 1 100%">붙여넣을 글을 넣으세요.</p>{% endif %}
 </form>{% else %}<div role="status" class="sc-alert ax-alert ax-alert--warning">{% include "web/_icon.html" with name="warn" %}<span>흐름이 꺼져 있습니다.</span></div>{% endif %}
+{% if ai_working %}<div role="status" class="sc-alert ax-alert" data-ai-poll="{% url 'intake:api_ai' slug=tenant.slug %}"><span data-ai-text>AI 후보 찾는 중</span><a class="sc-btn sc-btn--secondary sc-btn--sm ax-push" href="{{ request.get_full_path }}">새로 고침</a></div>{% endif %}
 
 {% if not groups %}
 <section class="ax-empty" aria-labelledby="empty-h">

@@ -148,7 +148,7 @@ class LineEdit:
 
 @dataclass(frozen=True)
 class Edits:
-    """확인함에서 사람이 고른·고친 값."""
+    """확인할 건에서 사람이 고른·고친 값."""
 
     kind: parser.Kind
     customer: str | None

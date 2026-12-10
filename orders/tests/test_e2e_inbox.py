@@ -1,4 +1,4 @@
-"""확인함 e2e: 키보드만으로 붙여넣기 → Enter 확인, 390px 가로 스크롤 없음, 낭독기 이름."""
+"""확인할 건 e2e: 키보드만으로 붙여넣기 → Enter 확인, 390px 가로 스크롤 없음, 낭독기 이름."""
 
 import json
 import re
@@ -201,14 +201,21 @@ def test_keyboard_only_round_and_print_at_390px(
     pick.focus()
     page.keyboard.press("ArrowDown")
     expect(pick).to_have_value("오후")
-    _press(page, page.get_by_role("button", name="회차 저장"))
-    expect(page.locator("[aria-live=polite]")).to_have_text("회차를 저장했습니다.")
+    page.keyboard.press("Tab")
+    driver = page.get_by_role("textbox", name=re.compile(r"^박말순 석회고토.* 기사$"))
+    expect(driver).to_be_focused()
+    page.keyboard.insert_text("김 기사")
+    _no_side_scroll(page)
+    page.keyboard.press("Enter")  # 기사 칸에서 Enter 는 저장(출력 아님)
+    expect(page.locator("[aria-live=polite]")).to_have_text("회차·기사를 저장했습니다.")
     _press(
         page, page.get_by_role("navigation", name="배차 회차").get_by_role("link", name="오후 1")
     )
+    expect(driver).to_have_value("김 기사")
     _press(page, page.get_by_role("button", name="오후 배차표 출력"))
     expect(page.get_by_role("heading", level=1, name="4/15 오후 배차표")).to_be_visible()
     expect(page.get_by_role("table")).to_contain_text("박말순")
+    expect(page.get_by_role("cell", name="김 기사")).to_be_visible()
     _no_side_scroll(page)
     page.evaluate("() => { window.print = () => { document.body.dataset.printed = '1'; }; }")
     _press(page, page.get_by_role("button", name="인쇄"))

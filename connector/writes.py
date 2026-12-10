@@ -19,7 +19,7 @@ from intake import flows
 from intake.models import LedgerEntry, Message
 
 W = Write.Status
-OPEN = (W.WAITING, W.FAILED, W.MISMATCH)  # 엑셀에 아직 안 들어간 쓰기 — 손쓸 때까지 확인함에
+OPEN = (W.WAITING, W.FAILED, W.MISMATCH)  # 엑셀에 아직 안 들어간 쓰기 — 손쓸 때까지 확인할 건에
 
 
 class StillWriting(Conflict):

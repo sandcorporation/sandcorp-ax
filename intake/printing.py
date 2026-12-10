@@ -20,6 +20,23 @@ def groups() -> dict[str, str]:
     return dict(PrintMark.objects.exclude(group="").values_list("item_id", "group"))
 
 
+def drivers() -> dict[str, str]:
+    """항목 id → 화면에서 넣은 기사 이름(넣은 것만)."""
+    return dict(PrintMark.objects.exclude(driver="").values_list("item_id", "driver"))
+
+
+def set_drivers(flow: str, day: date, changed: Mapping[str, str], by: AbstractBaseUser) -> None:
+    """기사 넣기(바뀐 것만 넘긴다). 빈 값은 넣은 이름을 지운다. 원장에 한 줄."""
+    for item_id, driver in changed.items():
+        PrintMark.objects.update_or_create(item_id=item_id, defaults={"driver": driver})
+    if changed:
+        LedgerEntry.objects.create(
+            action=LedgerEntry.Action.DRIVER,
+            actor_id=by.pk,
+            data={"flow": flow, "day": day.isoformat(), "drivers": dict(changed)},
+        )
+
+
 def printed(ids: Iterable[str]) -> set[str]:
     """출력된 적 있는 항목 id."""
     marks = PrintMark.objects.filter(item_id__in=list(ids), printed_at__isnull=False)
