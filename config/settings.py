@@ -159,6 +159,8 @@ AX_MAIL_SERVICE = env.text("MAIL_SERVICE")
 AX_MAIL_INBOUND_DOMAIN = env.text("MAIL_INBOUND_DOMAIN")
 # 답장을 보내는 우리 주소(보낸 이 이름은 고객사 이름).
 AX_MAIL_FROM = env.text("MAIL_FROM")
+# 보낸 이 해시(HMAC) 키. 비우면 `SECRET_KEY` 에서 파생한다.
+AX_MAIL_SENDER_HASH_KEY = env.text("MAIL_SENDER_HASH_KEY")
 # 웹훅 다음 단계: 인바운드는 받는 주소 → 테넌트 → 거름 → 건(`intake.mail_in`), 반송·수신 거부는
 # 답장 상태·막힌 주소(`connector.replies`).
 AX_MAIL_HOOKS = {
