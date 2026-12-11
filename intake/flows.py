@@ -6,6 +6,7 @@
 
 - 초안 칸 정의와 검사: `fields`·`kinds`·`card_template`, 확인 때 `Missing`
 - 저장된 초안 그대로 확인(Slack): `confirm_form`·`missing`
+- 거래처(선택): `customer_code`·`customer_named`. 초안은 `save_draft` 로만 저장한다
 - 원문 → 초안: `drafts`
 - 후보 찾기: `cards`(확인할 건에 그릴 값)·`ai_ask`·`ai_found`
 - 어댑터 쓰기 내용과 원래 줄 찾기: `write_sheet`·`write_rows`·`sheets`·`on_snapshot`
@@ -97,6 +98,7 @@ class Confirmed:
     writes: list[str] = field(default_factory=list)
     handoffs: list[HandoffNote] = field(default_factory=list)
     done: list[str] = field(default_factory=list)
+    new_customer: bool = False  # 사본에 아직 없는 거래처 — 넘길 일을 이름으로 잇지 않는다
 
 
 class Missing(Exception):
@@ -193,6 +195,14 @@ class Flow:
             for f in self.fields
             if not str(form.get(f.name, "")).strip()
         ]
+
+    def customer_code(self, draft: Mapping[str, Any]) -> str:
+        """초안에서 정해진 거래처 코드(후보는 아니다). 모르면 빈 글."""
+        return ""
+
+    def customer_named(self, name: str) -> str:
+        """이 흐름의 거래처 사본에 이름이 `name` 인 곳이 하나뿐이면 그 코드, 아니면 빈 글."""
+        return ""
 
     def headline(self, message: Message) -> str:
         """초안 없이 원문만으로 한 줄(버린 건 목록 등). 무슨 건인지(누구·무엇)가 앞에 온다."""
@@ -357,6 +367,22 @@ def for_paste(paste: Paste) -> Flow:
 
 def of(message: Message) -> Flow:
     return for_paste(message.paste)
+
+
+def save_draft(message: Message, update_fields: Sequence[str] | None = None) -> None:
+    """초안을 저장하는 한 곳: 초안에서 낸 거래처 코드를 같이 저장한다.
+
+    `update_fields` 를 주면 그 칸과 초안·거래처 코드만, 없으면 건 전체를 저장한다.
+    """
+    message.customer_code = of(message).customer_code(message.draft)
+    if update_fields is not None:
+        update_fields = [*update_fields, "draft", "customer_code"]
+    message.save(update_fields=update_fields)
+
+
+def customer_named(name: str) -> str:
+    """거래처 사본을 가진 코드 업무에 묻는다. 이름이 정확히 한 곳일 때만 코드."""
+    return next((code for f in _flows.values() if (code := f.customer_named(name))), "")
 
 
 def mail_subject(message: Message) -> str:

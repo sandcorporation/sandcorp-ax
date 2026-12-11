@@ -293,4 +293,5 @@ def confirm(
             flows.HandoffNote(h.to, h.customer, h.text, h.reason) for h in result.state.handoffs
         ],
         done=result.done,
+        new_customer=draft.customer.code == PENDING_CODE,
     )

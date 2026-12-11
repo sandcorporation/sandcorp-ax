@@ -16,7 +16,11 @@ from sandcorp_kit.core.models import Tenant
 from connector.models import ColumnMap, SheetBinding, Snapshot, SnapshotRow
 from orders.models import Customer
 
-BEFORE = [("connector", "0007_header_job"), ("orders", "0001_initial")]
+BEFORE = [
+    ("connector", "0007_header_job"),
+    ("orders", "0001_initial"),
+    ("intake", "0017_proposal_ledger"),
+]
 LONG = "영업 담당자 이름" * 8  # 58자를 넘는 장부 머리
 
 
@@ -268,15 +272,24 @@ def test_rollback_restores_old_columns(
     assert customer(loose) == ("농가", "솔내읍", "배성호")
 
 
-def _customer_columns() -> set[str]:
+def _columns_of(table: str) -> set[str]:
     with connection.cursor() as c:
-        found = connection.introspection.get_table_description(c, "orders_customer")
+        found = connection.introspection.get_table_description(c, table)
     return {col.name for col in found}
+
+
+def _customer_columns() -> set[str]:
+    return _columns_of("orders_customer")
+
+
+def _coded() -> list[bool]:
+    """건·넘길 일에 거래처 코드 칸이 있나."""
+    return ["customer_code" in _columns_of(t) for t in ("intake_message", "intake_handoff")]
 
 
 @pytest.fixture
 def emptied(executor: MigrationExecutor) -> MigrationExecutor:
-    """전체를 적용한 빈 DB 를 `connector.0007`·`orders.0001` 까지 되돌린다."""
+    """전체를 적용한 빈 DB 를 `connector.0007`·`orders.0001`·`intake.0017` 까지 되돌린다."""
     _migrate(executor, BEFORE)
     return executor
 
@@ -284,6 +297,8 @@ def emptied(executor: MigrationExecutor) -> MigrationExecutor:
 def test_empty_database_rolls_back_and_forward(emptied: MigrationExecutor) -> None:
     assert {"kind", "village", "sales"} <= _customer_columns()
     assert not {"extra", "address"} & _customer_columns()
+    assert _coded() == [False, False]
     _migrate(emptied)
+    assert _coded() == [True, True]
     assert {"extra", "address"} <= _customer_columns()
     assert not {"kind", "village", "sales"} & _customer_columns()
