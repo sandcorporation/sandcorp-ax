@@ -1,0 +1,1 @@
+<nav class="ax-seg" aria-label="설정 갈래"><span class="ax-seg-opts"><a class="sc-chip ax-seg-opt" href="{% url 'accounts:members' slug=tenant.slug %}"{% if here == "members" %} aria-current="page"{% endif %}>직원</a><a class="sc-chip ax-seg-opt" href="{% url 'accounts:roles' slug=tenant.slug %}"{% if here == "roles" %} aria-current="page"{% endif %}>관리 역할</a></span></nav>

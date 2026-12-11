@@ -1,0 +1,40 @@
+{% extends "web/app.html" %}
+{% block main %}
+<section class="ax-view" aria-labelledby="cw-h">
+<div class="sc-page-head"><div><h1 id="cw-h" class="sc-page-head-title">{{ flow_def.writes_label }}</h1><p class="sc-page-head-sub">{{ sheet }}</p></div></div>
+{% include "intake/_writes_tabs.html" %}
+{% if opened.head %}<div role="alert" tabindex="-1" data-focus class="sc-alert sc-alert--error ax-alert">{% include "web/_icon.html" with name="warn" %}<span>{{ opened.head }}</span></div>{% endif %}
+<dl class="sc-stat">
+{% for label, tone, n in stats %}<div class="sc-stat-item"><dt class="sc-stat-label">{{ label }}</dt><dd class="sc-stat-value{% if n and tone == 'danger' %} sc-tone-danger{% elif n and tone == 'warning' %} sc-tone-warning{% endif %}">{{ n }}</dd></div>{% endfor %}
+</dl>
+{% if rows %}<ul class="sc-list" aria-label="거래처 쓰기">
+{% for r in rows %}<li class="ax-wrow{% if r.state == 'stopped' %} ax-wrow--danger{% elif r.state == 'applied' %} ax-wrow--dim{% endif %}">
+<article aria-label="{{ r.title }}" tabindex="-1"{% if toast.focus == r.id %} data-focus{% endif %}>
+<div class="ax-wrow-top"><span class="sc-badge sc-badge--{{ r.tone }} ax-dot">{{ r.state.label }}</span><span class="ax-wrow-who">{{ r.name }}</span>{% if r.code %}<span class="ax-mono">{{ r.code }}</span>{% endif %}{% if r.note %}<span class="ax-wrow-meta">{{ r.note }}</span>{% endif %}</div>
+{% if r.why %}<span class="ax-wrow-reason" id="why-{{ r.id }}">{{ r.why }}</span>{% endif %}
+{% if r.orders %}<details class="ax-drop"><summary class="ax-link">묶인 주문 {{ r.orders|length }} · {{ r.orders_state }}</summary><ul class="ax-bound">{% for o in r.orders %}<li><a class="ax-link" href="{{ o.url }}">{{ o.label }}</a></li>{% endfor %}</ul></details>{% endif %}
+{% if opened.proposal == r.id and opened.act == "discard" and r.open and not r.writing %}<form method="post" action="{{ request.path }}" role="alertdialog" aria-labelledby="ask-{{ r.id }}" class="sc-alert sc-alert--error ax-ask">
+{% csrf_token %}<input type="hidden" name="proposal" value="{{ r.id }}">
+<p id="ask-{{ r.id }}" class="sc-alert-title">버리면 묶인 주문 {{ r.orders|length }}건도 버립니다. 되돌릴 수 없습니다.</p>
+<div class="ax-ask-acts">
+<button type="submit" name="action" value="discard" class="sc-btn sc-btn--danger sc-btn--sm" aria-label="{{ r.name }} 버리기">버리기</button>
+<a class="sc-btn sc-btn--secondary sc-btn--sm" href="?back={{ r.discard_spot }}" data-esc data-focus>그대로 두기</a>
+</div>
+</form>
+{% elif opened.proposal == r.id and opened.form and r.open %}<form method="post" action="{{ request.path }}" class="ax-ask" aria-label="{{ r.name }} {{ opened.form.label }}">
+{% csrf_token %}<input type="hidden" name="proposal" value="{{ r.id }}">
+<div class="sc-field"><label class="sc-field-label" for="code-{{ r.id }}">{{ opened.form.field }}</label><input id="code-{{ r.id }}" name="code" class="sc-input ax-mono" maxlength="64" autocomplete="off" data-focus value="{{ opened.code }}"{% if opened.error %} aria-invalid="true" aria-describedby="code-{{ r.id }}-e"{% endif %}>{% if opened.error %}<p class="sc-field-error" id="code-{{ r.id }}-e" role="alert">{{ opened.error }}</p>{% endif %}</div>
+<div class="ax-ask-acts">
+<button type="submit" name="action" value="{{ opened.act }}" class="sc-btn sc-btn--accent sc-btn--sm">{{ opened.form.label }}</button>
+<a class="sc-btn sc-btn--secondary sc-btn--sm" href="?back={{ r.id }}-{{ opened.act }}" data-esc>그만두기</a>
+</div>
+</form>
+{% elif r.open %}<span class="ax-wrow-acts">
+{% for b in r.buttons %}{% if b.act == "resend" %}<form method="post" action="{{ request.path }}" class="ax-inline">{% csrf_token %}<input type="hidden" name="proposal" value="{{ r.id }}"><button type="submit" name="action" value="resend" class="sc-btn sc-btn--secondary sc-btn--sm" aria-label="{{ r.name }} {{ b.label }}">{{ b.label }}</button></form>{% else %}<a class="sc-btn sc-btn--secondary sc-btn--sm" href="?act={{ b.act }}&amp;p={{ r.id }}" aria-label="{{ r.name }} {{ b.label }}"{% if back == b.spot %} data-focus{% endif %}>{{ b.label }}</a>{% endif %}
+{% endfor %}{% if r.writing %}<button type="button" class="sc-btn sc-btn--secondary sc-btn--sm" disabled aria-label="{{ r.name }} 버리기" aria-describedby="why-{{ r.id }}">버리기</button>{% else %}<a class="sc-btn sc-btn--secondary sc-btn--sm" href="?act=discard&amp;p={{ r.id }}" aria-label="{{ r.name }} 버리기"{% if back == r.discard_spot %} data-focus{% endif %}>버리기</a>{% endif %}
+</span>{% endif %}
+</article>
+</li>
+{% endfor %}</ul>{% else %}<section class="ax-empty" aria-labelledby="cw-empty"><h2 id="cw-empty" class="sc-panel-title">거래처 쓰기가 없습니다</h2></section>{% endif %}
+</section>
+{% endblock %}

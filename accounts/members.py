@@ -243,6 +243,32 @@ def refusal(principal: Principal, membership_id: int, action: str) -> str:
     return "이 구성원은 막거나 되살릴 수 없습니다."
 
 
+@dataclass(frozen=True)
+class LedgerStaff:
+    """관리 역할 화면 한 줄."""
+
+    membership_id: int
+    email: str
+    writes_ledger: bool
+
+
+def ledger_staff() -> list[LedgerStaff]:
+    """문맥 테넌트의 들어와 있는 직원과 「거래처 장부 쓰기」 여부. 관리자·소유자는 늘 가지므로
+    없다."""
+    tenant = current_tenant()
+    keys: dict[int, set[str]] = {}
+    assigned = RoleAssignment.objects.filter(membership__tenant=tenant)
+    for membership_id, key in assigned.values_list("membership_id", "role__key"):
+        keys.setdefault(membership_id, set()).add(key)
+    active = Membership.objects.filter(tenant=tenant, status=Membership.Status.ACTIVE)
+    return [
+        LedgerStaff(m.pk, m.user.email, LEDGER_WRITER in held)
+        for m in active.select_related("user").order_by("user__email")
+        if Invite.Role.STAFF in (held := keys.get(m.pk, set()))
+        and not held & {Invite.Role.OWNER, Invite.Role.ADMIN}
+    ]
+
+
 class StaffOnly(Conflict):
     """「거래처 장부 쓰기」는 직원에게만 주고 거둔다 — 관리자·소유자는 늘 가진다."""
 

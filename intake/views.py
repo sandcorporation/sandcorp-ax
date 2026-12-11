@@ -622,6 +622,7 @@ def _writes_page(
         "back": request.GET.get("back", ""),  # 그만두기 뒤 초점이 돌아갈 줄(연 단추)
         "sheet": "메일 답장" if replying else flow.write_label or flow.write_sheet,
         "notice": notice,
+        "writes_tabs": shell.writes_tabs(request, flow),
     }
     return render(request, "intake/writes.html", context, status=status)
 

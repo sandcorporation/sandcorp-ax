@@ -20,6 +20,7 @@ from intake import flows, shell
 from intake.models import Message
 from orders import ai, customers, dispatch, ledger_writes, parser, reference, services
 from orders.models import OrderLine
+from proposals.models import CustomerProposal
 from proposals.services import WRITE_SCOPE
 
 
@@ -233,6 +234,8 @@ class OrderFlow(flows.Flow):
     kind_tones = {"change": "warning", "cancel": "warning"}  # noqa: RUF012
     output = flows.Slot("orders:dispatch", "배차표")
     review = flows.Slot("orders:prices", "단가 확인 필요")
+    extra_writes = flows.Slot("orders:customer_writes", "거래처")
+    extra_writes_scope = WRITE_SCOPE
     card_actions_template = "orders/_card_actions.html"
     sheets = ("customers", "products", services.SHEET)
     write_sheet = services.SHEET
@@ -404,6 +407,9 @@ class OrderFlow(flows.Flow):
             reference.replace_part(sheet, rows)
         if sheet == "customers":  # 기다리던 새 거래처 줄이 보이는가
             ledger_writes.on_copy()
+
+    def extra_writes_count(self) -> int:
+        return CustomerProposal.objects.filter(state__in=customers.WAITING).count()
 
     def review_count(self) -> int:
         return sum(1 for r in services.ledger_rows() if parser.needs_price(r))

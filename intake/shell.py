@@ -74,6 +74,30 @@ def notify(
     request.session[NOTICE_KEY] = {"text": text, "undo": undo, "focus": focus, "reopen": reopen}
 
 
+@dataclass(frozen=True)
+class WritesTab:
+    label: str
+    href: str
+    count: int
+    current: bool
+
+
+def writes_tabs(request: HttpRequest, flow: flows.Flow, *, extra: bool = False) -> list[WritesTab]:
+    """쓰기 상태 화면의 갈래: 업무의 장부와, 권한이 있으면 업무가 따로 쓰는 장부(`extra`).
+    갈래가 하나면 빈 목록."""
+    side = flow.extra_writes
+    if side is None or not can(request, flow.extra_writes_scope):
+        return []
+    open_writes = Write.objects.filter(
+        status__in=writes.OPEN, message__paste__flow=flow.key
+    ).count()
+    side_url = reverse(side.url, kwargs={"slug": current_tenant().slug})
+    return [
+        WritesTab(flow.noun, flow_url("writes", flow), open_writes, not extra),
+        WritesTab(side.label, side_url, flow.extra_writes_count(), extra),
+    ]
+
+
 def helper_state() -> HelperState:
     helper = Helper.objects.first()
     snap = snapshots.last_read()
