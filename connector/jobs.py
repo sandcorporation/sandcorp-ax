@@ -145,6 +145,9 @@ def report(job_id: str, attempt: int, outcome: str, result: dict[str, Any]) -> J
     fields: dict[str, Any] = {"result": result}
     if target != S.OPEN:
         fields["done_at"] = now()
+    elif job.status == S.WRITING:
+        # 쓰다 막혔다 — 일부 줄은 이미 들어갔을 수 있어 다음은 줄 id 로 대조부터
+        fields["payload"] = {**job.payload, "resume": True}
     if not MACHINE.transition(Job.objects, job_id, edge, guard=held(Q(attempts=attempt)), **fields):
         raise NotOwner("집은 기한이 지났거나 이미 끝난 일감이다")
     job.refresh_from_db()

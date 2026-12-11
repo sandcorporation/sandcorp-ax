@@ -168,16 +168,41 @@ def manual_lines() -> set[str]:
     return out
 
 
+_WAIT = {
+    "Busy": "엑셀이 사용 중이라 끝나길 기다리는 중입니다.",
+    "ReadOnly": "엑셀 파일이 읽기 전용으로 열려 있어 쓰지 못하고 기다리는 중입니다.",
+}
+
+
+def _unwritten_prices(write: Write, missing: set[str]) -> str:
+    """못 쓴 줄에 실려 있던 단가 — 손으로 다시 넣을 때 빠뜨리지 않게 이유에 붙인다."""
+    payload = write.job.payload if write.job and isinstance(write.job.payload, dict) else {}
+    named: dict[str, Any] = payload.get("what") or {}
+    found = []
+    for line in payload.get("lines", []):
+        cells = line.get("cells") or {}
+        if line.get("id") in missing and cells.get("price") not in (None, ""):
+            name = named.get(line["id"]) or " ".join(
+                str(x) for x in (cells.get("customer_name"), cells.get("item_raw")) if x
+            )
+            found.append(f"{name or '엑셀 줄'} {int(cells['price']):,}")
+    return f" 못 쓴 단가: {', '.join(found)}." if found else ""
+
+
 def reason(write: Write) -> str:
     """쓰기 상태 줄·카드의 이유 한 줄."""
     result = write.job.result if write.job and isinstance(write.job.result, dict) else {}
     if write.status == W.FAILED:
         return str(result.get("error") or "도우미가 쓰지 못했습니다.")
+    if write.status == W.WAITING:
+        return _WAIT.get(str(result.get("wait") or ""), "")
     if write.status == W.MISMATCH:
         if result.get("duplicate"):
             return "엑셀에 겹친 줄이 있어 쓰지 않았습니다."
         if result.get("missing"):
-            return "엑셀에서 줄을 찾지 못해 쓰지 않았습니다."
+            return "엑셀에서 줄을 찾지 못해 쓰지 않았습니다." + _unwritten_prices(
+                write, {str(x) for x in result["missing"]}
+            )
         return "엑셀 줄이 확인한 값과 다릅니다."
     if write.status == W.MANUAL:
         return "엑셀에 직접 넣음 · 되돌릴 수 없음"

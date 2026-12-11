@@ -99,12 +99,16 @@ def header_values(cells: list[Any]) -> list[str]:
 
 
 def pick_header_row(excel: ExcelPort, tab: str) -> int:
-    """위 10줄 중 빈칸 아닌 글자 칸(숫자·날짜 아님)이 가장 많은 첫 줄. 글자가 없으면 1."""
+    """위 10줄 중 글자 칸(숫자·날짜 아님)이 가장 많은 줄의 60% 이상인 첫 줄. 글자가 없으면 1.
+
+    빈칸이 섞인 머리가 아래 자료 줄보다 글자 칸이 조금 적어도 머리를 고른다."""
 
     def texts(row: int) -> int:
         return sum(1 for v in excel.header(tab, row) if v and not _NOT_TEXT.fullmatch(v))
 
-    return max(range(1, HEADER_SCAN_ROWS + 1), key=texts)
+    counts = {n: texts(n) for n in range(1, HEADER_SCAN_ROWS + 1)}
+    best = max(counts.values())
+    return next(n for n, c in counts.items() if c * 5 >= best * 3)
 
 
 def rows_of(sheet: SheetMap, lines: dict[int, dict[str, Any]]) -> list[Row]:
@@ -221,7 +225,9 @@ class ComExcel:  # pragma: no cover — Windows·Excel 이 있어야 돈다(PR �
         ws = self._book.Worksheets(tab)
         used = ws.UsedRange
         last = min(int(used.Column + used.Columns.Count - 1), MAX_COLUMNS)
-        return header_values([ws.Cells(row, n).Value for n in range(1, last + 1)])
+        got = ws.Range(ws.Cells(row, 1), ws.Cells(row, last)).Value  # COM 한 번으로 줄 전체
+        cells = list(got[0]) if isinstance(got, tuple) else [got]
+        return header_values(cells)
 
     def ready(self) -> None:
         if not self._app.Ready or not self._app.Interactive:

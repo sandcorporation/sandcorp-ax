@@ -13,12 +13,14 @@ from typing import Any
 
 from django.conf import settings
 from openpyxl import load_workbook
+from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.core.errors import Conflict, InvalidArgs, NotFound
 from sandcorp_kit.core.models import Tenant
 
 from axhelper.excel import (
     MAX_COLUMNS,
+    Busy,
     ReadOnly,
     Row,
     SaveFailed,
@@ -29,6 +31,7 @@ from axhelper.excel import (
 )
 from axhelper.server import ServerError
 from connector import api
+from connector.models import Helper as CHelper
 
 
 class Disabled(Exception):
@@ -37,6 +40,9 @@ class Disabled(Exception):
 
 def enabled() -> bool:
     return bool(getattr(settings, "AX_FAKE_HELPER", False))
+
+
+BUSY_SUFFIX = ".busy"
 
 
 class XlsxFile:
@@ -73,6 +79,8 @@ class XlsxFile:
         return header_values([ws.cell(row, n).value for n in range(1, last + 1)])
 
     def ready(self) -> None:
+        if os.path.exists(self.path + BUSY_SUFFIX):  # 검토용: 이 파일을 두면 「엑셀 사용 중」
+            raise Busy
         if not os.access(self.path, os.W_OK):
             raise ReadOnly
 
@@ -104,6 +112,12 @@ class LocalServer:
             raise Disabled("가짜 도우미는 검토 환경에서만 켠다(FAKE_HELPER)")
         self.tenant = tenant
 
+    def _seen(self) -> None:
+        """부를 때마다 「마지막으로 온 때」를 남긴다 — 없으면 「도우미 꺼짐」 띠가 뜬다."""
+        CHelper.objects.update_or_create(
+            defaults={"client_id": "fake", "version": "fake", "seen_at": now()}
+        )
+
     def _call(self, path: str, data: dict[str, Any]) -> dict[str, Any]:
         if path == "jobs/claim":
             return api.do_claim(data)
@@ -124,6 +138,7 @@ class LocalServer:
         body = json.loads(json.dumps(data, ensure_ascii=False, default=str))
         try:
             with with_tenant(self.tenant):
+                self._seen()
                 got = self._call(path, body)
         except NotFound as e:
             raise ServerError(404, str(e).encode()) from e

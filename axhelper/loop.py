@@ -243,7 +243,11 @@ class Helper:
         except (Busy, ReadOnly) as e:
             return "wait", {"wait": type(e).__name__}
         except SaveFailed as e:
-            return "failed", {"error": f"저장 실패: {e}"}
+            log.warning("엑셀 저장 실패: %s", e)  # 운영체제 원문은 로그에만 — 화면에는 사람 말
+            return "failed", {
+                "error": "엑셀 파일을 저장하지 못했습니다. 다른 곳에서 열려 있거나 "
+                "쓸 수 없는 위치는 아닌지 확인하세요."
+            }
         again = {r.id: r for r in self.excel.read(sheet)}
         lines = {}
         for line in payload["lines"]:

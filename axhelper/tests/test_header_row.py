@@ -32,6 +32,11 @@ LINE: dict[str, Any] = {"A": "C001", "B": "박말순", "C": "솔내읍", "D": "0
         ),
         pytest.param({2: HEAD, 11: {**LINE, "E": "비고"}}, 2, id="10줄 아래는 안 본다"),
         pytest.param({}, 1, id="빈 탭"),
+        pytest.param(
+            {1: {"A": "id", "B": "거래처", "D": "전화"}, 2: LINE},
+            1,
+            id="빈칸 머리",
+        ),
     ],
 )
 def test_pick_header_row(lines: dict[int, dict[str, Any]], expected: int) -> None:

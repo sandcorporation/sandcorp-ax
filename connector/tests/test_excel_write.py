@@ -16,10 +16,11 @@ from sandcorp_kit.core.clock import FixedClock, use_clock
 from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat
-from axhelper.excel import FakeExcel, SheetMap
+from axhelper.excel import Busy, FakeExcel, SheetMap
 from axhelper.loop import Helper
-from connector import snapshots
-from connector.fake_helper import Disabled, LocalServer
+from connector import jobs, snapshots
+from connector.fake_helper import Disabled, LocalServer, XlsxFile
+from connector.models import Helper as HelperRow
 from connector.models import Job, SnapshotRow, Write
 from connector.testing import bind, job_of
 from intake.models import LedgerEntry, Message
@@ -215,12 +216,15 @@ def test_busy_waits_save_failure_is_not_done(two_tenants: tuple[Seat, Seat]) -> 
         excel.busy = True
         helper.tick()
         assert (excel.puts, job_of(_write(a)).status, _write(a).status) == (0, "open", "waiting")
+        assert "끝나길 기다리는 중" in _writes(a)  # 대기에 까닭이 보인다
         excel.busy, excel.read_only = False, True
         helper.tick()
         assert (excel.puts, _write(a).status) == (0, "waiting")
+        assert "읽기 전용" in _writes(a)
         excel.read_only, excel.save_fails = False, True
         helper.tick()
     assert _write(a).status == "failed" and _actions(a) == ["write_failed"]
+    assert "저장하지 못했습니다" in _writes(a) and "Errno" not in _writes(a)
     with with_tenant(a.tenant):  # 채운 id 를 저장하지 못했으니 사본에 싣지 않는다
         assert SnapshotRow.objects.get(row=2).key == ""
 
@@ -233,6 +237,53 @@ def test_busy_waits_save_failure_is_not_done(two_tenants: tuple[Seat, Seat]) -> 
         assert helper.tick() == 1
     assert _write(a).status == "done"
     assert _actions(a) == ["write_failed", "write_resent", "write_done"]
+
+
+def test_busy_mid_write_then_retry_is_not_mismatch(two_tenants: tuple[Seat, Seat]) -> None:
+    """새 줄을 몇 줄 넣다 바빠져 멈춘 일감이 다시 와도 이미 들어간 줄을 불일치로 보지 않는다."""
+    a, _ = two_tenants
+    excel = _book()
+    helper = _helper(a, excel)
+    with with_tenant(a.tenant):
+        lines = [
+            {"id": f"N{i}", "new_only": True, "cells": {"customer_name": f"새{i}", "code": "F01"}}
+            for i in (1, 2)
+        ]
+        jobs.create(Job.Kind.WRITE, {"sheet": "orders", "lines": lines})
+    put = excel.put
+
+    def busy_after_first(sheet: SheetMap, row: int, cells: dict[str, Any]) -> None:
+        put(sheet, row, cells)
+        excel.busy = True  # 첫 줄을 넣자마자 바빠진다
+
+    excel.put = busy_after_first  # type: ignore[method-assign]
+    with use_clock(FixedClock(T0 + timedelta(minutes=1))):
+        helper.tick()
+        assert excel.puts == 1
+        excel.busy = False
+        excel.put = put  # type: ignore[method-assign]
+        helper.tick()
+    with with_tenant(a.tenant):
+        job = Job.objects.get()
+    assert job.status == "done" and job.result["lines"]["N1"]["match"]
+    assert excel.puts == 2  # 들어간 N1 은 대조만, N2 만 새로 넣는다
+
+
+def test_fake_helper_is_seen_and_can_be_busy(
+    two_tenants: tuple[Seat, Seat], tmp_path: Path
+) -> None:
+    a, _ = two_tenants
+    book = Workbook()
+    book.save(tmp_path / "orders.xlsx")
+    with with_tenant(a.tenant):
+        assert not HelperRow.objects.exists()
+    server = LocalServer(a.tenant)
+    server.post("jobs/claim", {})
+    with with_tenant(a.tenant):
+        assert HelperRow.objects.count() == 1  # 도우미 꺼짐 띠가 뜨지 않는다
+    (tmp_path / "orders.xlsx.busy").touch()
+    with XlsxFile(str(tmp_path / "orders.xlsx")) as file, pytest.raises(Busy):
+        file.ready()
 
 
 def test_fake_helper_writes_xlsx_and_is_off_in_production(
