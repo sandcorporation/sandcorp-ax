@@ -380,3 +380,30 @@ def test_keyboard_opens_held_case_from_handoffs_with_focus_on_title(
     page.goto(staff.url("handoffs/"))
     _press(page, page.get_by_role("link", name="1번 선우길"))
     expect(page.get_by_role("heading", level=2, name="1번선우길")).to_be_focused()
+
+
+def _height(box: Locator) -> float:
+    return float(box.evaluate("(e) => e.getBoundingClientRect().height"))
+
+
+def test_paste_box_is_one_line_until_clicked_or_focused(
+    page: Page, live_server: LiveServer, staff: Seat
+) -> None:
+    _login(page, live_server, staff)
+    page.goto(staff.url())
+    box = page.get_by_role("textbox", name="받은 글 붙여넣기")
+    one_line = _height(box)
+    assert one_line < 60
+
+    box.click()  # 마우스
+    assert _height(box) > one_line
+    page.get_by_role("button", name="건별로 나누기").focus()
+    box.fill("")
+    page.keyboard.press("Tab")
+    assert _height(box) == one_line
+
+    page.keyboard.press("Shift+Tab")  # 키보드
+    assert _height(box) > one_line
+    page.keyboard.insert_text(BATCH)
+    page.keyboard.press("Tab")
+    assert _height(box) > one_line

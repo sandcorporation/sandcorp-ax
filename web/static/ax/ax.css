@@ -393,3 +393,37 @@ a.sc-chip.ax-seg-opt{text-decoration:none}
 .ax-home-in{justify-content:flex-start;padding:var(--space-5) var(--space-4)}
 }
 .ax-tl .ax-ic{transform:rotate(-90deg);color:var(--color-muted)}
+
+/* 확인함·건 하나 — 숫자 띠, 붙여넣기 한 줄, 단추 줄 고정, 진행 띠, 원문·답장 나란히 */
+.ax-head-stats{flex:0 1 auto;min-width:min(100%,16rem)}
+.ax-head-stats .ax-stat{min-width:5rem}
+.ax-head-stats .ax-stat-label,.ax-head-stats .ax-stat-value{margin:0}
+.ax-paste-in{resize:vertical}
+@media (scripting:enabled){
+.ax-paste .ax-paste-in{height:2.75rem;min-height:2.75rem;overflow:hidden}
+.ax-paste .ax-paste-in:focus,.ax-paste .ax-paste-in:not(:placeholder-shown),.ax-paste .ax-paste-in[aria-invalid="true"]{height:6.5rem;overflow:auto}
+}
+.ax-rows li.ax-rule--warn,.ax-rows li.ax-rule--danger{position:relative;box-shadow:none}
+.ax-rows li.ax-rule--warn::after,.ax-rows li.ax-rule--danger::after{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--color-warning);pointer-events:none}
+.ax-rows li.ax-rule--danger::after{background:var(--color-danger)}
+.ax-detail .ax-actions{position:sticky;bottom:0;z-index:2;margin-top:auto;padding-bottom:var(--space-3);background:var(--color-canvas)}
+.ax-actions .ax-push{border-color:var(--color-danger)}
+.ax-steps{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin:0;padding:0;list-style:none;border:1px solid var(--color-line);border-radius:var(--radius);background:var(--color-canvas)}
+.ax-step{position:relative;display:flex;flex-direction:column;gap:2px;min-width:0;padding:var(--space-3) 14px}
+.ax-step+.ax-step{border-left:1px solid var(--color-line)}
+.ax-step-k{font-size:var(--text-xs);color:var(--color-muted)}
+.ax-step-v{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-weight:600;color:var(--color-ink)}
+.ax-step--none .ax-step-v{font-weight:400;color:var(--color-muted)}
+.ax-step--done::after,.ax-step--wait::after{content:"";position:absolute;left:0;right:0;bottom:0;height:3px;background:var(--color-success)}
+.ax-step--wait::after{background:var(--color-warning)}
+.ax-step[aria-current="step"] .ax-step-k{color:var(--color-ink);font-weight:600}
+.ax-two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr));gap:var(--space-4);align-items:start}
+.ax-src--ok{border-left-color:var(--color-success)}
+@media (max-width:720px){
+.ax-head-stats{flex:1 1 100%}
+.ax-head-stats .ax-stat{flex:1 1 0;min-width:0}
+.ax-detail .ax-actions{bottom:calc(3.5rem + env(safe-area-inset-bottom,0px))}
+.ax-steps{grid-template-columns:repeat(2,minmax(0,1fr))}
+.ax-step:nth-child(3){border-left:0}
+.ax-step:nth-child(n+3){border-top:1px solid var(--color-line)}
+}
