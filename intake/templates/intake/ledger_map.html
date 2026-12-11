@@ -28,11 +28,11 @@
 <ul class="sc-panel-section lm-rows" aria-label="{{ s.binding.tab }} 칸">{% for r in s.rows %}
 <li class="lm-row"><div class="lm-cell"><span class="sc-field-label">장부 머리</span><span class="lm-name">{{ r.header }} <span class="ax-mono ax-muted">{{ r.column }}열</span></span></div>
 <div class="lm-cell"><span class="sc-field-label">모형 칸</span><span class="lm-name">{{ r.field_label|default:"맞추지 않음" }}</span></div>
-{% if s.takes_extra %}<div class="lm-cell" data-role-cell><span class="sc-field-label">역할</span><span>{% if r.role_label %}<span class="sc-badge sc-badge--info">{{ r.role_label }}</span>{% endif %}</span></div>{% endif %}
+{% if r.role_label %}<div class="lm-cell" data-role-cell><span class="sc-field-label">역할</span><span><span class="sc-badge sc-badge--info">{{ r.role_label }}</span></span></div>{% endif %}
 <div class="lm-cell"><span class="sc-field-label">출처</span><span>{% if r.source_label %}<span class="sc-badge sc-badge--neutral">{{ r.source_label }}</span>{% endif %}</span></div></li>{% endfor %}
 </ul>
 </section>{% endfor %}
-{% if sections %}<div class="ax-acts lm-foot"><button type="submit" name="action" value="confirm" class="sc-btn sc-btn--accent">확인</button><span class="ax-muted">제안 판 <span class="ax-mono">{{ next_version }}</span></span></div>{% endif %}
+{% if sections %}<div class="ax-acts lm-foot"><button type="submit" name="action" value="confirm" class="sc-btn sc-btn--accent">확인</button><span class="ax-muted">제안 판 <span class="ax-mono" data-version data-this="{{ this_version }}"{% if next_version == this_version %} data-same{% endif %}>{{ next_version }}</span></span></div>{% endif %}
 </form>
 {{ model|json_script:"lm-model" }}
 {% endblock %}

@@ -244,10 +244,33 @@ function ledgerExtra(select) {
   row.querySelector("[data-extra-name]").hidden = !extra;
 }
 
+// 확인 전 판 번호 — 확인된 맞춤과 같게 읽으면 지금 판(역할만 바꿀 때), 칸을 바꾸면 다음 판.
+function ledgerSignature(form) {
+  const parts = [];
+  for (const el of form.querySelectorAll("select, input")) {
+    if (el.name && !el.name.startsWith("role_") && el.name !== "action") parts.push(el.name + "=" + el.value);
+  }
+  return parts.join("&");
+}
+
+function ledgerVersion(form) {
+  const shown = form.querySelector("[data-version][data-same]");
+  if (!shown) return;
+  form.ledgerBase ??= ledgerSignature(form);
+  const now = Number(shown.dataset.this);
+  shown.textContent = ledgerSignature(form) === form.ledgerBase ? now : now + 1;
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  const form = document.querySelector("form[data-ledger-map]");
+  if (form) form.ledgerBase = ledgerSignature(form);
+});
+
 document.addEventListener("change", async (event) => {
   const input = event.target;
   const form = input.form;
   if (!form || !form.hasAttribute("data-ledger-map")) return;
+  queueMicrotask(() => ledgerVersion(form));
   const sheet = input.closest("[data-sheet]");
   if (input.hasAttribute("data-kind")) {
     const fields = JSON.parse(document.getElementById("lm-model").textContent)[input.value] || [];
