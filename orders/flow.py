@@ -18,7 +18,7 @@ from axhelper.loop import norm
 from connector import snapshots, writes
 from intake import flows, shell
 from intake.models import Message
-from orders import ai, customers, dispatch, parser, reference, services
+from orders import ai, customers, dispatch, ledger_writes, parser, reference, services
 from orders.models import OrderLine
 from proposals.services import WRITE_SCOPE
 
@@ -402,6 +402,8 @@ class OrderFlow(flows.Flow):
     def on_snapshot(self, sheet: str, rows: list[dict[str, Any]]) -> None:
         if sheet in ("customers", "products"):
             reference.replace_part(sheet, rows)
+        if sheet == "customers":  # 기다리던 새 거래처 줄이 보이는가
+            ledger_writes.on_copy()
 
     def review_count(self) -> int:
         return sum(1 for r in services.ledger_rows() if parser.needs_price(r))

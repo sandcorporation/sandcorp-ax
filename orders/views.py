@@ -17,15 +17,14 @@ from connector import snapshots
 from intake import flows, shell
 from intake import views as intake_views
 from intake.models import Message, Printout
-from orders import customers, dispatch
+from orders import customers, dispatch, ledger_writes
 from orders import prices as order_prices
 from orders.models import Customer
 from proposals.services import CONFIRM_SCOPE, WRITE_SCOPE
-from proposals.transitions import Refusal, Rejected
+from proposals.transitions import Refusal, Rejected, State
 
 # 「같음」 단추들 → 고른 거래처 코드가 담긴 칸
 MATCH_STEPS = {"same": "candidate", "other": "other", "sameas": "same_code"}
-WRITE_NOT_READY = "장부에 쓰기는 아직 할 수 없습니다"
 
 
 @member_page("intake.confirm")
@@ -83,12 +82,16 @@ def customer(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
         return refuse(customers.Form(head="거래처 장부 쓰기 권한 없음"), 403)
     if step == "write" and not customers.has_helper():
         return refuse(customers.Form(head="도우미 없음", posted=values), 409)
-    if errors := customers.check_fields(proposal.pk, values):
+    # 이미 넘어간 제안은 칸을 보지 않는다 — 전이가 「이미 …」로 답한다.
+    if proposal.state in (State.PROPOSED, State.DRAFT) and (
+        errors := customers.check_fields(proposal.pk, values)
+    ):
         return refuse(customers.Form(errors, posted=values), 400)
-    if step == "write":  # 쓰기 일감(#222)이 붙기 전에는 상태를 바꾸지 않는다
-        return refuse(customers.Form(head=WRITE_NOT_READY, posted=values), 409)
-    if result := customers.register_later(proposal.pk, values, by=by, scopes=scopes):
+    send = ledger_writes.write if step == "write" else ledger_writes.register_later
+    if result := send(proposal.pk, values, by=by, scopes=scopes):
         return rejected(result, values)
+    if step == "write":
+        return done(f"코드 {values['code']} 를 장부에 쓰는 중입니다.")
     return done(f"코드 {values['code']} 가 장부에 보이면 맞춥니다.")
 
 

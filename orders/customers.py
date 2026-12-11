@@ -4,7 +4,8 @@
 초안)을 전이(`proposals.services.apply`)한 뒤 묶인 주문을 따라가게 한다. 갈래는 `orders.judge`.
 
 묶인 주문이 확인될 때 제안이 아직 반영 전(`WAITING`)이면 확인 줄만 남기고 장부 쓰기는 미룬다.
-거래처 코드가 정해지면 `release` 가 확인한 줄에 코드를 채우고 그때 쓴다.
+거래처 코드가 정해지면 `release` 가 확인한 줄에 코드를 채우고 그때 쓴다. 거래처를 장부에 넣고
+반영을 기다리는 일은 `orders.ledger_writes`.
 """
 
 from __future__ import annotations
@@ -167,7 +168,7 @@ def restored(message: Message) -> None:
 # ── 사람의 판단 ──────────────────────────────────────────────────────────────────────────
 
 
-def _linked(proposal: CustomerProposal) -> list[Message]:
+def linked(proposal: CustomerProposal) -> list[Message]:
     ids = ProposalMessage.objects.filter(proposal=proposal).values("message_id")
     return list(
         Message.objects.select_for_update(of=("self",))
@@ -181,7 +182,7 @@ def release(proposal: CustomerProposal, code: str, name: str) -> None:
     """거래처 코드가 정해졌다: 확인 전 주문은 그 코드를 고른 상태로, 확인해 둔 주문은 줄에 코드를
     채우고 미뤄 둔 장부 쓰기를 만든다. 부른 쪽 트랜잭션에서 돈다."""
     ref, rows = reference.current(), services.ledger_rows()
-    for message in _linked(proposal):
+    for message in linked(proposal):
         held = _held(message)
         if message.state not in Message.OPEN and not held.exists():
             continue  # 버렸거나, 거래처를 기다리지 않고 끝난 건
@@ -225,27 +226,8 @@ def new(proposal_id: str, *, by: AbstractBaseUser, scopes: Collection[str]) -> R
     if "code" not in proposal.draft:
         proposal.draft = {**proposal.draft, "code": proposals.propose_code()}
         proposal.save(update_fields=["draft"])
-    for message in _linked(proposal):
+    for message in linked(proposal):
         card_changed(message)
-    return None
-
-
-@transaction.atomic
-def register_later(
-    proposal_id: str,
-    fields: Mapping[str, str],
-    *,
-    by: AbstractBaseUser,
-    scopes: Collection[str],
-) -> Rejected | None:
-    """등록 뒤 다시 맞추기: 사람이 장부에 넣을 코드를 기다린다."""
-    proposal, result = proposals.apply(
-        proposal_id, Event.REGISTER_LATER, by=by, scopes=scopes, code=fields.get("code", "")
-    )
-    if isinstance(result, Rejected):
-        return result
-    proposal.draft = {**proposal.draft, **fields}
-    proposal.save(update_fields=["draft"])
     return None
 
 
@@ -255,7 +237,7 @@ def discard(proposal_id: str, *, by: AbstractBaseUser, scopes: Collection[str]) 
     proposal, result = proposals.apply(proposal_id, Event.DISCARD, by=by, scopes=scopes)
     if isinstance(result, Rejected):
         return result
-    for message in _linked(proposal):
+    for message in linked(proposal):
         waited, _ = _held(message).delete()
         if message.state in Message.OPEN or waited:
             intake_services.drop(message.pk, by)

@@ -17,14 +17,24 @@ from sandcorp_kit.audit.record import record_change
 from sandcorp_kit.auth.social import SocialProfile
 from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import current_tenant, with_tenant
-from sandcorp_kit.core.errors import NotFound
+from sandcorp_kit.core.errors import Conflict, NotFound
 from sandcorp_kit.core.models import Membership, Tenant
 from sandcorp_kit.core.principal import Principal
+from sandcorp_kit.perm.check import require
 from sandcorp_kit.perm.models import Role, RoleAssignment
-from sandcorp_kit.perm.roles import disable_membership, enable_membership, find_membership
+from sandcorp_kit.perm.roles import (
+    assign_role,
+    disable_membership,
+    enable_membership,
+    find_membership,
+    role_keys,
+    unassign_role,
+)
 
 from accounts import mailing
 from accounts.models import Invite, expiry_cutoff
+
+LEDGER_WRITER = "ledger_writer"  # 직원에게 덧붙이는 「거래처 장부 쓰기」 역할
 
 
 def operator_emails() -> frozenset[str]:
@@ -233,6 +243,23 @@ def refusal(principal: Principal, membership_id: int, action: str) -> str:
     return "이 구성원은 막거나 되살릴 수 없습니다."
 
 
+class StaffOnly(Conflict):
+    """「거래처 장부 쓰기」는 직원에게만 주고 거둔다 — 관리자·소유자는 늘 가진다."""
+
+    code = "ledger_writer_staff_only"
+
+
+@transaction.atomic
+def set_ledger_writer(principal: Principal, membership_id: int, allowed: bool) -> None:
+    """직원에게 「거래처 장부 쓰기」를 주거나 거둔다(`member.manage`, 다른 테넌트는 404)."""
+    require(principal, "member.manage")
+    held = set(role_keys(find_membership(membership_id)))
+    if Invite.Role.STAFF not in held or held & {Invite.Role.OWNER, Invite.Role.ADMIN}:
+        raise StaffOnly("관리자·소유자는 늘 가집니다. 직원에게만 주고 거둡니다.")
+    change = assign_role if allowed else unassign_role
+    change(principal, membership_id, LEDGER_WRITER)
+
+
 def _not_invited(membership_id: int) -> None:
     """초대 중인 멤버십은 막기·되살리기 대상이 아니다(초대 취소 길로) — 없는 것과 같다(404).
 
@@ -294,7 +321,12 @@ def roster(me: int | None = None) -> list[Row]:
     """
     tenant = current_tenant()
     rows = Membership.objects.filter(tenant=tenant).select_related("user").order_by("user__email")
-    assigned = RoleAssignment.objects.filter(membership__tenant=tenant).select_related("role")
+    # 덧붙인 「거래처 장부 쓰기」는 구성원의 역할 이름이 아니다.
+    assigned = (
+        RoleAssignment.objects.filter(membership__tenant=tenant)
+        .exclude(role__key=LEDGER_WRITER)
+        .select_related("role")
+    )
     roles = {a.membership_id: a.role.name for a in assigned}
     owners = {a.membership_id for a in assigned if a.role.key == Invite.Role.OWNER}
     viewer_owner = any(m.user_id == me and m.pk in owners for m in rows)

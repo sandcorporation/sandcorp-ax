@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from django.contrib.auth.base_user import AbstractBaseUser
@@ -96,10 +96,21 @@ ON_JOB = {
 }
 
 
+# 건(`Write`)이 아닌 것이 일감을 든 쪽(새 거래처 제안)이 걸어 두는 함수.
+FOLLOWERS: list[Callable[[Job], None]] = []
+
+
+def on_job_end(hook: Callable[[Job], None]) -> None:
+    FOLLOWERS.append(hook)
+
+
 def follow(job: Job) -> None:
-    """쓰기 일감이 끝났을 때 건의 쓰기 상태를 따라 바꾸고 원장에 남긴다."""
+    """쓰기 일감이 끝났을 때: 일감을 든 쪽에 알리고, 건의 쓰기면 상태를 따라 바꾸고 원장에 남긴다.
+    부른 쪽(`do_result`) 트랜잭션에서 돈다."""
     if job.status not in ON_JOB:
         return
+    for hook in FOLLOWERS:
+        hook(job)
     status, action = ON_JOB[Job.Status(job.status)]
     write = Write.objects.select_for_update().filter(job=job, status=W.WAITING).first()
     if write is None:

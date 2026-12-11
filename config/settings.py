@@ -139,6 +139,8 @@ ROLES = {
         ],
     },
     "staff": {"name": "직원", "scopes": ["intake.*"]},
+    # 직원에게 따로 주고 거두는 역할. 관리자·소유자는 자기 역할에 이 스코프가 있어 거둘 수 없다.
+    "ledger_writer": {"name": "거래처 장부 쓰기", "scopes": ["ledger_customer.write"]},
     # 연결 도우미 기계 자격(사람 아님). 도우미 끝점만.
     "helper": {"name": "연결 도우미", "scopes": ["helper.run"]},
 }
