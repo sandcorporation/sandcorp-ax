@@ -34,8 +34,9 @@ from sandcorp_kit.mailbox.testing import RECORDED, FakeProviders
 from accounts.testing import Seat, seat
 from connector import replies
 from connector.models import Write
+from intake.mail_settings import REPLY_TO_HINT
 from intake.models import FlowDef, FlowSettings, MailHead, Message
-from intake.tests.mailbox_kit import ASK, HELP, INBOX, PAGE, SALES, go
+from intake.tests.mailbox_kit import ASK, FLOW, HELP, INBOX, PAGE, SALES, go
 from intake.tests.test_mailbox_in import CUSTOMER, KEY, T0, _flow, _heads, _linked, _poll, _put
 from mailgate.models import FakeSent
 from mailgate.reply import CUT_REASON, LOST
@@ -146,6 +147,13 @@ def test_scenario_6_same_connection_replies_in_same_thread(admin: Seat, server: 
     assert box["conversationId"] == received["conversationId"]  # 같은 스레드
     assert _write(admin).status == "sent"
     assert f'보낸 계정 <span class="ax-mono">{HELP.mail} · Outlook</span>' in _page(admin)
+    # 연결 계정으로 보내도 Reply-To 줄은 우리 발송 주소일 때와 같은 말(#195)
+    panel = admin.client.get(admin.url(FLOW)).content.decode()
+    assert (
+        f'<dt>보낸 계정</dt><dd><span class="ax-mono">{HELP.mail} · Outlook</span></dd>'
+        f'<dt>Reply-To</dt><dd><span class="ax-mono">{HELP.mail}</span>'
+        f'<span class="sc-field-hint">{REPLY_TO_HINT}</span></dd>'
+    ) in panel
 
 
 def test_scenario_7_forwarded_case_is_new_mail_with_thread_headers(
@@ -202,6 +210,31 @@ def test_scenarios_10_11_reconnect_needed_retries_then_resumes(
     page = _page(admin)
     assert f'보낸 계정 <span class="ax-mono">{HELP.mail} · Outlook</span>' in page
     assert "보낼 계정" not in page
+    # 확인한 때와 실제로 나간 때가 한 줄에(#196) — 오늘이면 시각만
+    assert '확인 <span class="ax-mono">10:00</span>' in page
+    assert '· 나감 <span class="ax-mono">10:06</span></span>' in page
+
+
+def test_reply_sent_a_day_late_reads_both_days(admin: Seat, server: FakeServer) -> None:
+    """끊김으로 하루 넘게 대기하다 나간 답장 — 확인한 날짜·시각과 나간 시각이 함께 보이고, 줄
+    제목(동작 뒤 초점 자리)의 설명에 그 줄이 들어간다(#196)."""
+    fakes = server.fakes
+    line, m = _ready(admin, fakes)
+    _confirm(admin, m)
+    fakes.tamper.update(send_status=403, graph_code="ErrorAccessDenied")
+    _work()
+    with with_tenant(admin.tenant):
+        MailConnection.objects.filter(pk=line.pk).update(status="connected", access_token="")
+    _tick(24 * 60 + 1)
+    _work()
+    write = _write(admin)
+    assert write.status == "sent"
+    page = _page(admin)
+    at = f"w-{write.message_id}-at"
+    assert f'tabindex="-1" aria-describedby="{at}"' in page
+    meta = f'<span class="ax-wrow-meta" id="{at}">확인 <span class="ax-mono">12월 10일 10:00</span>'
+    assert meta in page
+    assert '· 나감 <span class="ax-mono">10:01</span></span>' in page
 
 
 def test_reconnect_success_sends_waiting_reply_right_away(admin: Seat, server: FakeServer) -> None:

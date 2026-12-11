@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from django import forms
 from django.db import transaction
@@ -435,6 +435,17 @@ class WriteRow:
     acts: frozenset[str] = frozenset()  # 메일 답장 단추(`_reply_acts`)
     sender: str = ""  # 메일 답장의 보낸 계정(판에 적힌 길)
     was: str = ""  # 메일 답장 주소를 고쳤으면 고치기 전 주소(확인한 건의 고객 메일)
+    sent_at: datetime | None = None  # 메일 답장이 실제로 나간 때(#196)
+
+    @property
+    def decided(self) -> str:
+        """확인한 때 — 오늘이면 시각, 아니면 날짜와 시각."""
+        return _when(self.write.message.decided_at)
+
+    @property
+    def sent(self) -> str:
+        """답장이 나간 때 — 확인한 때와 같은 꼴(#196). 안 나갔으면 빈 값."""
+        return _when(self.sent_at) if self.sent_at else ""
 
     @property
     def sender_label(self) -> str:
@@ -450,6 +461,16 @@ class WriteRow:
     def can_act(self) -> bool:
         excel = self.write.target == Write.Target.EXCEL
         return excel and self.state in ("failed", "mismatch", "waiting")
+
+
+def _when(at: datetime | None) -> str:
+    """줄의 때 — 오늘이면 「H:i」, 아니면 「n월 j일 H:i」."""
+    if at is None:
+        return ""
+    local = timezone.localtime(at)
+    if local.date() == timezone.localdate(now()):
+        return f"{local:%H:%M}"
+    return f"{local.month}월 {local.day}일 {local:%H:%M}"
 
 
 # 쓰기 상태 순서: 손쓸 것부터.
@@ -562,7 +583,7 @@ def _writes_page(
             continue
         label, tone = states[state]
         card = flows.Card(w.message, w.message.draft)
-        name, acts, sender, was = flow.title(card), frozenset[str](), "", ""
+        name, acts, sender, was, sent_at = flow.title(card), frozenset[str](), "", "", None
         if replying:
             reply = w.reply
             name = reply.to  # 줄 제목은 답장이 실제로 간(가려는) 받는 이 — 원문 보낸 이가 아니다
@@ -570,8 +591,10 @@ def _writes_page(
             sender = mail_settings.reply_sender(reply.route, reply.account, reply.connection_id)
             first = flow.reply(w.message)[0] if isinstance(flow, ConfigFlow) else ""
             was = first if first and first.lower() != reply.to.lower() else ""
+            sent_at = reply.sent_at
+        summary = flow.summary(card)
         rows.append(
-            WriteRow(w, state, label, tone, name, flow.summary(card), _reason(w), acts, sender, was)
+            WriteRow(w, state, label, tone, name, summary, _reason(w), acts, sender, was, sent_at)
         )
     rows.sort(key=lambda r: order.index(r.state))
     stats = [

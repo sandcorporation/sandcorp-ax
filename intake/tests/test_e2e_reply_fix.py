@@ -19,6 +19,7 @@ from intake.tests.test_mail_in import CUSTOMER, FIELDS, KEY, _inquiry, _staff
 from mailgate import inbound
 from mailgate.models import FakeFault
 
+AT = r"(\d+월 \d+일 )?\d\d:\d\d"  # 줄의 때 — 오늘이 아니면 날짜가 붙는다
 pytestmark = [pytest.mark.e2e, pytest.mark.timeout(3, func_only=True)]
 
 
@@ -138,7 +139,10 @@ def test_mark_sent_focuses_row_with_result_as_description(
     page.keyboard.press("Enter")
     row = page.get_by_text(f"받는 이 {CUSTOMER}", exact=True)
     expect(row).to_be_focused()
-    expect(row).to_have_accessible_description(re.compile(f"{CUSTOMER} 직접 보냄으로 표시했습니다"))
+    # 결과 알림 뒤로 그 줄의 확인한 때·나간 때가 이어 읽힌다(#196)
+    expect(row).to_have_accessible_description(
+        re.compile(rf"{re.escape(CUSTOMER)} 직접 보냄으로 표시했습니다\. 확인 {AT} .+ · 나감 {AT}$")
+    )
 
 
 @pytest.fixture
