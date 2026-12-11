@@ -10,6 +10,7 @@ from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from django.urls import reverse
 from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.core.models import Tenant
+from sandcorp_kit.slack.models import SlackInstallation
 
 from intake import shell
 from intake.flow_settings import FOCUS
@@ -27,20 +28,53 @@ REFUSED = {
 SLACK_ERROR = "Slack이 연결을 끝내지 못했습니다. 다시 연결하세요."
 
 
+NOT_STARTED = "연결을 시작한 기록이 없습니다. 흐름 설정에서 Slack을 다시 연결하세요."
+
+
+def _connected(slug: str) -> SlackInstallation | None:
+    tenant = Tenant.objects.filter(slug=slug).first()
+    if tenant is None:
+        return None
+    with with_tenant(tenant):
+        return SlackInstallation.objects.filter(
+            live_tenant_id=tenant.pk, status=SlackInstallation.Status.CONNECTED
+        ).first()
+
+
+def _which(started: list[str], connected: bool) -> str:
+    """돌아온 요청이 시작한 테넌트: 연결됐다면 설치가 가장 최근에 끝난 쪽, 아니면 마지막 시작."""
+    if connected:
+        done = [(row.installed_at, slug) for slug in started if (row := _connected(slug))]
+        if done:
+            return max(done)[1]
+    return started[-1]
+
+
 def back(request: HttpRequest) -> HttpResponse:
-    slug = request.session.pop(BACK_KEY, "")
-    tenant = Tenant.objects.filter(slug=slug).first() if slug else None
-    if tenant is None or not request.user.is_authenticated:
+    if not request.user.is_authenticated:
         return HttpResponseRedirect("/", status=303)
-    if request.GET.get("slack") == "connected":
+    started = [str(x) for x in request.session.get(BACK_KEY, [])]
+    if not started:
+        shell.notify(request, NOT_STARTED)
+        return HttpResponseRedirect("/", status=303)
+    slug = _which(started, request.GET.get("slack") == "connected")
+    request.session[BACK_KEY] = [x for x in started if x != slug]
+    tenant = Tenant.objects.filter(slug=slug).first()
+    if tenant is None:
+        shell.notify(request, NOT_STARTED)
+        return HttpResponseRedirect("/", status=303)
+    if request.GET.get("slack") == "error":
+        text = REFUSED.get(request.GET.get("reason", ""), SLACK_ERROR)
+    elif _connected(slug) is None:  # 질의가 아니라 설치 줄이 말한다
+        text = SLACK_ERROR
+    else:
+        text = CONNECTED
         with with_tenant(tenant):
             channels = SlackChannels.current()
             channels.connected_by = request.user
             channels.save()
             cards.post_backlog()  # 끊긴 동안 온 확인 대기 건
-        shell.notify(request, CONNECTED, focus=FOCUS)
-    else:
-        shell.notify(request, REFUSED.get(request.GET.get("reason", ""), SLACK_ERROR), focus=FOCUS)
+    shell.notify(request, text, focus=FOCUS)
     return HttpResponseRedirect(
         reverse("intake:flow_settings", kwargs={"slug": tenant.slug}), status=303
     )

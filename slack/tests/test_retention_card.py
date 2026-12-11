@@ -75,7 +75,7 @@ def _unfixed_row(who: Seat) -> str:
     ops = Client()
     ops.force_login(user)
     page = ops.get(f"/ops/tenants/{who.tenant.slug}/flow/").content.decode()
-    start = page.index("Slack 카드 고치기 실패")
+    start = page.index("Slack 카드 다시 그리기 실패")
     return page[start : page.index("</dd>", start)]
 
 

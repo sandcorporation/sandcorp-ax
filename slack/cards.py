@@ -11,10 +11,10 @@
 - `scrub`(갈고리 `on_case_purged`): 보관 기한이 지나 비운 건의 올린 카드를 「보관 기간이 지나 내용을
   지웠습니다」로 고친다(`render_case` 가 기한 지난 메일 건은 그 꼴로 그린다). 연결이 끊겨도 다시
   그리기 줄을 쌓는다 — kit 가 재시도하고 끝내 못 고치면 dead(운영자 화면
-  「Slack 카드 고치기 실패」).
+  「Slack 카드 다시 그리기 실패」).
   카드가 없거나 이미 그 꼴인 카드는 부르지 않는다.
 - `post_limit`(갈고리 `on_ai_limit`): AI 월 사용 80%·100% 를 관리자 채널에 달마다 각 한 번.
-  카드 대상 id 가 `<달>:<퍼센트>` 라 kit 카드 줄의 (테넌트·종류·대상) 유일 제약이 한 번을 지킨다.
+  카드 대상 id 는 `<달>:<퍼센트>` — 카드 줄에 유일 제약이 없어 채널 줄을 잠그고 다시 본 뒤 넣는다.
 - `handle_case`(kit 단추 처리기): [확인]은 공용 `confirm_draft(via=slack)`, [보류]는 웹 보류와
   같다. 사람 잇기·카드 줄 찾기(채널·ts)·테넌트는 kit 가 한 뒤 부른다. 권한은 이어진 멤버십의
   스코프로 본다. 거부 글·본인 답(`CardResult.reply`)은 kit 가 누른 사람에게만 보인다. 웹으로 가는
@@ -33,7 +33,8 @@ from contextvars import ContextVar
 from dataclasses import replace
 from urllib.parse import urlsplit
 
-from django.db import IntegrityError, transaction
+from django.db import transaction
+from django.db.models import QuerySet
 from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import current_tenant
 from sandcorp_kit.core.errors import NotFound, NotPermitted, Rejected
@@ -258,6 +259,23 @@ def post_case(message: Message) -> None:
     posting.post_card(SYSTEM, CASE, message.pk, channel)
 
 
+def _waiting() -> QuerySet[Message]:
+    """`STALE_AFTER` 안에 붙여넣은 확인 대기 건 중 카드가 없는 것 — 새로 가장 최근 순."""
+    carded = SlackCard.objects.filter(target_kind=CASE).values("target_id")
+    return (
+        Message.objects.filter(
+            state=Message.State.PENDING, paste__pasted_at__gte=now() - conf.stale_after()
+        )
+        .exclude(pk__in=carded)
+        .order_by("-paste__pasted_at", "-position")
+    )
+
+
+def unsent() -> int:
+    """카드가 안 간 확인 대기 건 수 — 다시 연결하면 `post_backlog` 가 보낼 건과 같다."""
+    return _waiting().count() if _channel() else 0
+
+
 def post_backlog() -> int:
     """다시 연결된 뒤 — 끊긴 동안 카드 없이 남은 확인 대기 건의 카드를 넣는다. 넣은 건 수.
 
@@ -267,14 +285,7 @@ def post_backlog() -> int:
     installation, channel = _installation(), _channel()
     if installation is None or not channel:
         return 0
-    carded = SlackCard.objects.filter(target_kind=CASE).values("target_id")
-    waiting = (
-        Message.objects.filter(
-            state=Message.State.PENDING, paste__pasted_at__gte=now() - conf.stale_after()
-        )
-        .exclude(pk__in=carded)
-        .order_by("-paste__pasted_at", "-position")
-    )
+    waiting = _waiting()
     recent = list(waiting[:BACKLOG_MAX])
     more = waiting.count() - len(recent)
     with transaction.atomic():
@@ -332,8 +343,11 @@ def post_limit(percent: Percent, month: str) -> None:
     target = f"{month}:{percent}"
     if SlackCard.objects.filter(target_kind=LIMIT, target_id=target).exists():
         return
-    try:
-        with transaction.atomic():
-            posting.post_card(SYSTEM, LIMIT, target, channel)
-    except IntegrityError:
-        return  # 동시에 넣은 쪽이 있다
+    # 키트 카드 줄에는 (테넌트·종류·대상) 유일 제약이 없다 — 채널 줄을 잠가 한 번에 한 쪽만 넣는다.
+    with transaction.atomic():
+        locked = SlackChannels.objects.select_for_update().filter(pk=SlackChannels.current().pk)
+        if not locked.exists():
+            return
+        if SlackCard.objects.filter(target_kind=LIMIT, target_id=target).exists():
+            return  # 먼저 넣은 쪽이 있다
+        posting.post_card(SYSTEM, LIMIT, target, channel)

@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
 from collections.abc import Generator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -14,6 +16,7 @@ from pathlib import Path
 import pytest
 from django.contrib.auth.models import User
 from django.core import mail
+from django.db import connection, transaction
 from django.test import Client, RequestFactory
 from sandcorp_kit.ai.providers import FakeProvider
 from sandcorp_kit.ai.slots import llm_provider
@@ -32,6 +35,7 @@ from accounts.testing import Seat, seat
 from intake import ai as intake_ai
 from intake.models import LedgerEntry
 from orders import reference
+from slack import cards
 from slack.cards import LIMIT
 from slack.models import SlackChannels
 
@@ -201,3 +205,56 @@ def test_operator_sees_dropped_alerts_in_last_24_hours(a: Seat) -> None:
     with use_clock(FixedClock(T0 + timedelta(hours=23))):
         page = ops.get("/ops/tenants/alpha/flow/").content.decode()
     assert _failed(page) == "1(최근 24시간)"
+
+
+def test_operator_counts_posts_that_ended_dead_at_once(db: None) -> None:
+    """앱이 쫓겨나거나 채널이 없어져 kit 가 바로 dead 로 끝낸 게시도 센다(#115-2)."""
+    s = seat("alpha")
+    _connect(s, admin="C0GONE")  # 작업 공간에 없는 채널 → channel_not_found
+    with with_tenant(s.tenant), use_clock(_at(0)):
+        cards.post_limit(80, "2026-04")
+    _work()
+    ops = _operator()
+    with use_clock(_at(60)):
+        page = ops.get("/ops/tenants/alpha/flow/").content.decode()
+    assert _failed(page) == "1(최근 24시간)"
+
+
+def _blocked_by_me(deadline: float = 3.0) -> bool:
+    """다른 연결이 이 연결의 잠금을 기다리기 시작하는 사건을 기다린다."""
+    end = time.monotonic() + deadline
+    with connection.cursor() as c:
+        while time.monotonic() < end:
+            c.execute(
+                "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted"
+                " AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))"
+            )
+            if c.fetchone()[0]:
+                return True
+    return False
+
+
+@pytest.mark.django_db(transaction=True)
+def test_two_limit_posts_at_once_make_one_card() -> None:
+    """한 쪽이 넣는 중에 다른 쪽이 같은 달·퍼센트를 넣으려 하면 잠금에서 기다렸다 보고 그만둔다."""
+    s = seat("alpha")
+    _connect(s)
+
+    def other() -> None:
+        try:
+            with with_tenant(s.tenant):
+                cards.post_limit(80, "2026-04")
+        finally:
+            connection.close()
+
+    thread = threading.Thread(target=other)
+    with with_tenant(s.tenant), transaction.atomic():
+        cards.post_limit(80, "2026-04")
+        thread.start()
+        waited = _blocked_by_me()
+    thread.join(timeout=5)
+    assert waited, "둘째가 잠금을 기다리지 않았다"
+    with with_tenant(s.tenant):
+        assert (
+            SlackCard.objects.filter(target_kind=cards.LIMIT, target_id="2026-04:80").count() == 1
+        )

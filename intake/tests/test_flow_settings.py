@@ -116,13 +116,24 @@ def test_no_channel_with_app(admin: Seat, slack: FakeSlack) -> None:
     assert body.count(" disabled") >= 2
 
 
+def test_saved_channel_stays_visible_when_no_channel_has_the_app(
+    admin: Seat, slack: FakeSlack
+) -> None:
+    _save_channels(admin)
+    slack.list = [Channel("C3", "물류", app=False)]
+    body = admin.client.get(admin.url(PAGE)).content.decode()
+    assert "<option selected># 주문-접수</option>" in body
+    assert "/invite" in body and "「채널 목록 다시 읽기」" in body
+
+
 def test_list_failure_shows_field_error_and_reread(admin: Seat, slack: FakeSlack) -> None:
     _save_channels(admin)
     slack.list = None
     body = admin.client.get(admin.url(PAGE)).content.decode()
     assert body.count("채널 목록을 읽지 못했습니다.") == 2
     assert " data-focus" not in body
-    assert ">다시 읽기</button>" in body
+    assert ">다시 읽기</button>" not in body  # 채널 칸 머리의 「채널 목록 다시 읽기」 하나뿐
+    assert body.count("채널 목록 다시 읽기</button>") == 1
     assert "# 주문-접수" in body  # 저장된 채널 이름은 그대로 보인다
     r = admin.client.post(admin.url(PAGE), {"action": "channels", "work": "C1", "admin": ""})
     assert r.status_code == 400

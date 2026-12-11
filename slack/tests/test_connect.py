@@ -16,9 +16,11 @@ from sandcorp_kit.slack.models import SlackCard, SlackInstallation
 
 from accounts.testing import Seat, seat
 from intake.models import Message
+from intake.shell import NOTICE_KEY
 from orders import reference
 from orders.tests.test_confirm_box import BATCH, DATA, _form
 from slack.cards import CASE
+from slack.link import BACK_KEY
 from slack.models import SlackChannels
 
 PAGE = "settings/flow/"
@@ -167,9 +169,29 @@ def test_slack_error_offers_connect_again(admin: Seat) -> None:
     assert ">Slack 연결</button>" in body
 
 
-def test_back_without_a_started_connection_goes_home(admin: Seat) -> None:
+def test_back_without_a_started_connection_goes_home_and_says_so(admin: Seat) -> None:
     r = admin.client.get("/slack/back/?slack=connected")
     assert (r.status_code, r["Location"]) == (303, "/")
+    assert "연결을 시작한 기록이 없습니다" in admin.client.session[NOTICE_KEY]["text"]
+
+
+def test_back_says_connected_only_when_the_install_is_live(admin: Seat) -> None:
+    session = admin.client.session
+    session[BACK_KEY] = ["alpha"]
+    session.save()
+    r = admin.client.get("/slack/back/?slack=connected")  # 설치 줄이 없는데 질의만 connected
+    assert r["Location"].endswith(PAGE)
+    assert "Slack이 연결을 끝내지 못했습니다." in admin.client.get(r["Location"]).content.decode()
+
+
+def test_two_tabs_return_to_the_tenant_that_was_connected(admin: Seat) -> None:
+    _connect(admin)  # alpha 연결이 끝났고, 다른 탭에서 bravo 연결을 시작해 둔 상태
+    session = admin.client.session
+    session[BACK_KEY] = ["alpha", "bravo"]
+    session.save()
+    r = admin.client.get("/slack/back/?slack=connected")
+    assert r["Location"].endswith(f"/t/alpha/{PAGE}")
+    assert admin.client.session[BACK_KEY] == ["bravo"]  # 아직 안 돌아온 쪽은 남는다
 
 
 def test_channels_are_saved_per_tenant(admin: Seat) -> None:
@@ -271,3 +293,15 @@ def test_reconnect_posts_cards_for_cases_still_waiting(admin: Seat) -> None:
     _connect(admin, code="code-3")  # 다시 해도 같은 건 카드는 한 번
     with with_tenant(admin.tenant):
         assert SlackCard.objects.filter(target_kind=CASE).count() == len(waiting)
+
+
+def test_revoked_says_why_and_how_many_cards_did_not_go(admin: Seat) -> None:
+    _connect(admin)
+    admin.client.post(admin.url(PAGE), {"action": "channels", "work": "C1", "admin": "C2"})
+    assert _event("app_uninstalled") == 200
+    with with_tenant(admin.tenant):
+        reference.replace(json.loads(DATA.read_text()))
+    admin.client.post(admin.url(), {"text": BATCH})
+    body = admin.client.get(admin.url(PAGE)).content.decode()
+    assert "Slack 워크스페이스에서 앱이 지워졌습니다." in body
+    assert "카드가 가지 않은 확인 대기 건 3건은 다시 연결하면 보냅니다." in body
