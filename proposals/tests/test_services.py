@@ -118,7 +118,9 @@ def test_refusal_changes_nothing(two_tenants: tuple[Seat, Seat]) -> None:
         _do(proposal, Event.DISCARD)
 
 
-def test_code_must_be_new_except_for_manual_entry(two_tenants: tuple[Seat, Seat]) -> None:
+def test_code_must_be_new_except_when_a_person_put_it_in_the_ledger(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
     a, b = two_tenants
     with with_tenant(b.tenant):  # 다른 테넌트의 코드는 상관없다
         _copy("C0100")
@@ -146,6 +148,10 @@ def test_code_must_be_new_except_for_manual_entry(two_tenants: tuple[Seat, Seat]
         manual = _do(stopped, Event.MANUAL, code="C0003")
         assert isinstance(manual, Rejected) and manual.refusal is Refusal.DUPLICATE_CODE
         assert _do(stopped, Event.MANUAL, code="C0002") == Move(State.AWAITING_COPY, Orders.HELD)
+        # 코드 고치기도 같다.
+        fixed = _do(stopped, Event.FIX_CODE, code="C0003")
+        assert isinstance(fixed, Rejected) and fixed.refusal is Refusal.DUPLICATE_CODE
+        assert _do(stopped, Event.FIX_CODE, code="C0001") == Move(State.AWAITING_COPY, Orders.HELD)
         # 끝난 제안의 코드는 풀린다.
         _do(first, Event.DISCARD)
         assert not services.code_taken("C0003")

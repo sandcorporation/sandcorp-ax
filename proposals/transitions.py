@@ -141,8 +141,10 @@ _TABLE: dict[tuple[State, Event], Move] = {
 _CONFIRM = frozenset({E.MATCH, E.NEW})
 _WRITE = frozenset({E.WRITE, E.REGISTER_LATER, E.DISCARD, E.RESEND, E.MANUAL, E.FIX_CODE})
 _TAKES_CODE = frozenset({E.MATCH, E.WRITE, E.REGISTER_LATER, E.MANUAL, E.FIX_CODE})
-# 새 거래처 줄이 될 코드 — 사본·열린 제안에 없어야 한다. 직접 넣음은 사본에 있는 것이 정상이다.
-_NEW_CODE = frozenset({E.WRITE, E.REGISTER_LATER, E.FIX_CODE})
+# 새 거래처 줄이 될 코드 — 사본·열린 제안에 없어야 한다.
+_NEW_CODE = frozenset({E.WRITE, E.REGISTER_LATER})
+# 사람이 장부에 넣은 코드 — 사본에 있는 것이 정상이라 열린 제안만 본다.
+_IN_LEDGER = frozenset({E.MANUAL, E.FIX_CODE})
 
 # 표에 없는 쌍 가운데 「그 일은 이미 됐다」로 답할 상태(끝 상태는 모든 사건이 그렇다).
 _DONE_ALREADY: dict[Event, frozenset[State]] = {
@@ -175,7 +177,7 @@ def _check(state: State, event: Event, ctx: Context) -> Rejected | None:
     if event is E.FIX_CODE and ctx.code == ctx.waiting_code:
         return Rejected(Refusal.ALREADY, f"이미 코드 {ctx.code} 로 기다리는 중")
     if (event in _NEW_CODE and (ctx.code_in_copy or ctx.code_in_open)) or (
-        event is E.MANUAL and ctx.code_in_open
+        event in _IN_LEDGER and ctx.code_in_open
     ):
         return Rejected(Refusal.DUPLICATE_CODE, f"코드 {ctx.code} 는 이미 있습니다")
     if event is E.RESEND and ctx.stop_reason in (EXISTS, TWO_ROWS):

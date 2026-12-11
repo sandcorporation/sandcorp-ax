@@ -20,6 +20,7 @@ from orders.tests.test_ledger_writes import (
     _ready,
     _report,
 )
+from proposals.models import CustomerProposal
 from proposals.transitions import EXISTS
 
 PATH = "writes/customers/"
@@ -119,11 +120,15 @@ def test_waiting_code_can_be_fixed(two_tenants: tuple[Seat, Seat]) -> None:
     assert _rows(page) == ["들녘농원 거래처 쓰기, 사본 대기"]
     assert _buttons(page) == ["코드 고치기", "버리기"] and "시한 " in page
 
-    _copy(a)  # 사본에는 C007 이 있다
-    taken = _press(a, "fix", "C007")
-    assert taken.status_code == 409 and "코드 C007 는 이미 있습니다" in taken.content.decode()
-    assert _press(a, "fix", "C101").status_code == 303
-    assert _proposal(a).waiting_code == "C101"
+    with with_tenant(a.tenant):  # 다른 열린 제안이 C200 을 기다린다
+        CustomerProposal.objects.create(name_key="다른손님", state="draft", waiting_code="C200")
+        mine = CustomerProposal.objects.get(state="awaiting_copy").pk
+    data = {"action": "fix", "proposal": mine, "code": "C200"}
+    taken = a.client.post(a.url("writes/customers/"), data)
+    assert taken.status_code == 409 and "코드 C200 는 이미 있습니다" in taken.content.decode()
+    assert a.client.post(a.url("writes/customers/"), data | {"code": "C101"}).status_code == 303
+    with with_tenant(a.tenant):
+        assert CustomerProposal.objects.get(pk=mine).waiting_code == "C101"
 
 
 def test_discard_asks_first_and_drops_the_orders(two_tenants: tuple[Seat, Seat]) -> None:

@@ -245,6 +245,22 @@ def test_deadline_stops_a_customer_that_never_shows_up(two_tenants: tuple[Seat, 
     assert _tick_deadline(a, T0 + timedelta(days=13)) == 1
 
 
+def test_fixing_to_a_code_already_in_the_copy_applies_at_once(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    """C100 을 기다린다고 적고 실제 장부에는 C101 로 넣었다."""
+    a, _ = two_tenants
+    first, second = _drafted(a)
+    assert _step(a, first, "later", **NEW_ROW).status_code == 303
+    _copy(a, "C101")
+    assert _now_at(a) == ("awaiting_copy", "") and _writes(a, first) == 0
+
+    assert _act(a, ledger_writes.fix_code, "C101") is None
+    assert _now_at(a) == ("applied", "")
+    assert _codes(a, first) == ["C101"] and _writes(a, first) == 1
+    assert _fresh(a, second).draft["customer"]["code"] == "C101"
+
+
 def test_new_rows_go_only_to_the_order_ledger_and_customers(
     two_tenants: tuple[Seat, Seat],
 ) -> None:
