@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from functools import cached_property
 
 from django.conf import settings as conf
@@ -56,6 +56,7 @@ class InletView:
     folders: Folders
     empty: str  # 후보가 없을 때 칸 글
     hint: str
+    block: str = ""  # 이 연결로는 받기 경로 「연결 메일함」을 고를 수 없는 까닭(`receive_block`)
 
     def data(self) -> dict[str, object]:
         return asdict(self) | {
@@ -83,6 +84,14 @@ def inlet_view(saved: FlowSettings, c: Connection | None) -> InletView:
     if not c.can_read:
         return InletView(scope, True, Folders(), "", FOLDER_HINT)
     return InletView(scope, False, mailbox_link.folders(c.id), "연결을 먼저 고르세요", FOLDER_HINT)
+
+
+def receive_block(c: Connection | None, connections: list[Connection]) -> str:
+    """그 연결(골라 두지 않음은 None)로는 받기 `mailbox` 를 고를 수 없는 까닭 — 라디오의 꺼짐·
+    까닭 글은 서버(첫 화면)와 스크립트(연결 칸을 바꿀 때) 모두 이것을 따른다(#188)."""
+    if not connections:
+        return NO_CONNECTION
+    return GMAIL_SEND_ONLY if c and c.provider == "google" else ""
 
 
 # 메일 칸 폼 이름을 화면에 그리는 순서로(오류 초점은 이 중 첫 칸).
@@ -158,12 +167,7 @@ class MailPanel:
     @property
     def inlet_block(self) -> str:
         """받기 `mailbox` 를 고를 수 없는 까닭(이미 골라 둔 것은 막지 않는다)."""
-        if self.mail_route == "mailbox":
-            return ""
-        if not self.connections:
-            return NO_CONNECTION
-        c = self.chosen
-        return GMAIL_SEND_ONLY if c and c.provider == "google" else ""
+        return "" if self.mail_route == "mailbox" else self.inlet.block
 
     @property
     def outlet_block(self) -> str:
@@ -175,14 +179,17 @@ class MailPanel:
         범위가 바로 보이게 화면에 모두 싣는다(#168)."""
         if not self.offers_inlet:
             return {}
-        views = {c.id: inlet_view(self.settings, c) for c in self.connections}
-        return {"": inlet_view(self.settings, None)} | views
+        views = {c.id: self._view(c) for c in self.connections}
+        return {"": self._view(None)} | views
+
+    def _view(self, c: Connection | None) -> InletView:
+        return replace(inlet_view(self.settings, c), block=receive_block(c, self.connections))
 
     @property
     def inlet(self) -> InletView:
         """고른 연결의 폴더 칸."""
         c = self.chosen
-        return self.inlet_views.get(c.id if c else "") or inlet_view(self.settings, c)
+        return self.inlet_views.get(c.id if c else "") or self._view(c)
 
     @property
     def inlet_data(self) -> dict[str, dict[str, object]]:
@@ -341,11 +348,13 @@ def _default(route: str, choices: list[RouteChoice]) -> str:
 
 
 def _preselect(connections: list[Connection]) -> str:
-    """아직 연결을 안 골랐을 때 골라 둘 연결 — 받기 되는 Outlook, 없으면 연결된 것, 없으면 첫 것.
-    폴더 칸이 고른 자리에서 바로 차도록. 그 연결을 쓰는 경로로 저장할 때만 설정에 남는다."""
+    """아직 연결을 안 골랐을 때 골라 둘 연결 — 연결된 것 가운데 받기 경로로 쓸 수 있는 Outlook
+    (받기 권한이 있으면 먼저, 없어도 그 자리에서 [받기 권한 더하기]), 없으면 연결된 것, 없으면
+    첫 것. 폴더 칸이 고른 자리에서 바로 차도록. 그 연결을 쓰는 경로로 저장할 때만 설정에 남는다
+    (#188)."""
     order = sorted(
         connections,
-        key=lambda c: (c.state != "connected", not (c.provider == "microsoft" and c.can_read)),
+        key=lambda c: (c.state != "connected", c.provider != "microsoft", not c.can_read),
     )
     return order[0].id if order else ""
 

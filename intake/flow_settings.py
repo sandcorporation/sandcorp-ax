@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from urllib.parse import urlencode
 
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect
 from django.shortcuts import render
@@ -230,7 +231,8 @@ def _mail_reissue(request: HttpRequest, settings: SlackChannels) -> HttpResponse
 
 
 def _mailbox_read(request: HttpRequest, settings: SlackChannels) -> HttpResponse:
-    """업무 칸의 [받기 권한 더하기]: 고른 Outlook 연결에 받기 범위를 더하러 간다."""
+    """업무 칸의 [받기 권한 더하기]: 고른 Outlook 연결에 받기 범위를 더하러 간다. 폼에서 고른
+    받기 경로는 저장하지 않고 돌아올 주소에 실어, 돌아오면 그 경로·폴더 칸이 그대로다(#187)."""
     d, mine = mail_settings.mail_flow(request.POST.get("flow", ""))
     c = mailbox_link.find(str(request.POST.get("mailbox", mine.mailbox_id)))
     if c is None or c.provider != "microsoft":
@@ -238,9 +240,9 @@ def _mailbox_read(request: HttpRequest, settings: SlackChannels) -> HttpResponse
     if mine.mailbox_id != c.id:
         mine.mailbox_id = c.id
         mine.save()
-    url = mailbox_link.start(
-        request, c.provider, back=f"{request.path}?flow={d.key}", connection_id=c.id, read=True
-    )
+    query = {"flow": d.key, "mail_route": request.POST.get("mail_route", "")}
+    back = f"{request.path}?{urlencode(query)}"
+    url = mailbox_link.start(request, c.provider, back=back, connection_id=c.id, read=True)
     if not url:
         shell.notify(request, mailbox_page.NOT_AVAILABLE)
         return HttpResponseRedirect(request.path, status=303)
@@ -288,7 +290,8 @@ def flow_settings(request: HttpRequest, slug: str) -> HttpResponse:
 
 
 def _returned(request: HttpRequest) -> list[MailPanel] | None:
-    """공급자에서 돌아왔으면 그 업무 칸에 결과를 싣는다(받기 권한 뒤엔 폴더 칸에 초점)."""
+    """공급자에서 돌아왔으면 그 업무 칸에 결과를 싣는다(받기 권한 뒤엔 폴더 칸에 초점). 떠날 때
+    고른 받기 경로(`mail_route`, 허용된 길만)를 되살린다 — 아니면 폴더 칸이 숨어 초점이 못 간다."""
     outcome = mailbox_link.outcome(request)
     if outcome is None:
         return None
@@ -297,5 +300,8 @@ def _returned(request: HttpRequest) -> list[MailPanel] | None:
     for p in mail:
         if p.d.key == key:
             p.notice = mailbox_page.notice(outcome)
+            route = request.GET.get("mail_route", "")
+            if route in {c.value for c in p.inlets}:
+                p.mail_route = route
             p.focus_folder = outcome.done == "read_added"
     return mail
