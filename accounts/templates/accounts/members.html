@@ -40,10 +40,10 @@
 <div class="sc-panel-section" style="flex-direction: row; align-items: center; justify-content: space-between"><h2 id="s2" class="sc-panel-title">{{ flow_def.label }} 흐름</h2><span tabindex="0" class="sc-badge sc-badge--neutral" title="흐름 켜기는 운영사가 바꿉니다" aria-label="읽기 전용 · 흐름 켜기는 운영사가 바꿉니다">읽기 전용</span></div>
 <div class="sc-panel-section" style="gap: var(--space-4)">
 <dl class="ax-kv" role="group" aria-label="흐름">{% for label, value in flow %}<dt>{{ label }}</dt><dd>{{ value }}</dd>{% endfor %}</dl>
-<div>
+{% if ai_on %}<div>
 <p class="sc-field-label" style="margin: 0 0 6px" title="여기 적힌 칸은 AI가 후보를 내지 않습니다">AI가 하지 않는 일</p>
 {% if not_ai %}<ul style="margin: 0; padding-left: 18px; font-size: 0.8125rem">{% for x in not_ai %}<li>{{ x }}</li>{% endfor %}</ul>{% else %}<p class="ax-hint">모든 칸에 AI 가 후보를 냅니다</p>{% endif %}
-</div>
+</div>{% endif %}
 </div>
 </section>
 {% if limit_form %}<section class="sc-panel" aria-labelledby="s3">

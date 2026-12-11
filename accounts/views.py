@@ -234,6 +234,7 @@ def tenant_members(request: HttpRequest, slug: str) -> HttpResponse:
         "mail_notice": _notice(request),
         "rows": rows,
         "flow": [(k, v) for k, v in summary if k != NOT_AI],
+        "ai_on": ("AI 후보", "켜짐") in summary,
         "not_ai": [x for k, v in summary if k == NOT_AI for x in v.split(", ") if v != "없음"],
     }
     failed = form.errors or (limit_form is not None and limit_form.errors)
