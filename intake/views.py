@@ -83,7 +83,7 @@ def _ai_flags(status: ai.Status | None) -> list[flows.Flag]:
     if status is None:
         return []
     if status.working:
-        return [flows.Flag("AI 후보 찾는 중", "info")]
+        return [flows.Flag("AI 후보 찾는 중", "info", working=True)]
     return [flows.Flag("AI 후보 없음", "warning")] if status.reason else []
 
 
@@ -231,7 +231,7 @@ def _mail(flow: flows.Flow, message: Message) -> dict[str, object]:
     """메일로 받은 건의 원 메일 머리와 바로 앞 건 링크(고객 재답장)."""
     head = MailHead.objects.filter(paste_id=message.paste_id).first()
     if head is None:
-        return {}
+        return {"mail": None}
     previous = later = ""
     if head.previous_id is not None:
         before = Message.objects.filter(paste__mail__pk=head.previous_id).first()

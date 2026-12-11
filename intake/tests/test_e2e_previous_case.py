@@ -1,5 +1,5 @@
-"""재답장 건 e2e: 「바로 앞 건 보기」를 키보드로 따라가면 확인한 앞 건의 문의 원문과 보낸 답장을
-읽는다 — 데스크톱·390px(#183)."""
+"""재답장 건 e2e: 「앞서 받은 문의 건 보기」를 키보드로 따라가면 확인한 앞 건의
+문의 원문과 보낸 답장을 읽는다 — 데스크톱·390px(#183)."""
 
 from __future__ import annotations
 
@@ -53,7 +53,7 @@ def test_keyboard_follows_previous_link_to_confirmed_case(
           "url": live_server.url}]
     )  # fmt: skip
     page.goto(who.url(f"w/{KEY}/") + f"?m={after.pk}")
-    page.get_by_role("link", name="바로 앞 건 보기").focus()
+    page.get_by_role("link", name="앞서 받은 문의 건 보기").focus()
     page.keyboard.press("Enter")
     expect(page.get_by_role("heading", level=1, name="1번 김고객")).to_be_visible()
     expect(page.get_by_role("figure", name="원문")).to_contain_text("상토 20포 견적 부탁드립니다.")
@@ -64,7 +64,7 @@ def test_keyboard_follows_previous_link_to_confirmed_case(
     # 막다른 곳이 아니다 — 따라온 재답장 건으로, 위치 줄의 업무는 확인할 건으로(#193).
     crumb = page.get_by_role("navigation", name="위치").get_by_role("link", name="견적 문의")
     expect(crumb).to_have_attribute("href", who.url(f"w/{KEY}/"))
-    page.get_by_role("link", name="바로 뒤 건 보기").focus()
+    page.get_by_role("link", name="이어서 받은 문의 건 보기").focus()
     page.keyboard.press("Enter")
     expect(page).to_have_url(re.compile(f"m={after.pk}"))
-    expect(page.get_by_role("link", name="바로 앞 건 보기")).to_be_visible()
+    expect(page.get_by_role("link", name="앞서 받은 문의 건 보기")).to_be_visible()

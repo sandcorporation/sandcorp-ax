@@ -10,7 +10,7 @@
 <div class="ax-two">
 <figure class="ax-src" style="margin: 0">
 <figcaption id="case-src" class="ax-pane-h"><span class="sc-field-label">원문</span></figcaption>
-<blockquote class="ax-raw" style="margin: 0">{{ m.text }}</blockquote>
+<blockquote class="ax-raw" style="margin: 0">{{ m.text|without_subject:mail }}</blockquote>
 </figure>
 {% if reply %}<figure class="ax-src{% if write.status == "sent" %} ax-src--ok{% endif %}" style="margin: 0">
 <figcaption id="case-reply" class="ax-pane-h"><span class="sc-field-label">보낸 답장</span><span class="sc-badge sc-badge--neutral">{{ write.get_status_display }}</span></figcaption>

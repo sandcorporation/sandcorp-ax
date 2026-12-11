@@ -7,14 +7,14 @@
 <dl class="sc-stat">
 {% for label, tone, n in stats %}<div class="sc-stat-item"><dt class="sc-stat-label">{{ label }}</dt><dd class="sc-stat-value{% if n and tone == 'danger' or n and tone == 'mis' %} sc-tone-danger{% elif n and tone == 'warning' %} sc-tone-warning{% endif %}">{{ n }}</dd></div>{% endfor %}
 </dl>
-{% if rows %}<ul class="sc-list" aria-label="쓰기">
+{% if rows %}<ul class="sc-list" aria-label="{{ flow_def.writes_label }}">
 {% for r in rows %}{% with m=r.write.message %}
 <li id="w-{{ m.id }}" class="ax-wrow{% if r.state == 'failed' or r.state == 'bounced' or r.state == 'complained' %} ax-wrow--danger{% elif r.state == 'mismatch' %} ax-wrow--mis{% elif r.state == 'done' or r.state == 'manual' or r.state == 'changed' or r.state == 'sent' %} ax-wrow--dim{% endif %}">
 <div class="ax-wrow-top"><span class="sc-badge {% if r.tone == 'mis' %}ax-badge--mis{% else %}sc-badge--{{ r.tone }}{% endif %} ax-dot">{{ r.label }}</span><span class="ax-wrow-who"{% if r.write.target == "mail_reply" %} tabindex="-1" aria-describedby="w-{{ m.id }}-at"{% if toast.focus == r.spot %} data-focus{% endif %}{% endif %}>{% if r.write.target == "mail_reply" %}<span class="sc-visually-hidden">받는 이 </span>{% endif %}{{ r.name }}</span><span>{{ r.summary }}</span><span class="ax-wrow-meta" id="w-{{ m.id }}-at">확인 <span class="ax-mono">{{ r.decided }}</span>{% if m.decided_by %} {{ m.decided_by.get_full_name|default:m.decided_by.email }}{% endif %}{% if r.sent %} · 나감 <span class="ax-mono">{{ r.sent }}</span>{% endif %}</span></div>
 {% if r.reason or r.sender or r.was %}<span class="ax-wrow-reason">{% if r.was %}고치기 전 <span class="ax-mono">{{ r.was }}</span>{% if r.reason or r.sender %} · {% endif %}{% endif %}{{ r.reason }}{% if r.sender %}{% if r.reason %} · {% endif %}{{ r.sender_label }} <span class="ax-mono">{{ r.sender }}</span>{% endif %}</span>{% endif %}
 {% if r.can_act and ask != m.id %}<span class="ax-wrow-acts">
 {% if r.state == "failed" or r.state == "mismatch" %}<form method="post" action="{% url 'intake:decide' slug=tenant.slug message_id=m.id %}" class="ax-inline">{% csrf_token %}<input type="hidden" name="next" value="writes"><button type="submit" name="action" value="resend" class="sc-btn sc-btn--secondary sc-btn--sm" aria-label="{{ r.name }} 다시 보내기">다시 보내기</button></form>{% endif %}
-<a class="sc-btn sc-btn--secondary sc-btn--sm" href="?ask={{ m.id }}" aria-label="{{ r.name }} 엑셀에 직접 넣음으로 닫기">엑셀에 직접 넣음</a>
+<a class="sc-btn sc-btn--secondary sc-btn--sm" href="?ask={{ m.id }}" aria-label="{{ r.name }} 엑셀에 직접 넣음으로 닫기" title="엑셀에 손으로 넣은 건을 닫습니다. 이 건은 다시 보내지 않습니다">엑셀에 직접 넣음</a>
 </span>{% endif %}
 {% if r.can_act and ask == m.id %}<form method="post" action="{% url 'intake:decide' slug=tenant.slug message_id=m.id %}" role="alertdialog" aria-labelledby="ask-{{ m.id }}" class="sc-alert sc-alert--error ax-ask">
 {% csrf_token %}<input type="hidden" name="next" value="writes"><input type="hidden" name="sure" value="1">

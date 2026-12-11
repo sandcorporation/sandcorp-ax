@@ -1,1 +1,1 @@
-<span class="sc-badge {% if f.tone == 'ai' %}ax-badge--ai{% elif f.tone == 'mis' %}ax-badge--mis{% else %}sc-badge--{{ f.tone }}{% endif %}">{{ f.text }}</span>
+<span{% if f.working %} data-ai-working{% endif %} class="sc-badge {% if f.tone == 'ai' %}ax-badge--ai{% elif f.tone == 'mis' %}ax-badge--mis{% else %}sc-badge--{{ f.tone }}{% endif %}">{{ f.text }}</span>

@@ -53,6 +53,7 @@ class Flag:
 
     text: str
     tone: str = "neutral"
+    working: bool = False  # AI 후보를 아직 묻는 중 — 끝나면 화면이 이 표시를 바꾼다
 
 
 @dataclass(frozen=True)
@@ -138,6 +139,7 @@ class Flow:
     icon: str = "flow"  # 메뉴 아이콘(web/_icon.html) — 업무마다 달라 보이게(#203)
     source_label: str = "받은 글"  # 원문 머리
     pipe: str = ""  # 들어오는 곳 → 쓰는 곳(사이드 메뉴)
+    waiting_label: str = "쓰기 대기"  # 확인함 빈 화면에서 세는 대기 건 이름
     writes_label: str = "쓰기 상태"  # 쓰기 상태 화면·메뉴 이름(메일 답장 업무는 「답장 상태」)
     ok_labels: Mapping[str, str] = {}  # 처리 종류 → 확인 단추 글(없는 종류는 「확인」)
     kind_tones: Mapping[str, str] = {}  # 건 종류 → 배지 tone(없으면 neutral)

@@ -18,6 +18,14 @@ def get(mapping: dict[Any, Any] | None, key: Any) -> Any:
 
 
 @register.filter
+def without_subject(text: str, mail: Any) -> str:
+    """원문 상자에 보일 글 — 메일 제목은 머리 줄에 이미 있어 본문 앞에 붙은 제목 줄을 뗀다."""
+    subject = getattr(mail, "subject", "")
+    lead = f"{subject}\n\n"
+    return text[len(lead) :] if subject and str(text).startswith(lead) else text
+
+
+@register.filter
 def seconds(value: float | None) -> str:
     if value is None:
         return "—"

@@ -100,6 +100,8 @@ textarea.sc-input{min-height:4.5rem;resize:vertical;line-height:1.5}
 .ax-push{margin-left:auto}
 .ax-ok-hint{font-size:0.8125rem;font-weight:600;color:var(--color-warning)}
 .ax-ok-hint:empty{display:none}
+.ax-kbd{display:none}
+@media (pointer:fine){form:has(input:focus) .ax-kbd{display:inline}}
 .ax-kbd{font-family:var(--font-mono);font-size:0.6875rem;font-weight:500;padding:0 5px;border:1px solid currentColor;border-radius:var(--radius);line-height:1.5;opacity:0.75}
 
 /* 쓰기 상태 행 */
@@ -175,7 +177,8 @@ a.ax-row{text-decoration:none}
 .ax-flow{display:none}
 .ax-queue{flex-basis:100%}
 .ax-topbar-r .ax-muted{display:none}
-.ax-line-grid{grid-template-columns:minmax(0,1fr) 64px 56px}
+.ax-line-grid{grid-template-columns:5rem 4.5rem minmax(0,1fr)}
+.ax-line-grid>.sc-field:first-child{grid-column:1/-1}
 }
 @media (max-width:1180px){.ax-flow{display:none}.ax-nav{align-items:center}}
 @media (min-width:1181px){.ax-menu-open{display:none}}

@@ -35,7 +35,7 @@
 <div class="sc-panel-section" style="gap: var(--space-4)">
 <dl class="ax-kv" role="group" aria-label="흐름">{% for label, value in flow %}<dt>{{ label }}</dt><dd>{{ value }}</dd>{% endfor %}</dl>
 <div>
-<p class="sc-field-label" style="margin: 0 0 6px">AI가 하지 않는 일</p>
+<p class="sc-field-label" style="margin: 0 0 6px" title="여기 적힌 칸은 AI가 후보를 내지 않습니다">AI가 하지 않는 일</p>
 {% if not_ai %}<ul style="margin: 0; padding-left: 18px; font-size: 0.8125rem">{% for x in not_ai %}<li>{{ x }}</li>{% endfor %}</ul>{% else %}<p class="ax-hint">없음</p>{% endif %}
 </div>
 </div>

@@ -78,6 +78,14 @@ document.addEventListener("DOMContentLoaded", () => {
       const response = await fetch(box.dataset.aiPoll, { headers: { Accept: "application/json" } });
       if (response.ok && (await response.json()).working === 0) {
         box.querySelector("[data-ai-text]").textContent = "AI 후보를 다 찾았습니다";
+        // 목록 줄의 「AI 후보 찾는 중」 배지도 끝난 것으로 바꾼다(줄 낭독 이름 포함).
+        for (const badge of document.querySelectorAll("[data-ai-working]")) {
+          const before = badge.textContent;
+          badge.textContent = "AI 확인 끝";
+          badge.removeAttribute("data-ai-working");
+          const row = badge.closest("a[aria-label]");
+          if (row) row.setAttribute("aria-label", row.getAttribute("aria-label").replace(before, "AI 확인 끝"));
+        }
         return;
       }
     } catch {
