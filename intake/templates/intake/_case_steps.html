@@ -1,0 +1,1 @@
+<ol class="ax-steps" aria-label="진행">{% for s in steps %}<li class="ax-step ax-step--{{ s.state }}"{% if s.current %} aria-current="step"{% endif %}><span class="ax-step-k">{{ s.key }}</span><span class="ax-step-v">{% if s.when %}<span class="ax-mono">{{ s.when|date:"n/j H:i" }}</span>{% else %}{{ s.text }}{% endif %}</span></li>{% endfor %}</ol>

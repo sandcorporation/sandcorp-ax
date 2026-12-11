@@ -95,6 +95,28 @@ def test_keyboard_only_paste_at_390px(page: Page, live_server: LiveServer, staff
     _no_side_scroll(page)
 
 
+def test_toast_does_not_cover_discard_button_at_390px(
+    page: Page, live_server: LiveServer, staff: Seat
+) -> None:
+    _login(page, live_server, staff)
+    page.set_viewport_size({"width": 390, "height": 640})
+    page.goto(staff.url())
+    page.get_by_role("textbox", name="받은 글 붙여넣기").fill(BATCH)
+    page.get_by_role("button", name="건별로 나누기").click()
+    toast = page.locator("[data-toast]")
+    expect(toast).to_have_text(re.compile("2건으로 나눴습니다"))
+    discard = page.get_by_role("form", name="초안").get_by_role("button", name="버리기")
+    discard.focus()  # 키보드로 닿으면 스크롤해 보인다
+    covered = discard.evaluate(
+        """(el) => {
+            const r = el.getBoundingClientRect();
+            const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            return !(top === el || el.contains(top));
+        }"""
+    )
+    assert not covered, "알림이 버리기 단추를 덮는다"
+
+
 def test_keyboard_only_confirm_all_then_writes_at_390px(
     page: Page, live_server: LiveServer, staff: Seat
 ) -> None:
@@ -204,6 +226,15 @@ def test_keyboard_only_manual_excel_close(page: Page, live_server: LiveServer, s
     _no_side_scroll(page)
 
 
+def _menu_link(page: Page, name: str) -> Locator:
+    """390px 에서는 옆 메뉴가 숨고 더보기 서랍에 있다 — 키보드로 열어 그 안의 링크를 돌려준다."""
+    page.get_by_role("button", name="더보기").focus()
+    page.keyboard.press("Enter")
+    drawer = page.get_by_role("dialog")
+    expect(drawer).to_be_visible()
+    return drawer.get_by_role("link", name=re.compile(rf"^{re.escape(name)}"))
+
+
 def test_keyboard_tabs_handoffs_and_prices_at_390px(
     page: Page, live_server: LiveServer, staff: Seat
 ) -> None:
@@ -214,10 +245,11 @@ def test_keyboard_tabs_handoffs_and_prices_at_390px(
     page.set_viewport_size({"width": 390, "height": 844})
     page.goto(staff.url())
     for name in ("넘길 일", "단가 확인"):
-        page.get_by_role("link", name=name).focus()
+        _menu_link(page, name).focus()
         page.keyboard.press("Enter")
         expect(page.get_by_role("heading", level=1, name=name)).to_be_visible()
-        expect(page.get_by_role("link", name=name)).to_have_attribute("aria-current", "page")
+        expect(_menu_link(page, name)).to_have_attribute("aria-current", "page")
+        page.keyboard.press("Escape")
         _no_side_scroll(page)
 
 
@@ -238,7 +270,8 @@ def test_keyboard_only_round_and_print_at_390px(
         snapshots.receive("orders", "h", [{"row": 2, "id": "XL1", "values": row}])
     _login(page, live_server, staff)
     page.goto(staff.url("dispatch/?day=2026-04-15"))
-    expect(page.get_by_role("link", name="배차표")).to_have_attribute("aria-current", "page")
+    expect(_menu_link(page, "배차표")).to_have_attribute("aria-current", "page")
+    page.keyboard.press("Escape")
     pick = page.get_by_role("combobox", name=re.compile(r"^박말순 석회고토.* 회차$"))
     expect(pick).to_have_value("오전")
     _no_side_scroll(page)
@@ -281,11 +314,11 @@ def test_keyboard_report_month_at_390px(page: Page, live_server: LiveServer) -> 
     )  # fmt: skip
     page.set_viewport_size({"width": 390, "height": 844})
     page.goto(owner.url())
-    page.get_by_role("link", name="보고서").focus()
+    _menu_link(page, "보고서").focus()
     page.keyboard.press("Enter")
     expect(page.get_by_role("heading", level=1, name="보고서")).to_be_visible()
     page.get_by_role("textbox", name="달").focus()
-    page.get_by_role("button", name="보기").focus()
+    page.get_by_role("button", name="보기", exact=True).focus()
     page.keyboard.press("Enter")
     expect(page.get_by_text("처리 건수")).to_be_visible()
     expect(page.get_by_role("link", name="PDF 받기")).to_have_attribute(
@@ -380,3 +413,30 @@ def test_keyboard_opens_held_case_from_handoffs_with_focus_on_title(
     page.goto(staff.url("handoffs/"))
     _press(page, page.get_by_role("link", name="1번 선우길"))
     expect(page.get_by_role("heading", level=2, name="1번선우길")).to_be_focused()
+
+
+def _height(box: Locator) -> float:
+    return float(box.evaluate("(e) => e.getBoundingClientRect().height"))
+
+
+def test_paste_box_is_one_line_until_clicked_or_focused(
+    page: Page, live_server: LiveServer, staff: Seat
+) -> None:
+    _login(page, live_server, staff)
+    page.goto(staff.url())
+    box = page.get_by_role("textbox", name="받은 글 붙여넣기")
+    one_line = _height(box)
+    assert one_line < 60
+
+    box.click()  # 마우스
+    assert _height(box) > one_line
+    page.get_by_role("button", name="건별로 나누기").focus()
+    box.fill("")
+    page.keyboard.press("Tab")
+    assert _height(box) == one_line
+
+    page.keyboard.press("Shift+Tab")  # 키보드
+    assert _height(box) > one_line
+    page.keyboard.insert_text(BATCH)
+    page.keyboard.press("Tab")
+    assert _height(box) > one_line

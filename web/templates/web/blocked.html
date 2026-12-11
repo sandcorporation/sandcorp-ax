@@ -1,11 +1,8 @@
-{% extends "web/base.html" %}
+{% extends "web/_state.html" %}
 {% block title %}{{ blocked.title }} · AX{% endblock %}
-{% block main %}
-<section class="sc-panel" aria-labelledby="blk-h">
-<div class="sc-panel-section" style="gap: var(--space-3); align-items: flex-start">
-<h1 id="blk-h" class="sc-page-head-title">{{ blocked.title }}</h1>
-<p data-blocked="{{ code }}">{{ blocked.reason }}</p>
-<a class="sc-btn sc-btn--sm" href="{{ href }}">{{ blocked.action }}</a>
-</div>
-</section>
-{% endblock %}
+{% block tone %}{% if code == "unauthenticated" or code == "identity_not_linked" %}neutral{% else %}danger{% endif %}{% endblock %}
+{% block role %}{% endblock %}
+{% block code %}{% if code == "unauthenticated" or code == "identity_not_linked" %}401{% else %}403{% endif %}{% endblock %}
+{% block heading %}{{ blocked.title }}{% endblock %}
+{% block text %}<span data-blocked="{{ code }}">{{ blocked.reason }}</span>{% endblock %}
+{% block acts %}<a class="sc-btn" href="{{ href }}">{{ blocked.action }}</a>{% if href != "/" %}<a class="sc-btn sc-btn--secondary" href="/">첫 화면으로</a>{% else %}<button type="button" class="sc-btn sc-btn--secondary" data-back hidden>이전 화면</button>{% endif %}{% endblock %}

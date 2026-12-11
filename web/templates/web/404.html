@@ -1,11 +1,7 @@
-{% extends "web/base.html" %}
+{% extends "web/_state.html" %}
 {% block title %}찾을 수 없습니다 · AX{% endblock %}
-{% block main %}
-<section class="sc-panel" role="alert" aria-labelledby="err-h">
-<div class="sc-panel-section" style="gap: var(--space-3); align-items: flex-start">
-<h1 id="err-h" class="sc-page-head-title sc-tone-danger">찾을 수 없습니다</h1>
-<p>AX 에 없는 주소입니다.</p>
-<a class="sc-btn sc-btn--sm" href="/">첫 화면으로</a>
-</div>
-</section>
-{% endblock %}
+{% block tone %}neutral{% endblock %}
+{% block code %}404{% endblock %}
+{% block heading %}찾을 수 없습니다{% endblock %}
+{% block text %}AX 에 없는 주소입니다.{% endblock %}
+{% block acts %}<a class="sc-btn" href="/">첫 화면으로</a><button type="button" class="sc-btn sc-btn--secondary" data-back hidden>이전 화면</button>{% endblock %}

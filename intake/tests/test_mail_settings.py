@@ -97,7 +97,7 @@ def _post(who: Seat, action: str, **data: str) -> Any:
 def test_scenario_2_inquiry_then_on_with_copy(admin: Seat) -> None:
     body = admin.client.get(admin.url(PAGE)).content.decode()
     addr = _address(admin)
-    assert '<h2 id="ml-quote_mail-h" class="sc-panel-title">견적 문의</h2>' in body
+    assert '<h2 id="ml-quote_mail-h" class="ax-sec-title">견적 문의</h2>' in body
     copy = f'data-copy="{addr}" aria-label="받는 주소 복사" aria-describedby="ml-{KEY}-addr-m">'
     assert copy in body
     assert f'id="ml-{KEY}-addr-m">{mail_settings.FORWARD_HINT}</p>' in body  # #128·#190

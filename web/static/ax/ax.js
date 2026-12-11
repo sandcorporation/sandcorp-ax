@@ -300,3 +300,35 @@ document.addEventListener("change", async (event) => {
     ledgerPoll(form);
   }
 });
+
+// 회사 전환·계정 팝업(details.ax-pop): 하나만 열고, Esc·바깥 누름·고른 뒤 닫는다. Esc 로 닫으면 단추로 초점이 돌아온다.
+document.addEventListener("toggle", (event) => {
+  const pop = event.target;
+  if (!(pop instanceof HTMLDetailsElement) || !pop.classList.contains("ax-pop") || !pop.open) return;
+  for (const other of document.querySelectorAll("details.ax-pop[open]")) if (other !== pop) other.open = false;
+}, true);
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  const pop = document.querySelector("details.ax-pop[open]");
+  if (!pop) return;
+  pop.open = false;
+  pop.querySelector("summary")?.focus();
+});
+document.addEventListener("click", (event) => {
+  for (const pop of document.querySelectorAll("details.ax-pop[open]")) {
+    if (!(event.target instanceof Node) || !pop.contains(event.target)) pop.open = false;
+  }
+});
+
+// 서랍 바깥(어두운 면)을 누르면 닫힌다.
+document.addEventListener("click", (event) => {
+  const drawer = event.target;
+  if (drawer instanceof HTMLDialogElement && drawer.classList.contains("ax-drawer")) drawer.close();
+});
+
+// 오류 화면의 「이전 화면」: 돌아갈 곳이 있을 때만 보인다.
+for (const back of document.querySelectorAll("[data-back]")) {
+  if (history.length < 2) continue;
+  back.hidden = false;
+  back.addEventListener("click", () => history.back());
+}
