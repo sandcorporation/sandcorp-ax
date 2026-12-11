@@ -388,6 +388,39 @@ def test_daily_limit_defers_to_next_day(
     assert FakeSent.objects.count() == 3
 
 
+@pytest.mark.parametrize(
+    ("fault", "state", "reason"),
+    [
+        ("unavailable", "failed", "가짜: 메일 서비스에 닿지 못함"),
+        ("crash", "unknown", "가짜: 보낸 뒤 답을 못 받음"),
+        ("rejected", "failed", "가짜: 받는 이 주소를 받지 않음"),  # 받지 않은 이유는 그대로
+    ],
+)
+def test_deferred_then_failed_shows_failure_reason_not_deferral(
+    desk: tuple[Seat, Seat], monkeypatch: pytest.MonkeyPatch, fault: str, state: str, reason: str
+) -> None:
+    """하루 상한으로 미뤘던 답장이 실패·알 수 없음으로 끝나면 까닭은 실패 이유다 — 미룬 까닭
+    「…에 보냅니다」는 보내기 시작할 때 끝난다(#199)."""
+    a, _ = desk
+    monkeypatch.setattr(replies, "DAILY_LIMIT", 1)
+    _sent(a)
+    assert _post(_mail(a, subject="두 번째 문의")) == 200
+    [second] = [m for m in _cases(a) if m.state == "pending"]
+    _confirm(a, second)
+    with with_tenant(a.tenant):
+        assert "하루 1통 상한" in Write.objects.get(message=second).reply.reason
+    with transaction.atomic():
+        Outbox.objects.filter(topic=replies.TOPIC, status="pending").update(
+            max_attempts=1, due_at=T0
+        )
+    FakeFault.objects.create(kind=fault)
+    _work()
+    with with_tenant(a.tenant):
+        write = Write.objects.select_related("reply").get(message=second)
+    assert (write.status, write.reply.reason) == (state, reason)
+    assert "보냅니다" not in _page(a)
+
+
 # ── 검토 명령 ──────────────────────────────────────────────────────────────────────────────
 
 
