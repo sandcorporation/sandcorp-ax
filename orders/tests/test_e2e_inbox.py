@@ -13,6 +13,7 @@ from accounts.testing import Seat, seat
 from connector import snapshots
 from intake.models import Message
 from orders import reference
+from orders.tests.test_confirm_box import _form
 
 pytestmark = [pytest.mark.e2e, pytest.mark.timeout(3, func_only=True)]
 
@@ -53,9 +54,18 @@ def _press(page: Page, target: Locator, key: str = "Enter") -> None:
     page.keyboard.press(key)
 
 
-def test_keyboard_only_paste_and_confirm_at_390px(
-    page: Page, live_server: LiveServer, staff: Seat
-) -> None:
+def _pasted(staff: Seat) -> list[Message]:
+    """BATCH 두 건을 서버 요청으로 올려 둔다 — 붙여넣기를 보는 시험이 아니면 브라우저로 안 한다."""
+    assert staff.client.post(staff.url(), {"text": BATCH}).status_code == 303
+    with with_tenant(staff.tenant):
+        return list(Message.objects.all())
+
+
+def _decide(staff: Seat, m: Message, data: dict[str, str | list[str]]) -> None:
+    assert staff.client.post(staff.url(f"m/{m.pk}/"), data).status_code == 303
+
+
+def test_keyboard_only_paste_at_390px(page: Page, live_server: LiveServer, staff: Seat) -> None:
     _login(page, live_server, staff)
     page.goto(staff.url())
     _no_side_scroll(page)
@@ -82,6 +92,15 @@ def test_keyboard_only_paste_and_confirm_at_390px(
     expect(draft.get_by_role("textbox", name="수량")).to_have_value("30")
     _no_side_scroll(page)
 
+
+def test_keyboard_only_confirm_all_then_writes_at_390px(
+    page: Page, live_server: LiveServer, staff: Seat
+) -> None:
+    _pasted(staff)
+    _login(page, live_server, staff)
+    page.goto(staff.url())
+
+    draft = page.get_by_role("form", name="초안")
     _press(page, draft.get_by_role("button", name="확인", exact=True))
     expect(page.get_by_role("heading", level=2, name="2번반영순")).to_be_visible()
     _press(page, draft.get_by_role("button", name="확인", exact=True))
@@ -94,20 +113,32 @@ def test_keyboard_only_paste_and_confirm_at_390px(
     _no_side_scroll(page)
 
 
-def test_keyboard_only_hold_drop_restore(page: Page, live_server: LiveServer, staff: Seat) -> None:
-    staff.client.post(staff.url(), {"text": BATCH})
+def test_keyboard_only_hold_then_reopen_from_queue(
+    page: Page, live_server: LiveServer, staff: Seat
+) -> None:
+    _pasted(staff)
     _login(page, live_server, staff)
     page.goto(staff.url())
 
-    draft = page.get_by_role("form", name="초안")
-    _press(page, draft.get_by_role("button", name="보류"))
+    _press(page, page.get_by_role("form", name="초안").get_by_role("button", name="보류"))
     queue = page.get_by_role("navigation", name="확인 전·보류 건")
     expect(queue.get_by_role("link", name="1번 선우길, 보류")).to_be_visible()
     expect(page.get_by_role("heading", level=2, name="2번반영순")).to_be_visible()
 
     _press(page, queue.get_by_role("link", name="1번 선우길, 보류"))
     expect(page.get_by_role("heading", level=2, name="1번선우길")).to_be_visible()
-    _press(page, draft.get_by_role("button", name="버리기"))
+
+
+def test_keyboard_only_drop_held_then_restore(
+    page: Page, live_server: LiveServer, staff: Seat
+) -> None:
+    first = _pasted(staff)[0]
+    _decide(staff, first, {"action": "hold"})
+    _login(page, live_server, staff)
+    page.goto(staff.url(f"?m={first.pk}"))
+
+    queue = page.get_by_role("navigation", name="확인 전·보류 건")
+    _press(page, page.get_by_role("form", name="초안").get_by_role("button", name="버리기"))
     expect(queue.get_by_role("link", name=re.compile("^1번 선우길"))).to_have_count(0)
     expect(page.get_by_role("heading", level=2, name="2번반영순")).to_be_focused()
     expect(page.get_by_role("heading", level=2, name="2번반영순")).to_have_accessible_description(
@@ -128,10 +159,7 @@ def test_keyboard_only_hold_drop_restore(page: Page, live_server: LiveServer, st
 def test_keyboard_only_drop_last_then_restore_from_all_dropped(
     page: Page, live_server: LiveServer, staff: Seat
 ) -> None:
-    staff.client.post(staff.url(), {"text": BATCH})
-    with with_tenant(staff.tenant):
-        first = Message.objects.all()[0]
-    assert staff.client.post(staff.url(f"m/{first.pk}/"), {"action": "skip"}).status_code == 303
+    _decide(staff, _pasted(staff)[0], {"action": "skip"})
     _login(page, live_server, staff)
     page.goto(staff.url())
 
@@ -149,14 +177,10 @@ def test_keyboard_only_drop_last_then_restore_from_all_dropped(
 
 
 def test_keyboard_only_manual_excel_close(page: Page, live_server: LiveServer, staff: Seat) -> None:
-    assert staff.client.post(staff.url(), {"text": BATCH}).status_code == 303
+    first = _pasted(staff)[0]
+    _decide(staff, first, _form(first))
     _login(page, live_server, staff)
-    page.goto(staff.url())
-    _press(
-        page, page.get_by_role("form", name="초안").get_by_role("button", name="확인", exact=True)
-    )
-
-    _press(page, page.get_by_role("link", name=re.compile("^쓰기 상태")))
+    page.goto(staff.url("writes/"))
     item = page.get_by_role("list", name="쓰기").get_by_role("listitem").filter(has_text="선우길")
     expect(item).to_contain_text("대기")
     opener = item.get_by_role("link", name="선우길 엑셀에 직접 넣음으로 닫기")

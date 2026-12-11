@@ -74,20 +74,30 @@ def _consent(
     page: Page, live_server: LiveServer, who: Seat, fakes: FakeProviders, *, deny: bool
 ) -> None:
     """공급자 동의 화면(바깥 https)에서 「허용」·「거부」 — 가짜 공급자가 답하고, 키트 콜백·앱
-    돌아오는 길은 브라우저와 같은 세션으로 지나 브라우저를 돌아온 화면으로 보낸다(Playwright 는
-    리다이렉트 사슬 뒤 요청을 route 로 넘기지 않는다)."""
+    돌아오는 길은 브라우저와 같은 세션으로 지나 브라우저를 돌아온 화면으로 보낸다.
+
+    동의 화면으로 보내는 앱의 POST 를 잡는다. Playwright 는 리다이렉트 뒤 요청을 route 로 넘기지
+    않아, 바깥 주소를 잡으면 이름 풀이에 실패한 Chrome 이 1초 뒤 다시 시도할 때야 걸린다."""
 
     def answer(route: Route) -> None:
-        query = fakes.authorize(route.request.url, account="help", deny=deny)
+        if route.request.method != "POST":
+            route.fallback()
+            return
+        sent = route.fetch(max_redirects=0)
+        away = sent.headers.get("location", "")
+        if not away.startswith("https://"):
+            route.fulfill(response=sent)
+            return
+        query = fakes.authorize(away, account="help", deny=deny)
         try:
             r = who.client.get(kit.CALLBACK, query)
             back = urlsplit(r["Location"])
             r = who.client.get(f"{back.path}?{back.query}")
         finally:  # 처리기는 제 문맥(greenlet)의 DB 연결을 연다 — 끝정리가 DB 를 지우도록 닫는다
             connections.close_all()
-        route.fulfill(status=302, headers={"Location": f"{live_server.url}{r['Location']}"})
+        route.fulfill(status=303, headers={"Location": f"{live_server.url}{r['Location']}"})
 
-    page.route("https://**/*", answer)
+    page.route(f"{live_server.url}{who.url('settings/')}**", answer)
 
 
 def test_keyboard_only_mail_panel_at_390px(
