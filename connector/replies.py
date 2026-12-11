@@ -111,6 +111,8 @@ def _apply(write: Write, event: Event, **fields: Any) -> bool:
     write.save(update_fields=["status", "updated_at"])
     if to is ReplyState.UNKNOWN and before is not ReplyState.UNKNOWN:
         fields |= {"unknown_since": now(), "looked_at": now()}
+    if to is ReplyState.SENDING and before is not to:
+        fields = {"reason": ""} | fields  # 미룬 까닭은 보내기 시작하면 끝 — 실패 이유 칸을 비운다
     if to is ReplyState.SENT and before is not to:
         fields = {"reason": ""} | fields  # 미룬 까닭·반송 이유는 보냄에서 지운다
         if not write.reply.sent_at:
