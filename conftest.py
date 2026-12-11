@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 import pytest
 from django.db import connections
 from django.test import TransactionTestCase
-from playwright.sync_api import Browser, Page, Route, sync_playwright
+from playwright.sync_api import Browser, BrowserContext, Page, Route, sync_playwright
 from pytest_django import DjangoDbBlocker
 from pytest_django.live_server_helper import LiveServer
 
@@ -205,7 +205,9 @@ def two_tenants(db: None) -> tuple[Seat, Seat]:
 
 
 @pytest.fixture(scope="module")
-def browser(django_db_setup: None, django_db_blocker: DjangoDbBlocker) -> Generator[Browser]:
+def browser(
+    django_db_setup: None, django_db_blocker: DjangoDbBlocker, live_server: LiveServer
+) -> Generator[Browser]:
     # Playwright 동기 API 는 이 스레드에 이벤트 루프를 둔다. 시험 DB 는 루프 전에 만들고
     # 루프 안의 연결은 여기서 닫는다.
     with pytest.MonkeyPatch.context() as patch:
@@ -216,28 +218,48 @@ def browser(django_db_setup: None, django_db_blocker: DjangoDbBlocker) -> Genera
                 # 시험은 바깥에 나가지 않는다 — 브라우저 스스로의 요청도 이름을 못 푼다.
                 args=["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost"],
             )
+            with django_db_blocker.unblock():
+                _warm_up(chrome, live_server.url)
             yield chrome
             chrome.close()
             with django_db_blocker.unblock():
                 connections.close_all()
 
 
-@pytest.fixture
-def page(
-    browser: Browser, live_server: LiveServer, request: pytest.FixtureRequest
-) -> Generator[Page]:
-    context = browser.new_context(base_url=live_server.url)
-    context.route(lambda url: not url.startswith(live_server.url), lambda route: route.abort())
+def _new_context(browser: Browser, url: str) -> BrowserContext:
+    context = browser.new_context(base_url=url)
+    context.route(lambda u: not u.startswith(url), lambda route: route.abort())
     # 정적 파일(디자인 시스템·글꼴 조각)은 시험마다 새 문맥이라 캐시가 비어 Django 가 수십 번
     # 내준다. 같은 파일을 브라우저 쪽에서 바로 내줘 서버 CPU 를 화면 그리기에만 쓰게 한다.
-    assets = f"{live_server.url}/assets/"
+    assets = f"{url}/assets/"
     context.route(
-        lambda url: url.startswith(assets),
+        lambda u: u.startswith(assets),
         lambda route: route.fulfill(
             path=STATIC / route.request.url.removeprefix(assets).split("?", 1)[0]
         ),
     )
     context.tracing.start(screenshots=True, snapshots=True)
+    return context
+
+
+def _warm_up(browser: Browser, url: str) -> None:
+    """새 Chrome 의 첫 쪽 비용(렌더러 기동, CSS·글꼴을 디스크에서 처음 읽기, 낭독기 이름 계산)을
+    어느 시험도 혼자 내지 않게 미리 치른다. 새 러너에선 이것만으로 시험 본문 3초를 넘겼다."""
+    context = _new_context(browser, url)
+    page = context.new_page()
+    page.goto("/warm-up")  # 없는 주소 — 404 화면도 앱과 같은 틀(web/base.html)이고 DB 를 안 쓴다
+    page.get_by_role("link", name="첫 화면으로").focus()
+    page.keyboard.press("Tab")
+    page.evaluate("document.fonts.ready.then(() => true)")
+    context.tracing.stop()
+    context.close()
+
+
+@pytest.fixture
+def page(
+    browser: Browser, live_server: LiveServer, request: pytest.FixtureRequest
+) -> Generator[Page]:
+    context = _new_context(browser, live_server.url)
     opened = context.new_page()
     opened.set_default_timeout(2_500)
     yield opened
