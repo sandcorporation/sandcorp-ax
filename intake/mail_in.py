@@ -134,8 +134,10 @@ def receive_mail(
     `via` 는 연결 메일함으로 받았을 때 그 출처(머리에 경로·연결·공급자 id·스레드 id).
     """
     sender = address(mail.sender)
-    extra: dict[str, str] = {"sender": mail.sender_name or sender, "subject": mail.subject}
-    if not manual and isinstance(flow, ConfigFlow):
+    extra: dict[str, object] = {"sender": mail.sender_name or sender, "subject": mail.subject}
+    if manual:
+        extra["manual"] = True  # 보낸 이는 직원 — 건 제목은 고칠 때 넣은 고객으로(#201)
+    elif isinstance(flow, ConfigFlow):
         extra |= flow.sender_fields(mail.sender_name, sender)
     text = f"{mail.subject}\n\n{mail.text}" if mail.subject else mail.text
     try:

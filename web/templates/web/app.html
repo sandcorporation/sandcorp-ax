@@ -9,7 +9,7 @@
 {% if flow_def.pipe %}<div class="ax-flow">{% include "web/_icon.html" with name="flow" %}<span>{{ flow_def.pipe }}</span></div>{% endif %}
 <nav class="ax-nav" aria-label="주요 메뉴">
 {% for g in nav %}{% if g.title %}<p class="sc-sidenav-heading">{{ g.title }}</p>{% endif %}
-{% for i in g.items %}<a class="sc-sidenav-item" href="{{ i.href }}" title="{{ i.label }}"{% if i.current or i.key == tab %} aria-current="page"{% endif %}>{% include "web/_icon.html" with name=i.key %}<span class="sc-sidenav-label">{{ i.label }}</span>{% if i.count is not None %}<span class="sc-sidenav-count">{{ i.count }}</span>{% endif %}{% if i.mark_text %}<span class="sc-badge sc-badge--warning ax-dot" data-mark="{{ i.mark }}">{{ i.mark_text }}</span>{% elif i.mark %}<span class="sc-badge sc-badge--warning" data-mark="{{ i.mark }}" title="Slack 알림 멈춤"><span aria-hidden="true">!</span><span class="sc-visually-hidden">Slack 알림 멈춤</span></span>{% endif %}</a>
+{% for i in g.items %}<a class="sc-sidenav-item" href="{{ i.href }}" title="{{ i.label }}"{% if i.current or i.key == tab %} aria-current="page"{% endif %}>{% include "web/_icon.html" with name=i.icon|default:i.key %}<span class="sc-sidenav-label">{{ i.label }}</span>{% if i.count is not None %}<span class="sc-sidenav-count">{{ i.count }}</span>{% endif %}{% if i.mark_text %}<span class="sc-badge sc-badge--warning ax-dot" data-mark="{{ i.mark }}">{{ i.mark_text }}</span>{% elif i.mark %}<span class="sc-badge sc-badge--warning" data-mark="{{ i.mark }}" title="Slack 알림 멈춤"><span aria-hidden="true">!</span><span class="sc-visually-hidden">Slack 알림 멈춤</span></span>{% endif %}</a>
 {% endfor %}{% endfor %}
 </nav>
 </aside>

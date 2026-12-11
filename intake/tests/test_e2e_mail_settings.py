@@ -24,6 +24,7 @@ from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.mailbox.testing import FakeProviders
 
 from accounts.testing import Seat, seat
+from conftest import HeldScript
 from intake import mail_settings, mailbox_link, mailbox_page, slack_link
 from intake.mailbox_link import Outcome
 from intake.models import FlowDef, FlowSettings
@@ -202,6 +203,42 @@ def test_keyboard_focus_stays_after_switch_and_save(
     expect(page.locator(".sc-savebar-text")).to_have_text(on)
     expect(page.get_by_role("button", name="끄기")).to_be_focused()
     expect(page.get_by_role("button", name="끄기")).to_have_accessible_description(on)
+
+
+def test_focus_lands_before_script_so_keys_typed_right_away_stay(
+    page: Page, live_server: LiveServer, admin: Seat, slow_js: HeldScript
+) -> None:
+    """초점은 다시 그린 쪽이 보이기 전에 한 번에 옮겨진다 — ax.js 가 늦어도 켜기 오류 바로 뒤 친
+    글자가 문의 주소 칸에 남고, 저장 뒤 Shift+Tab 은 저장 단추 자리에서 시작한다(#202)."""
+    page.context.add_cookies(
+        [{"name": "sessionid", "value": admin.client.cookies["sessionid"].value,
+          "url": live_server.url}]
+    )  # fmt: skip
+    page.goto(admin.url("settings/flow/"))
+    slow_js.hold()
+    page.get_by_role("button", name="켜기").focus()
+    page.keyboard.press("Enter")  # 문의 주소 없이 켜기 → 오류
+    form = page.get_by_role("form", name="견적 문의 경로·주소")
+    inquiry = form.get_by_role("textbox", name="문의 주소")
+    expect(inquiry).to_have_attribute("aria-invalid", "true")  # 오류 쪽이 그려졌다
+    page.keyboard.type("help@example.com")
+    slow_js.release()
+    expect(inquiry).to_have_value("help@example.com")
+    expect(inquiry).to_be_focused()
+
+    slow_js.hold()
+    page.keyboard.press("Tab")
+    page.keyboard.press("Tab")
+    save = form.get_by_role("button", name="저장")
+    expect(save).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(page.locator(".sc-savebar-text")).to_have_text("저장했습니다")
+    page.keyboard.press("Shift+Tab")
+    expect(form.get_by_role("textbox", name="직원 주소")).to_be_focused()
+    slow_js.release()
+    expect(
+        form.get_by_role("textbox", name="직원 주소")
+    ).to_be_focused()  # 늦은 스크립트가 덮지 않는다
 
 
 def test_connection_change_after_save_error_redraws_folder(

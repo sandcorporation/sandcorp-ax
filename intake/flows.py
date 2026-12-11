@@ -127,6 +127,7 @@ class Flow:
     card_template: str = "intake/_card.html"  # 칸마다 글 상자 하나
     batch_prefix: str = "B"  # 묶음 이름 앞자리(B-1210-03)
     noun: str = "글"  # 「확인할 글이 없습니다」의 글
+    icon: str = "flow"  # 메뉴 아이콘(web/_icon.html) — 업무마다 달라 보이게(#203)
     source_label: str = "받은 글"  # 원문 머리
     pipe: str = ""  # 들어오는 곳 → 쓰는 곳(사이드 메뉴)
     writes_label: str = "쓰기 상태"  # 쓰기 상태 화면·메뉴 이름(메일 답장 업무는 「답장 상태」)

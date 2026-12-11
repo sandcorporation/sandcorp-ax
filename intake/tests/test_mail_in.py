@@ -24,8 +24,9 @@ from sandcorp_kit.usage.limits import set_limit
 
 from accounts.testing import Seat
 from intake import ai as intake_ai
-from intake import mail_settings
+from intake import mail_settings, shell
 from intake.models import FlowDef, FlowSettings, LedgerEntry, MailHead, Message, Paste
+from intake.views import REPLY_QUEUED
 from mailgate import inbound
 from mailgate.fake import inbound_body, sign
 from mailgate.models import FilteredMail, ForwardingConfirmation, InboundAddress
@@ -270,6 +271,23 @@ def test_scenario_5_manual_forward_by_staff_only(desk: tuple[Seat, Seat]) -> Non
     assert _post(_mail(a, "fwd", sender=_staff(a), spf="fail", dkim="fail", subject="다른")) == 200
     assert len(_cases(a)) == 1
     assert _filtered(a) == [Reason.NOT_STAFF, Reason.NOT_STAFF]
+
+
+def test_staff_forward_confirm_names_customer_not_staff(desk: tuple[Seat, Seat]) -> None:
+    """직원 전달 건은 알림·건 제목이 고칠 때 넣은 고객 메일이다(#201). 보통 문의는 그대로."""
+    a, _ = desk
+    with with_tenant(a.tenant):
+        FlowSettings.objects.filter(flow=KEY).update(enabled=True)
+    assert _post(_mail(a, "fwd", sender=_staff(a))) == 200
+    assert _post(_mail(a, from_name="김고객", subject="배송 문의")) == 200
+    fwd, plain = sorted(_cases(a), key=lambda m: not m.draft.get("manual"))
+    for m, mail in ((fwd, "real@example.com"), (plain, CUSTOMER)):
+        form = {"action": "confirm", "f1": "홍고객", "f2": mail, "f3": "견적", "f4": "네"}
+        assert a.client.post(a.url(f"m/{m.pk}/"), form).status_code == 303
+        text = a.client.session[shell.NOTICE_KEY]["text"]
+        who = "real@example.com" if m == fwd else "김고객"
+        assert text == f"1번 {who} {REPLY_QUEUED}"
+    assert _staff(a) not in a.client.get(a.url(f"w/{KEY}/")).content.decode()
 
 
 def test_scenario_10_auto_spam_loop_off_filtered_bad_signature_401(

@@ -11,12 +11,15 @@ import pytest
 from playwright.sync_api import Page, expect
 from pytest_django.live_server_helper import LiveServer
 from sandcorp_kit.core.context import with_tenant
+from sandcorp_kit.mailbox.fake_server import FakeServer
 from sandcorp_kit.mailbox.models import MailConnection
 
 from accounts.testing import Seat, seat
 from intake import mailbox_link, mailbox_page
 from intake.mailbox_link import Outcome
-from intake.tests.mailbox_kit import providers, stored
+from intake.tests.mailbox_kit import HELP, providers, stored
+from intake.tests.test_mailbox_in import KEY
+from intake.tests.test_mailbox_reply import _confirm, _ready, server  # noqa: F401 — 고정물
 
 pytestmark = [pytest.mark.e2e, pytest.mark.timeout(3, func_only=True)]
 
@@ -107,3 +110,43 @@ def test_returned_notice_describes_focus(
     expect(heading).to_be_focused()
     n = mailbox_page.notice(got)
     expect(heading).to_have_accessible_description(f"{n.title} {n.text}".strip())
+
+
+@pytest.fixture
+def held(transactional_db: None, server: FakeServer) -> Generator[Seat]:  # noqa: F811
+    """그 연결로 나갈 대기 답장 하나가 있는 채 끊긴(다시 연결 필요) 연결."""
+    who = seat("alpha", role="admin")
+    line, m = _ready(who, server.fakes)
+    _confirm(who, m)
+    with with_tenant(who.tenant):
+        MailConnection.objects.filter(pk=line.pk).update(
+            status="needs_reconnect", reason="invalid_grant"
+        )
+    yield who
+
+
+def test_keyboard_waiting_count_links_to_reply_status_at_390px(
+    page: Page, live_server: LiveServer, held: Seat
+) -> None:
+    """끊김 카드·끊기 확인 창의 대기 답장 수, 카드의 수에서 키보드로 답장 상태 화면으로(#204)."""
+    page.context.add_cookies(
+        [{"name": "sessionid", "value": held.client.cookies["sessionid"].value,
+          "url": live_server.url}]
+    )  # fmt: skip
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(held.url("settings/mailbox/"))
+    wide = page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
+    assert wide <= 0, f"가로 스크롤 {wide}px"
+    page.get_by_role("button", name=f"{HELP.mail} 연결 끊기").focus()
+    page.keyboard.press("Enter")
+    dialog = page.get_by_role("dialog", name=f"{HELP.mail} 연결을 끊을까요?")
+    expect(dialog).to_contain_text("대기 답장 1통은 보내지 않고 실패로 남깁니다.")
+    page.keyboard.press("Escape")
+    expect(dialog).to_be_hidden()
+
+    page.get_by_role("button", name=f"{HELP.mail} 다시 연결").focus()
+    page.keyboard.press("Shift+Tab")
+    link = page.get_by_role("link", name="대기 답장 1통")
+    expect(link).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(page).to_have_url(f"{live_server.url}{held.url(f'w/{KEY}/writes/')}")

@@ -19,6 +19,7 @@ from sandcorp_kit.core.context import current_tenant
 from sandcorp_kit.mailbox import conf
 
 from accounts.access import member_page
+from connector import replies
 from intake import mailbox_link, shell
 from intake.mailbox_link import Connection, Outcome
 from intake.models import FlowDef, FlowSettings
@@ -84,6 +85,26 @@ def reason(c: Connection) -> str:
     return REASONS.get(c.reason, c.reason or "공급자가 연결을 받지 않습니다")
 
 
+@dataclass(frozen=True)
+class Waiting:
+    """그 연결로 나갈 대기 답장 수와 그 답장 상태 화면(`url`, 볼 권한이 없으면 빈 글)."""
+
+    count: int = 0
+    url: str = ""
+
+
+def waiting(connection_id: str, *, can_see: bool = True) -> Waiting:
+    """대기 답장(`replies.waiting` — 끊기·다시 연결과 같은 줄)의 수. 링크는 첫 줄 업무의
+    답장 상태 화면."""
+    rows = replies.waiting(connection_id)
+    count = rows.count()
+    flow = rows.values_list("write__message__paste__flow", flat=True).first() if count else ""
+    if not (flow and can_see):
+        return Waiting(count)
+    slug = current_tenant().slug
+    return Waiting(count, reverse("intake:flow_writes", kwargs={"slug": slug, "flow": flow}))
+
+
 def uses(connection_id: str) -> list[str]:
     """그 연결을 쓰는 업무(「견적 문의 (받기·보내기) · 꺼짐」)."""
     names = dict(FlowDef.objects.values_list("key", "name"))
@@ -104,6 +125,7 @@ class Card:
     c: Connection
     uses: list[str]
     effects: list[Effect] = field(default_factory=list)  # 끊으면 생길 일(`plan`)
+    waiting: Waiting = field(default_factory=Waiting)
 
     @property
     def cut_lines(self) -> list[str]:
@@ -289,7 +311,11 @@ def mailbox_page(request: HttpRequest, slug: str) -> HttpResponse:
             raise Http404
         return action(request)
     outcome = mailbox_link.outcome(request)
-    cards = [Card(c, uses(c.id), plan(c.id)) for c in mailbox_link.connections()]
+    see = shell.can(request, "intake.paste")  # 답장 상태 화면을 볼 권한
+    cards = [
+        Card(c, uses(c.id), plan(c.id), waiting(c.id, can_see=see))
+        for c in mailbox_link.connections()
+    ]
     context = shell.context(request, "mailbox") | {
         "cards": cards,
         "notice": notice(outcome) if outcome else None,

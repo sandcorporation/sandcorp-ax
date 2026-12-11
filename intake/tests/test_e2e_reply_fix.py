@@ -12,6 +12,7 @@ from pytest_django.live_server_helper import LiveServer
 from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat, seat
+from conftest import HeldScript
 from connector.tests.test_reply_failures import NEW, _delivery, _work
 from connector.tests.test_reply_mail import _case, _confirm, _write
 from intake.models import FlowDef, FlowSettings
@@ -179,3 +180,51 @@ def test_confirm_focuses_next_draft_with_result_as_description(
     expect(heading).to_have_accessible_description(
         re.compile("김고객 확인해 답장을 보낼 차례에 넣었습니다")
     )
+
+
+def test_focus_set_before_script_after_open_confirm_and_resend(
+    page: Page, live_server: LiveServer, two: Seat, slow_js: HeldScript
+) -> None:
+    """ax.js 가 늦게 와도(실제 브라우저는 이동마다 다시 확인) 목록에서 연 건·확인 뒤 초점은
+    그린 즉시 그 자리 — 문서 처음이 아니고, 늦게 온 스크립트가 덮지 않는다(#202)."""
+    page.context.add_cookies(
+        [{"name": "sessionid", "value": two.client.cookies["sessionid"].value,
+          "url": live_server.url}]
+    )  # fmt: skip
+    page.goto(two.url(f"w/{KEY}/"))
+    slow_js.hold()
+    page.get_by_role("link", name=re.compile("박고객")).focus()
+    page.keyboard.press("Enter")  # 목록에서 건 열기
+    expect(page.get_by_role("heading", name=re.compile("박고객"))).to_be_focused()
+    page.get_by_role("combobox", name="분류").select_option("견적")
+    page.get_by_role("textbox", name="답장 초안").fill("견적서를 보내 드리겠습니다.")
+    page.get_by_role("button", name="확인", exact=True).focus()
+    page.keyboard.press("Enter")
+    heading = page.get_by_role("heading", name=re.compile("김고객"))
+    expect(heading).to_be_focused()
+    expect(heading).to_have_accessible_description(
+        re.compile("박고객 확인해 답장을 보낼 차례에 넣었습니다")
+    )
+    slow_js.release()
+    expect(heading).to_be_focused()
+
+
+def test_resend_focus_set_before_script(
+    page: Page, live_server: LiveServer, bounced: Seat, slow_js: HeldScript
+) -> None:
+    """다시 보내기 뒤 초점은 ax.js 를 기다리지 않고 그 줄 제목(#202)."""
+    page.context.add_cookies(
+        [{"name": "sessionid", "value": bounced.client.cookies["sessionid"].value,
+          "url": live_server.url}]
+    )  # fmt: skip
+    page.goto(bounced.url(f"w/{KEY}/writes/"))
+    slow_js.hold()
+    page.get_by_role("link", name=f"{CUSTOMER} 답장 주소 고쳐 다시 보내기").focus()
+    page.keyboard.press("Enter")
+    field = page.get_by_role("textbox", name="받는 이 주소")
+    expect(field).to_be_focused()
+    field.fill(NEW)
+    page.keyboard.press("Enter")
+    row = page.get_by_text(f"받는 이 {NEW}", exact=True)
+    expect(row).to_be_focused()
+    slow_js.release()

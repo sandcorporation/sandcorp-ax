@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 import pytest
 from django.db import connections
 from django.test import TransactionTestCase
-from playwright.sync_api import Browser, Page, sync_playwright
+from playwright.sync_api import Browser, Page, Route, sync_playwright
 from pytest_django import DjangoDbBlocker
 from pytest_django.live_server_helper import LiveServer
 
@@ -246,3 +246,32 @@ def page(
     trace = Path("test-results") / f"{request.node.name}.zip" if failed else None
     context.tracing.stop(path=trace)
     context.close()
+
+
+class HeldScript:
+    """`/assets/ax/ax.js` 를 `hold()` 뒤부터 붙잡아 둔다 — 실제 브라우저는 이동마다 ax.js 를
+    다시 확인(no-cache)해 그 왕복 동안 쪽이 그려진 채 사용자가 키를 친다. `release()` 로 내준다."""
+
+    def __init__(self, page: Page) -> None:
+        self.on = False
+        self.held: list[Route] = []
+        page.route("**/assets/ax/ax.js", self._take)
+
+    def _take(self, route: Route) -> None:
+        if self.on:
+            self.held.append(route)
+        else:
+            route.fulfill(path=STATIC / "ax" / "ax.js")
+
+    def hold(self) -> None:
+        self.on = True
+
+    def release(self) -> None:
+        self.on = False
+        while self.held:
+            self.held.pop().fulfill(path=STATIC / "ax" / "ax.js")
+
+
+@pytest.fixture
+def slow_js(page: Page) -> HeldScript:
+    return HeldScript(page)

@@ -211,6 +211,7 @@ def _link_picker(index: LinkIndex, draft: parser.Draft, options: list[str]) -> L
 class OrderFlow(flows.Flow):
     key = "orders"
     label = "주문"
+    icon = "order"
     kinds = parser.KIND_LABEL
     fields = (
         flows.Field("customer", "거래처"),

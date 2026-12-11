@@ -39,6 +39,7 @@ class NavItem:
     count: int | None = None
     current: bool = False
     mark: str = ""  # 메뉴 옆 경고 표시(예: Slack 알림 멈춤 `slack`, 메일 연결 끊김 `mail`)
+    icon: str = ""  # 비우면 `key` 의 아이콘
 
     @property
     def mark_text(self) -> str:
@@ -142,7 +143,8 @@ def _flow_picker(flow: flows.Flow) -> NavGroup | None:
     if len(shown) < 2:
         return None
     items = [
-        NavItem("flow", f.label, flow_url("inbox", f), current=f.key == flow.key) for f in shown
+        NavItem("flow", f.label, flow_url("inbox", f), current=f.key == flow.key, icon=f.icon)
+        for f in shown
     ]
     return NavGroup("업무", items)
 

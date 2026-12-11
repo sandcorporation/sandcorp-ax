@@ -26,22 +26,33 @@ ONCE_PER = timedelta(days=1)
 SUBJECT = "메일 연결을 다시 해야 합니다"
 
 
-def page_url(tenant: Tenant) -> str:
-    """「관리 › 메일 연결」 화면의 절대 주소 — 사이트 뿌리는 키트 `MAILBOX.RETURN_URL`(공급자 앱에
-    등록한 `/mailbox/back/` 절대 주소)의 스킴·호스트(Slack 카드의 `site_origin` 과 같은 법)."""
+def _absolute(path: str) -> str:
+    """사이트 절대 주소 — 뿌리는 키트 `MAILBOX.RETURN_URL`(공급자 앱에 등록한 `/mailbox/back/`
+    절대 주소)의 스킴·호스트(Slack 카드의 `site_origin` 과 같은 법)."""
     parts = urlsplit(conf.return_url())
-    path = reverse("intake:mailbox", kwargs={"slug": tenant.slug})
     return f"{parts.scheme}://{parts.netloc}{path}"
 
 
+def page_url(tenant: Tenant) -> str:
+    """「관리 › 메일 연결」 화면의 절대 주소."""
+    return _absolute(reverse("intake:mailbox", kwargs={"slug": tenant.slug}))
+
+
 def _body(tenant: Tenant, line: MailConnection, reason: str) -> str:
-    from intake.mailbox_page import REASONS
+    from intake.mailbox_page import REASONS, waiting
 
     label = PROVIDER_LABELS.get(line.provider, line.provider)  # type: ignore[call-overload]
     why = REASONS.get(reason, "공급자가 연결을 받지 않습니다")
+    held = waiting(line.pk)
+    stop = "다시 연결할 때까지 받기가 멈춥니다."
+    if held.count:
+        stop = (
+            f"다시 연결할 때까지 받기가 멈추고 대기 답장 {held.count}통을 보내지 않습니다.\n"
+            f"답장 상태: {_absolute(held.url)}"
+        )
     return (
         f"{tenant.name}: 메일 연결 {line.address}({label})을 다시 연결해야 합니다. {why}.\n"
-        "다시 연결할 때까지 받기가 멈추고 대기 답장은 보내지 않습니다.\n"
+        f"{stop}\n"
         f"관리 › 메일 연결에서 [다시 연결]을 누르세요: {page_url(tenant)}"
     )
 
