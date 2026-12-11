@@ -320,7 +320,10 @@ def test_relative_day_words_get_their_date_on_the_printout(two_tenants: tuple[Se
 def test_dated_marks_only_relative_words() -> None:
     assert parser.dated("오늘 오후, 모레 꼭", "2026-04-30") == "오늘(4/30) 오후, 모레(5/2) 꼭"
     assert parser.dated("내일(4/15)", "2026-04-14") == "내일(4/15)"  # 이미 붙은 날짜
-    assert parser.dated("내일", "") == "내일" and parser.dated("화요일", "2026-04-14") == "화요일"
+    assert (
+        parser.dated("내일", "") == "내일"
+        and parser.dated("화요일", "2026-04-14") == "화요일(4/14)"
+    )
 
 
 def test_printout_shows_twin_value_and_old_village(two_tenants: tuple[Seat, Seat]) -> None:

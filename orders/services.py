@@ -181,9 +181,14 @@ class Edits:
     lines_posted: bool = True  # 줄 칸을 보냈나(뺀 줄 빼고 남은 것이 `lines`)
 
 
-def current_draft(message: Message) -> parser.Draft:
-    """저장한 초안에 지금의 장부(확인한 주문)을 다시 맞춘다."""
-    ref, rows = reference.current(), ledger_rows()
+def current_draft(
+    message: Message,
+    ref: parser.Reference | None = None,
+    rows: list[parser.Row] | None = None,
+) -> parser.Draft:
+    """저장한 초안에 지금의 장부를 다시 맞춘다. 건 여럿이면 ref·rows 를 한 번만 읽어 넘긴다."""
+    ref = ref or reference.current()
+    rows = ledger_rows() if rows is None else rows
     draft = parser.draft_from_dict(message.draft)
     if draft.ref_past:
         draft.past_orders = parser.past_orders(ref, draft, rows)

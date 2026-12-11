@@ -228,8 +228,8 @@ class OrderFlow(flows.Flow):
     )
     card_template = "orders/_card.html"
     noun = "주문"
-    source_label = "카톡 글"
-    pipe = "카톡 글 → 주문장부"
+    source_label = "받은 글"
+    pipe = "받은 글 → 주문장부"
     ok_labels = OK_LABEL
     kind_tones = {"change": "warning", "cancel": "warning"}  # noqa: RUF012
     output = flows.Slot("orders:dispatch", "배차표")
@@ -259,7 +259,7 @@ class OrderFlow(flows.Flow):
             if failed and failed.message.pk == message.pk:
                 card = failed
             else:
-                card = flows.Card(message, services.current_draft(message))
+                card = flows.Card(message, services.current_draft(message, ref, rows))
             draft: parser.Draft = card.draft
             card.extra["ref"] = ref
             if panel := panels.get(message.pk):

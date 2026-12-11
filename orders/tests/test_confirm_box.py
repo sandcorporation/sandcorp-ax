@@ -4,6 +4,7 @@ import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
 from sandcorp_kit.core.clock import FixedClock, use_clock
 from sandcorp_kit.core.context import with_tenant
 
@@ -12,6 +13,7 @@ from intake import services as intake_services
 from intake.models import LedgerEntry, Message
 from orders import reference
 from orders.models import OrderLine
+from orders.parser import Row
 
 DATA = Path(__file__).parent / "data" / "reference.json"
 T0 = datetime(2026, 4, 14, 0, 0, tzinfo=UTC)
@@ -207,3 +209,29 @@ def test_row_title_is_customer_then_candidate_then_sender(two_tenants: tuple[Sea
     assert r.status_code == 303
     writes = a.client.get(a.url("writes/")).content.decode()
     assert "박말순" in writes and "보낸 사람 없음" not in writes and "편옥자" not in writes
+
+
+def test_ledger_is_read_once_however_many_cards(
+    two_tenants: tuple[Seat, Seat], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from orders import services
+
+    a, _ = two_tenants
+    _load(a)
+    reads = []
+    real = services.ledger_rows
+
+    def counted() -> list[Row]:
+        reads.append(1)
+        return real()
+
+    monkeypatch.setattr(services, "ledger_rows", counted)
+    with use_clock(FixedClock(T0)):
+        a.client.post(a.url(), {"text": BATCH.rsplit("\n", 2)[0]})
+        assert a.client.get(a.url()).status_code == 200
+        one = len(reads)
+        reads.clear()
+        a.client.post(a.url(), {"text": BATCH})
+        assert a.client.get(a.url()).status_code == 200
+    assert len(_messages(a)) == 4
+    assert len(reads) == one

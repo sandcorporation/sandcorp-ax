@@ -352,12 +352,20 @@ def customer_in_text(ref: Reference, text: str) -> CustomerPick | None:
     return CustomerPick(None, [h.code for h in hits], f"글 안의 거래처 이름 「{names}」 — 고르세요")
 
 
+def eun(word: str) -> str:
+    """받침에 맞는 은/는. 한글로 끝나지 않으면 `은(는)`."""
+    last = word[-1:]
+    if not "가" <= last <= "힣":
+        return "은(는)"
+    return "은" if (ord(last) - 0xAC00) % 28 else "는"
+
+
 def resolve_customer(ref: Reference, name: str) -> CustomerPick:
     hits = match_customers(ref, name)
     if len(hits) == 1:
         return CustomerPick(hits[0].code)
     if not hits:
-        reason = f"「{name}」은 거래처 목록에 없음" if name else "보낸 사람이 없음"
+        reason = f"「{name}」{eun(name)} 거래처 목록에 없음" if name else "보낸 사람이 없음"
         return CustomerPick(None, [], reason)
     warn = ""
     if len({h.phone for h in hits}) < len(hits):
@@ -565,11 +573,28 @@ def delivery_from(text: str, base: str) -> tuple[str, str]:
         return add_days(base, 1), "날짜 말이 없어 다음날로 채움"
     if m[1]:
         return add_days(base, {"오늘": 0, "내일": 1, "모레": 2, "글피": 3}[m[1]]), ""
-    return add_days(base, (_DAY[m[2]] - _weekday(base) + 7) % 7), ""
+    ahead = (_DAY[m[2]] - _weekday(base) + 7) % 7
+    flag = f"{m[2]}요일이 받은 날이라 오늘로 채움 — 다음 주면 고치세요" if ahead == 0 else ""
+    return add_days(base, ahead), flag
 
 
-_RELATIVE = re.compile(r"(오늘|내일|모레|글피)(?!\s*\()")
+_RELATIVE = re.compile(
+    r"(오늘|내일|모레|글피)(?!\s*\()|(?:(이번|다음)\s?주\s?)?([월화수목금토일])요일(?!\s*\()"
+)
 _AHEAD = {"오늘": 0, "내일": 1, "모레": 2, "글피": 3}
+
+
+def _dated_word(m: re.Match[str], base: str) -> str:
+    if m[1]:
+        return f"{m[1]}({md(add_days(base, _AHEAD[m[1]]))})"
+    target, today = (_DAY[m[3]] - 1) % 7, (_weekday(base) - 1) % 7  # 월요일 0
+    if m[2] == "다음":
+        ahead = 7 - today + target
+    elif m[2] == "이번":
+        ahead = target - today
+    else:
+        ahead = (target - today) % 7
+    return f"{m[0]}({md(add_days(base, ahead))})"
 
 
 def dated(text: str, base: str) -> str:
@@ -578,7 +603,7 @@ def dated(text: str, base: str) -> str:
         date.fromisoformat(base)
     except ValueError:
         return text
-    return _RELATIVE.sub(lambda m: f"{m[1]}({md(add_days(base, _AHEAD[m[1]]))})", text)
+    return _RELATIVE.sub(lambda m: _dated_word(m, base), text)
 
 
 # ── 카톡 붙여넣기 정리(PC 카톡 복사 형식) ─────────────────────────────────────────────────
@@ -791,12 +816,15 @@ def row_item_label(ref: Reference, row: Row) -> str:
     return f"{p.name} {p.spec}" if p else row.item_raw
 
 
-def row_summary(ref: Reference, row: Row) -> str:
+def row_summary(ref: Reference, row: Row, *, with_time: bool = False) -> str:
     qty = f"{_n(row.qty)}{row.unit or ''}"
     st = " [취소]" if row.status == CANCELLED else " [출고]" if row.shipped else " [미출고]"
     who, what = row_customer_label(ref, row), row_item_label(ref, row)
     dup = " [엑셀에 겹친 줄]" if row.mismatch else ""
-    return f"{md(row.received_at)} {who} · {what} {qty}{st}{dup}"
+    when = md(row.received_at)
+    if with_time and len(row.at) >= 16:
+        when = f"{when} {row.at[11:16]}"
+    return f"{when} {who} · {what} {qty}{st}{dup}"
 
 
 def row_origin(row: Row) -> str:
@@ -850,7 +878,7 @@ def refresh_links(ref: Reference, draft: Draft, ledger: Sequence[Row]) -> Draft:
         elif rows:
             draft.link_note = "말한 품목과 맞는 주문이 없어 이 거래처 주문을 모두 보임"
     picked = _newest_first(picked)
-    draft.links = [Link(r.id, row_summary(ref, r), r.code, r.by) for r in picked]
+    draft.links = [Link(r.id, row_summary(ref, r, with_time=True), r.code, r.by) for r in picked]
     if not draft.links:
         draft.link_note = (
             "이 거래처의 장부 주문이 없음"
@@ -862,8 +890,8 @@ def refresh_links(ref: Reference, draft: Draft, ledger: Sequence[Row]) -> Draft:
         if r.code:
             groups.setdefault(r.code, []).append(r)
     draft.dup_warn = [
-        f"{row_item_label(ref, g[0])} {len(g)}줄(입력: {'·'.join(r.by for r in g)}, "
-        f"합계 {_n(sum(_num(r.qty) for r in g))}) — 중복 등록 의심"
+        f"{row_item_label(ref, g[0])} 장부에 {len(g)}줄(입력: {'·'.join(r.by for r in g)}, "
+        f"합계 {_n(sum(_num(r.qty) for r in g))}) — 같은 주문이 두 번 들어갔는지 확인"
         for g in groups.values()
         if len(g) > 1
     ]
@@ -871,8 +899,20 @@ def refresh_links(ref: Reference, draft: Draft, ledger: Sequence[Row]) -> Draft:
     if keep:
         draft.selected_links = keep
     else:
-        draft.selected_links = [draft.links[0].id] if len(draft.links) == 1 else []
+        draft.selected_links = _preselect(ref, draft, picked)
     return draft
+
+
+def _preselect(ref: Reference, draft: Draft, picked: Sequence[Row]) -> list[str]:
+    """이을 주문을 미리 고른다 — 하나뿐이거나, 「A에서 B로」의 A 수량과 맞는 줄이 하나뿐일 때."""
+    if len(picked) == 1:
+        return [picked[0].id]
+    from_raw = draft.lines[0].from_qty if draft.kind == "change" and draft.lines else ""
+    if not from_raw:
+        return []
+    wanted = [q.value for q in find_qtys(from_raw, ref)]
+    same = [r.id for r in picked if wanted and _num(r.qty) == wanted[0]]
+    return same if len(same) == 1 else []
 
 
 def past_orders(ref: Reference, draft: Draft, ledger: Sequence[Row]) -> list[PastOrder]:
@@ -1046,15 +1086,25 @@ def make_line(ref: Reference, raw: str, item_text: str, q: Qty | None) -> Line:
 def build_lines(ref: Reference, text: str) -> list[Line]:
     lines = []
     # 점으로 적은 전화번호가 문장 나누기에 쪼개지지 않게 먼저 붙임표로 바꾼다.
-    body = PHONE.sub(lambda m: m[0].replace(".", "-"), _no_photo(text))
-    segs = [s.strip() for s in re.split(r"[\n,.;·]|그리고|(?<!\S)하고(?!\S)", body)]
-    for seg in filter(None, segs):
+    src = _no_photo(text)
+    body = PHONE.sub(
+        lambda m: m[0].replace(".", "-"), src
+    )  # 같은 길이 — 줄 원문은 src 에서 되찾는다
+    spans, start = [], 0
+    for sep in [*re.finditer(r"[\n,.;·]|그리고|(?<!\S)하고(?!\S)", body), None]:
+        end = sep.start() if sep else len(body)
+        piece = body[start:end]
+        if piece.strip():
+            spans.append((start + len(piece) - len(piece.lstrip()), start + len(piece.rstrip())))
+        start = sep.end() if sep else end
+    for lo, hi in spans:
+        seg = body[lo:hi]
         qs = find_qtys(seg, ref)
         if not qs:
             if find_aliases(ref, seg):
-                lines.append(make_line(ref, seg, seg, None))
+                lines.append(make_line(ref, src[lo:hi], seg, None))
             continue
-        raw = seg[_lead(seg[: qs[0].index]) :]
+        raw = src[lo + _lead(seg[: qs[0].index]) : hi].strip()
         prev = 0
         for i, q in enumerate(qs):
             item_text = seg[prev : q.index]
@@ -1207,7 +1257,12 @@ def validate(ref: Reference, draft: Draft, ledger: Sequence[Row] | None = None) 
     """빈 칸. `ledger` 를 주면 장부 중복까지 본다(화면·확인은 늘 준다)."""
     miss: list[Missing] = []
     if draft.kind != "other" and not draft.customer.code:
-        miss.append({"field": "customer", "msg": "거래처"})
+        miss.append(
+            {
+                "field": "customer",
+                "msg": "거래처 (같음·다른 거래처·새 거래처 중 하나를 먼저 고르세요)",
+            }
+        )
     if draft.kind == "order":
         if not draft.lines:
             miss.append({"field": "lines", "msg": "품목 줄"})
@@ -1435,8 +1490,8 @@ def mark_printed(ref: Reference, ledger: Sequence[Row], day: str) -> int:
 
 
 def needs_price(row: Row) -> bool:
-    """단가 미확인: 취소 안 된 줄 중 단가가 비었음."""
-    return row.status != CANCELLED and row.price is None
+    """단가 미확인: 취소 안 된 줄 중 단가가 비었음. 거래처를 기다리는 줄은 거래처부터 정한다."""
+    return row.status != CANCELLED and row.price is None and bool(row.customer_code)
 
 
 # ── 자료 읽기(JSON 꼴) ───────────────────────────────────────────────────────────────────
