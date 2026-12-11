@@ -127,6 +127,26 @@ def test_rejected_row_fixes_address_like_bounce(
     _fix_by_keyboard(page, live_server, rejected, width, "받지 않은 주소")
 
 
+def test_fix_on_a_row_already_handled_focuses_the_notice(
+    page: Page, live_server: LiveServer, bounced: Seat
+) -> None:
+    """칸을 연 사이 다른 데서 직접 보냄으로 닫았으면 거절 알림이 보이고 초점이 거기로(#206)."""
+    page.context.add_cookies(
+        [{"name": "sessionid", "value": bounced.client.cookies["sessionid"].value,
+          "url": live_server.url}]
+    )  # fmt: skip
+    page.goto(bounced.url(f"w/{KEY}/writes/"))
+    page.get_by_role("link", name=f"{CUSTOMER} 답장 주소 고쳐 다시 보내기").click()
+    field = page.get_by_role("textbox", name="받는 이 주소")
+    field.fill(NEW)
+    url = bounced.url(f"m/{_write(bounced).message_id}/")
+    # follow — 다른 탭처럼 그쪽 결과 알림까지 읽고 지나간다.
+    assert bounced.client.post(url, {"action": "reply_mark"}, follow=True).status_code == 200
+    field.press("Enter")
+    alert = page.get_by_role("alert").filter(has_text="지금은 다시 보낼 수 없습니다.")
+    expect(alert).to_be_focused()
+
+
 def test_mark_sent_focuses_row_with_result_as_description(
     page: Page, live_server: LiveServer, bounced: Seat
 ) -> None:

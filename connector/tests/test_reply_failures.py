@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 import threading
 import time
 from collections.abc import Iterator
@@ -198,6 +199,26 @@ def test_scenario_9_eighth_failure_is_failed_and_resend_same_address(
     assert (write.reply.edition, write.reply.to) == (2, CUSTOMER)
     _work()
     assert _write(a).status == "sent" and FakeSent.objects.get().to == CUSTOMER
+
+
+@pytest.mark.parametrize("first", ["reply_resend", "reply_mark"])
+def test_fix_on_a_row_already_handled_says_why_as_notice(
+    desk: tuple[Seat, Seat], first: str
+) -> None:
+    """칸을 열어 둔 사이 누가 먼저 고쳐 보냈거나 직접 보냄으로 닫았으면 그 줄에 칸이 없다 —
+    거절 까닭은 알림으로(#206)."""
+    a, _ = desk
+    write = _sent(a)
+    assert _delivery(f"<{write.reply.message_id}>") == 200
+    assert _act(a, write, first, to=NEW) == 303
+
+    url = a.url(f"m/{write.message_id}/")
+    r = a.client.post(url, {"action": "reply_resend", "to": "late@example.com"})
+    assert r.status_code == 409
+    body = r.content.decode()
+    alert = r'role="alert"[^>]*autofocus.*?<span>지금은 다시 보낼 수 없습니다\.</span>'
+    assert re.search(alert, body, re.DOTALL)
+    assert 'name="to"' not in body
 
 
 def test_scenario_9_rejected_resends_only_to_a_fixed_address(desk: tuple[Seat, Seat]) -> None:
