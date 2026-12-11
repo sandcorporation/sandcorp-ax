@@ -139,6 +139,7 @@ class Flow:
     kind_tones: Mapping[str, str] = {}  # 건 종류 → 배지 tone(없으면 neutral)
     output: Slot | None = None  # 출력물 화면
     review: Slot | None = None  # 확인 필요 보기 화면
+    directory: Slot | None = None  # 기준 자료를 찾아보는 화면(읽기 전용)
     extra_writes: Slot | None = None  # 쓰기 상태의 둘째 갈래: 업무가 따로 쓰는 장부
     extra_writes_scope: str = ""  # 그 갈래를 보는 권한
     # 「확인」 뒤에 붙는 흐름의 단추들. 「확인」 앞에 두면 Enter 가 그 단추를 누른다.

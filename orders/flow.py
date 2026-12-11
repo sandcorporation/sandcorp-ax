@@ -234,6 +234,7 @@ class OrderFlow(flows.Flow):
     kind_tones = {"change": "warning", "cancel": "warning"}  # noqa: RUF012
     output = flows.Slot("orders:dispatch", "배차표")
     review = flows.Slot("orders:prices", "단가 확인 필요")
+    directory = flows.Slot("orders:customers", "거래처")
     extra_writes = flows.Slot("orders:customer_writes", "거래처")
     extra_writes_scope = WRITE_SCOPE
     card_actions_template = "orders/_card_actions.html"

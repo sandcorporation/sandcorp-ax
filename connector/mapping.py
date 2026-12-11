@@ -71,6 +71,22 @@ def customer_roles() -> dict[str, str]:
     }
 
 
+def customer_extra_names() -> list[str] | None:
+    """거래처의 확인된 추가 칸 이름, 열 글자 차례. 거래처의 확인된 맞춤이 아예 없으면 None."""
+    found = list(
+        ColumnMap.objects.filter(kind="customers", confirmed_at__isnull=False).values_list(
+            "column", "model_field"
+        )
+    )
+    if not found:
+        return None
+    return [
+        name.removeprefix(EXTRA_PREFIX)
+        for _, name in sorted(found, key=lambda f: (len(f[0]), f[0]))
+        if name.startswith(EXTRA_PREFIX)
+    ]
+
+
 def column_letter(index: int) -> str:
     """0부터 세는 열 번호 → 열 글자."""
     letters = ""

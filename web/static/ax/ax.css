@@ -179,6 +179,25 @@ a.ax-row{text-decoration:none}
 @media (max-width:1180px){.ax-flow{display:none}.ax-nav{align-items:center}}
 @media (min-width:1181px){.ax-menu-open{display:none}}
 
+/* 찾기: 검색 칸 + 단추, 결과 수, 좁은 화면에서 줄이 카드로 접히는 표(첫 두 칸은 한 줄, 나머지는 칸 이름을 달고 아래) */
+.ax-search{display:flex;flex-wrap:wrap;gap:var(--space-2);align-items:flex-end}
+.ax-search .sc-field{flex:999 1 260px}
+.ax-count{margin:0}
+.ax-cards caption{padding:0 0 var(--space-2);text-align:left;font-weight:700;color:var(--color-ink)}
+.ax-cards td{overflow-wrap:break-word}
+.ax-cards td.ax-mono{white-space:nowrap}
+/* 긴 값만 꺾는다 — 칸 전체에 anywhere 를 주면 짧은 칸이 글자마다 꺾인다 */
+.ax-cards-value{display:inline-block;width:max-content;max-width:20rem;overflow-wrap:anywhere}
+@media (max-width:720px){
+.ax-cards,.ax-cards caption,.ax-cards tbody{display:block}
+.ax-cards thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.ax-cards tr{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:2px var(--space-3);padding:var(--space-2) 0;border-bottom:1px solid var(--color-line)}
+.sc-table.ax-cards td{display:block;padding:0;border:0;white-space:normal;word-break:normal;overflow-wrap:anywhere}
+.ax-cards-value{display:inline;width:auto;max-width:none}
+.sc-table.ax-cards td.ax-cards-wide{grid-column:1/-1}
+.ax-cards td.ax-cards-wide::before{content:attr(data-label) " ";font-family:var(--font-sans);font-size:0.75rem;color:var(--color-muted)}
+}
+
 /* 한글 라벨: mono·넓은 자간 대신 본문 글꼴 */
 .ax-root .sc-field-label,.ax-root .sc-sidenav-heading,.ax-root .sc-table th,.ax-root .sc-stat-label,.ax-root .sc-list-meta,.ax-root .sc-badge,.ax-root .sc-chip{font-family:var(--font-sans);letter-spacing:0;text-transform:none}
 .ax-root .sc-field-label,.ax-root .sc-sidenav-heading,.ax-root .sc-table th,.ax-root .sc-stat-label{font-size:0.75rem;font-weight:600}
