@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 
@@ -18,7 +19,7 @@ from sandcorp_kit.core.clock import now
 
 from accounts.access import member_page
 from connector import mapping
-from connector.models import Job
+from connector.models import Job, Write
 from intake import flows, shell
 from intake.models import Message
 from orders import customers, ledger_writes, reference
@@ -42,6 +43,14 @@ TONES = {
     State.AWAITING_COPY: "warning",
     State.DRAFT: "neutral",
     State.APPLIED: "success",
+}
+# 확인한 주문의 장부 쓰기 상태 → 묶인 주문 글
+SENT = {
+    Write.Status.WAITING: "나감",
+    Write.Status.DONE: "완료",
+    Write.Status.FAILED: "실패",
+    Write.Status.MISMATCH: "불일치",
+    Write.Status.MANUAL: "직접 넣음",
 }
 
 
@@ -74,6 +83,7 @@ DONE = {
 class Order:
     label: str
     url: str
+    state: str  # 이 주문이 장부로 가는 길의 어디에 있나
 
 
 @dataclass(frozen=True)
@@ -113,9 +123,11 @@ class Row:
 
     @property
     def orders_state(self) -> str:
-        return {State.STOPPED: "보류", State.APPLIED: "주문 쓰기 나감"}.get(
-            self.state, "거래처 대기"
-        )
+        """묶인 주문의 상태. 모두 같으면 그 글, 섞이면 「나감 1 · 확인 전 1」."""
+        found = Counter(o.state for o in self.orders)
+        if len(found) == 1:
+            return next(iter(found))
+        return " · ".join(f"{word} {n}" for word, n in found.items())
 
     @property
     def open(self) -> bool:
@@ -200,6 +212,17 @@ def _bound(proposals: Sequence[CustomerProposal]) -> dict[str, list[Message]]:
     return out
 
 
+def _order_state(message: Message, proposal: State, written: str | None) -> str:
+    """주문 하나의 글. 거래처가 반영됐어도 확인 전이면 장부에 안 갔다."""
+    if message.state in Message.OPEN:
+        return "확인 전"
+    if proposal is State.STOPPED:
+        return "보류"
+    if proposal is not State.APPLIED:
+        return "거래처 대기"
+    return SENT[Write.Status(written)] if written else "확인됨"  # 쓸 것 없이 끝난 건
+
+
 def rows() -> list[Row]:
     today = timezone.localdate(now())
     found = list(
@@ -212,14 +235,20 @@ def rows() -> list[Row]:
     order = list(TONES)
     found.sort(key=lambda p: order.index(State(p.state)))
     bound = _bound(found)
+    written = dict(
+        Write.objects.filter(
+            message_id__in=[m.pk for messages in bound.values() for m in messages]
+        ).values_list("message_id", "status")
+    )
     ref = reference.current()
     has_helper, helper_on = customers.has_helper(), shell.helper_state().on
 
-    def linked(message: Message) -> Order:
+    def linked(message: Message, proposal: State) -> Order:
         flow = flows.of(message)
         card = flows.Card(message, message.draft, extra={"ref": ref})
         label = f"{message.position + 1}번 {flow.title(card)} · {flow.summary(card)}"
-        return Order(label, shell.case_url(message, flow))
+        state = _order_state(message, proposal, written.get(message.pk))
+        return Order(label, shell.case_url(message, flow), state)
 
     out = []
     for p in found:
@@ -245,7 +274,7 @@ def rows() -> list[Row]:
                 reason=STOP_LABELS.get(p.stop_reason, p.stop_reason),
                 why=_why(p, writing),
                 note=_note(p, writing, helper_on),
-                orders=[linked(m) for m in bound[p.pk]],
+                orders=[linked(m, state) for m in bound[p.pk]],
                 buttons=buttons,
                 writing=writing,
                 draft=p.draft,
