@@ -130,6 +130,33 @@ def test_orders_are_written_only_after_one_customer_row_is_in_the_copy(
     assert _writes(a, second) == 0  # 아직 확인 전
 
 
+@pytest.mark.parametrize("mapped", [True, False], ids=["열 있음", "열 없음"])
+def test_phone_and_address_are_taken_only_when_the_ledger_has_their_columns(
+    two_tenants: tuple[Seat, Seat], mapped: bool
+) -> None:
+    a, _ = two_tenants
+    _load(a)
+    columns = CUSTOMERS.columns if mapped else {"name": "B"}
+    bind(a.tenant, {"customers": SheetMap(tab="거래처", id_col="A", columns=columns)})
+    with with_tenant(a.tenant):
+        Helper.objects.create(client_id="helper", seen_at=now())
+    first, _second = _two(a)
+    assert _step(a, first, "new").status_code == 303
+
+    page = _page(a, first)
+    for field, label in (("phone", "전화"), ("address", "주소")):
+        assert (f'id="cust-{field}"' in page) is mapped
+        assert (f"장부에 {label} 열 없음 · 쓰지 않음" in page) is not mapped
+
+    # 칸이 없는데 값이 와도 받지 않는다.
+    assert _step(a, first, "write", **NEW_ROW, address="솔내읍 들판길 12").status_code == 303
+    sent = {"phone": "010-0000-9999", "address": "솔내읍 들판길 12"} if mapped else {}
+    [job] = _customer_jobs(a)
+    assert job.payload["lines"][0]["cells"] == {"name": "들녘농원", **sent}
+    draft = _proposal(a).draft
+    assert {k: draft[k] for k in ("phone", "address") if draft.get(k)} == sent
+
+
 def test_two_rows_with_the_code_stop_and_manual_entry_applies_at_once(
     two_tenants: tuple[Seat, Seat],
 ) -> None:

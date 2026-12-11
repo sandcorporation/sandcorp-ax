@@ -47,8 +47,10 @@
 <span id="cust-code-hint" class="sc-field-hint">{% if c.proposal.draft.code %}제안 {{ c.proposal.draft.code }}{% else %}사본 코드 꼴을 읽지 못했습니다{% endif %}</span>
 {% if cf.errors.code %}<p id="cust-code-e" role="alert" class="sc-field-error">{{ cf.errors.code }}</p>{% endif %}
 </div>
-<div class="sc-field"><label class="sc-field-label" for="cust-phone">전화</label><input id="cust-phone" name="phone" class="sc-input" type="tel" value="{{ fields.phone }}" maxlength="32"{% if not can_write %} readonly{% endif %}></div>
-<div class="sc-field"><label class="sc-field-label" for="cust-address">주소</label><input id="cust-address" name="address" class="sc-input" value="{{ fields.address }}" maxlength="200"{% if not can_write %} readonly{% endif %}></div>
+{% if "phone" in unmapped %}<div class="sc-field"><span class="sc-field-label">전화</span><span class="sc-field-hint">장부에 전화 열 없음 · 쓰지 않음</span></div>
+{% else %}<div class="sc-field"><label class="sc-field-label" for="cust-phone">전화</label><input id="cust-phone" name="phone" class="sc-input" type="tel" value="{{ fields.phone }}" maxlength="32"{% if not can_write %} readonly{% endif %}></div>{% endif %}
+{% if "address" in unmapped %}<div class="sc-field"><span class="sc-field-label">주소</span><span class="sc-field-hint">장부에 주소 열 없음 · 쓰지 않음</span></div>
+{% else %}<div class="sc-field"><label class="sc-field-label" for="cust-address">주소</label><input id="cust-address" name="address" class="sc-input" value="{{ fields.address }}" maxlength="200"{% if not can_write %} readonly{% endif %}></div>{% endif %}
 <p class="sc-field-hint"><span class="ax-req" aria-hidden="true">*</span> 필수</p>
 <div class="ax-actions">
 {% if can_write %}{% if has_helper %}<button type="submit" name="step" value="write" class="sc-btn sc-btn--sm">장부에 쓰기</button>{% endif %}
