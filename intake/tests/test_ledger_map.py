@@ -283,6 +283,18 @@ def test_picks_survive_the_redirect_until_the_read_is_shown() -> None:
     assert shown()[1] == {}  # 결과를 보인 뒤에는 두지 않는다
 
 
+def test_an_old_session_draft_without_heads_still_shows_the_page() -> None:
+    admin = seat("alpha", role="admin")
+    read(admin)
+    post(admin, action="reread", read_0="1", col_0_C="", col_0_D="phone")
+    session = admin.client.session
+    key = "ledger_map_draft:alpha"
+    session[key] = {k: v for k, v in session[key].items() if k != "heads"}
+    session.save()
+    assert admin.client.get(admin.url(URL)).status_code == 200
+    assert post(admin, action="reread", read_0="1", col_0_D="phone").status_code in (200, 302, 303)
+
+
 def test_picks_on_shifted_columns_are_not_put_on_other_headers() -> None:
     """다시 읽어 열이 밀리면 고르던 값이 다른 머리에 붙지 않는다(#227-14)."""
     admin = seat("alpha", role="admin")

@@ -264,7 +264,7 @@ def next_version(choices: list[Choice], shown: set[str]) -> int:
 def _one_at_a_time() -> None:
     """판을 올리는 확인끼리 한 줄로 세운다. 테넌트 줄을 잠그면 먼저 확인한 쪽이 커밋한 뒤에야 다음이
     판을 읽어 번호가 겹치지 않는다(맞춤이 아직 없어도 잠글 줄이 있다)."""
-    Tenant.objects.select_for_update().get(pk=current_tenant().pk)
+    Tenant.objects.select_for_update(no_key=True).get(pk=current_tenant().pk)
 
 
 @transaction.atomic

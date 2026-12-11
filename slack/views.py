@@ -15,7 +15,7 @@ from sandcorp_kit.slack.models import SlackInstallation
 from intake import shell
 from intake.flow_settings import FOCUS
 from slack import cards
-from slack.link import BACK_KEY
+from slack.link import BACK_KEY, started_slugs
 from slack.models import SlackChannels
 
 CONNECTED = "Slack을 연결했습니다"
@@ -53,7 +53,7 @@ def _which(started: list[str], connected: bool) -> str:
 def back(request: HttpRequest) -> HttpResponse:
     if not request.user.is_authenticated:
         return HttpResponseRedirect("/", status=303)
-    started = [str(x) for x in request.session.get(BACK_KEY, [])]
+    started = started_slugs(request)
     if not started:
         shell.notify(request, NOT_STARTED)
         return HttpResponseRedirect("/", status=303)

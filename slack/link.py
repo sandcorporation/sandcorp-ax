@@ -35,6 +35,12 @@ REASONS = {
 }
 
 
+def started_slugs(request: HttpRequest) -> list[str]:
+    """돌아올 곳으로 적어 둔 업무 공간 — 옛 세션 값이 글 하나여도 목록으로 읽는다."""
+    raw = request.session.get(BACK_KEY, [])
+    return [str(x) for x in ([raw] if isinstance(raw, str) else raw)]
+
+
 class KitSlack:
     def connection(self) -> Connection:
         row = SlackInstallation.objects.filter(live_tenant_id=current_tenant().pk).first()
@@ -66,7 +72,7 @@ class KitSlack:
             return ""
         # 탭마다 시작할 수 있다 — 돌아올 때 어느 쪽인지는 설치 줄이 말한다(slack.views.back).
         slug = current_tenant().slug
-        started = [x for x in request.session.get(BACK_KEY, []) if x != slug]
+        started = [x for x in started_slugs(request) if x != slug]
         request.session[BACK_KEY] = [*started, slug]
         return url
 

@@ -397,7 +397,7 @@ def _keep(
     data = {k: str(v) for k, v in request.POST.items() if k not in skip}
     before: Draft | None = request.session.get(_draft_key())
     if same_heads and before is not None:
-        heads = before["heads"]
+        heads = before.get("heads", {})
     else:
         heads = {s.header.tab: [str(v) for v in s.header.values] for s in sections()}
     request.session[_draft_key()] = Draft(
@@ -443,13 +443,13 @@ def _restore(request: HttpRequest, shown: list[Section], reading: bool) -> list[
         _drop_moved_columns(
             data,
             i,
-            draft["heads"].get(tab),
+            draft.get("heads", {}).get(tab),
             next((s.header for s in shown if s.header.tab == tab), None),
         )
     _apply(data, shown)
     if reading and draft["errors"]:
         request.session[_draft_key()] = Draft(
-            version=draft["version"], data=draft["data"], errors=[], heads=draft["heads"]
+            version=draft["version"], data=draft["data"], errors=[], heads=draft.get("heads", {})
         )
     return draft["errors"]
 

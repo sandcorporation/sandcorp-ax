@@ -184,6 +184,16 @@ def test_back_says_connected_only_when_the_install_is_live(admin: Seat) -> None:
     assert "Slack이 연결을 끝내지 못했습니다." in admin.client.get(r["Location"]).content.decode()
 
 
+def test_back_reads_an_old_session_value_that_is_a_plain_string(admin: Seat) -> None:
+    _connect(admin)
+    session = admin.client.session
+    session[BACK_KEY] = "alpha"  # 목록이 되기 전의 세션 값
+    session.save()
+    r = admin.client.get("/slack/back/?slack=connected")
+    assert r["Location"].endswith(f"/t/alpha/{PAGE}")
+    assert admin.client.session[BACK_KEY] == []
+
+
 def test_two_tabs_return_to_the_tenant_that_was_connected(admin: Seat) -> None:
     _connect(admin)  # alpha 연결이 끝났고, 다른 탭에서 bravo 연결을 시작해 둔 상태
     session = admin.client.session
