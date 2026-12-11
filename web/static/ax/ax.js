@@ -160,8 +160,9 @@ document.addEventListener("change", (event) => {
   if (scope && scope.classList.contains("sc-field-hint") && data) scope.textContent = view ? view.scope : "";
   if (!view) return;
   const route = select.form.querySelector('input[name="mail_route"][value="mailbox"]');
-  const why = route && route.closest("label").querySelector("[data-inlet-block]");
-  if (route && !route.checked) {
+  const label = route && route.closest("label"); // 길이 하나뿐이면 라디오가 아니라 hidden 이라 label 이 없다
+  const why = label && label.querySelector("[data-inlet-block]");
+  if (route && why && !route.checked) {
     route.disabled = Boolean(view.block);
     why.textContent = view.block;
     why.hidden = !view.block;

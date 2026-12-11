@@ -304,6 +304,35 @@ def test_connection_change_after_save_error_redraws_folder(
     assert wide <= 0, f"가로 스크롤 {wide}px"
 
 
+def test_connection_change_works_when_the_flow_has_a_single_inlet(
+    page: Page, live_server: LiveServer, admin: Seat
+) -> None:
+    """받는 길이 하나뿐이라 라디오가 없어도 연결을 바꾸면 폴더 후보가 다시 그려진다."""
+    with with_tenant(admin.tenant):
+        FlowDef.objects.create(
+            key="one_way", name="한 길 문의", source="mail", target="mail_reply",
+            inlets=["mailbox"], outlets=["ours"],
+        )  # fmt: skip
+        FlowSettings(flow="one_way", enabled=False, mail_route="mailbox").save()
+        inbound.issue("one_way")
+    gmail = stored(admin, CS.mail, "google")
+    page.context.add_cookies(
+        [{"name": "sessionid", "value": admin.client.cookies["sessionid"].value,
+          "url": live_server.url}]
+    )  # fmt: skip
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.goto(admin.url("settings/flow/"))
+    form = page.get_by_role("form", name="한 길 문의 경로·주소")
+    connection = form.get_by_role("combobox", name="연결")
+    folder = form.get_by_role("combobox", name="폴더")
+    connection.select_option(gmail.pk)
+    expect(folder).to_be_disabled()
+    connection.select_option(line(admin).pk)
+    expect(folder).to_be_enabled()
+    assert errors == []
+
+
 @pytest.mark.parametrize(
     "got",
     [Outcome("connected", address=CS.mail), Outcome("read_added", address=CS.mail)],

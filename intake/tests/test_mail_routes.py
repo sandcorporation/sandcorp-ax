@@ -102,7 +102,10 @@ def test_scenario_16_admin_sees_only_allowed_routes(db: None, fakes: FakeProvide
     )
     r = _save_routes(admin, mail_route="mailbox")  # 허용되지 않은 길
     assert r.status_code == 400
-    assert 'aria-describedby="ml-quote_mail-mail_route-m" aria-invalid="true"' in r.content.decode()
+    shown = r.content.decode()
+    assert 'aria-describedby="ml-quote_mail-mail_route-m" aria-invalid="true"' in shown
+    # 하나뿐인 길 상자가 오류의 초점 자리다
+    assert 'ax-opt--one" tabindex="-1" data-focus><input type="hidden" name="mail_route"' in shown
     assert _settings(admin).mail_route == "forward"
 
     edit = _def(inlets=["forward", "mailbox"], outlets=["ours", "customer"])
