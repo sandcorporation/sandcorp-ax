@@ -225,6 +225,7 @@ def context(request: HttpRequest, tab: str, title: str = "") -> dict[str, Any]:
         "tab": tab,
         "page_title": label,
         "crumb_section": section,
+        "crumb_section_url": "",  # 위치 줄 업무 칸을 링크로 할 화면(건 보기)만 채운다
         "nav": nav,
         "flow_def": flow,
         "inbox_url": flow_url("inbox", flow),

@@ -27,7 +27,7 @@
 <nav aria-label="위치">
 <ol class="sc-topbar-crumbs">
 <li><span>{{ tenant.name }}</span></li>
-{% if crumb_section %}<li><span>{{ crumb_section }}</span></li>{% endif %}
+{% if crumb_section %}<li>{% if crumb_section_url %}<a href="{{ crumb_section_url }}">{{ crumb_section }}</a>{% else %}<span>{{ crumb_section }}</span>{% endif %}</li>{% endif %}
 <li><span aria-current="page">{{ page_title }}</span></li>
 </ol>
 </nav>

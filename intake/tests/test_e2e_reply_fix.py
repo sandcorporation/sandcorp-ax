@@ -1,5 +1,5 @@
 """답장 상태 e2e: 반송된 답장의 「주소 고쳐 다시 보내기」를 키보드로 열면 초점이 주소 칸, Esc 로
-그만두면 연 단추로 돌아온다(#130). 초점 자리가 없는 결과는 알림 자체로(#172)."""
+그만두면 연 단추로 돌아온다(#130). 고쳐 보낸 결과·거절은 그 줄·그 칸에서 읽힌다(#193)."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from pytest_django.live_server_helper import LiveServer
 from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat, seat
-from connector.tests.test_reply_failures import _delivery, _work
+from connector.tests.test_reply_failures import NEW, _delivery, _work
 from connector.tests.test_reply_mail import _case, _confirm, _write
 from intake.models import FlowDef, FlowSettings
 from intake.tests.test_mail_in import CUSTOMER, FIELDS, KEY, _inquiry, _staff
@@ -55,11 +55,39 @@ def test_keyboard_fix_address_focus_and_escape_back(
     expect(page.get_by_role("link", name=f"{CUSTOMER} 답장 주소 고쳐 다시 보내기")).to_be_focused()
 
 
-def test_result_without_spot_focuses_the_notice(
+@pytest.mark.parametrize("width", [1280, 390])
+def test_keyboard_fix_refused_keeps_field_then_result_describes_row(
+    page: Page, live_server: LiveServer, bounced: Seat, width: int
+) -> None:
+    """막힌 주소로 고쳐 보내면 칸이 열린 채 칸 오류가 칸의 설명, 초점은 그 칸 — 문서 처음이
+    아니다. 고친 주소로 보내면 초점은 그 줄 제목(받는 이), 결과 알림이 그 설명(#193)."""
+    page.set_viewport_size({"width": width, "height": 844})
+    page.context.add_cookies(
+        [{"name": "sessionid", "value": bounced.client.cookies["sessionid"].value,
+          "url": live_server.url}]
+    )  # fmt: skip
+    page.goto(bounced.url(f"w/{KEY}/writes/"))
+    page.get_by_role("link", name=f"{CUSTOMER} 답장 주소 고쳐 다시 보내기").focus()
+    page.keyboard.press("Enter")
+    field = page.get_by_role("textbox", name="받는 이 주소")
+    expect(field).to_be_focused()
+    page.keyboard.press("Enter")  # 고치지 않은 주소(반송으로 막힘) 그대로
+    expect(field).to_be_focused()
+    expect(field).to_have_accessible_description(re.compile("막힌 주소"))
+    field.fill(NEW)
+    page.keyboard.press("Enter")
+    row = page.get_by_text(f"받는 이 {NEW}", exact=True)
+    expect(row).to_be_focused()
+    expect(row).to_have_accessible_description(
+        re.compile(f"{NEW} 답장을 보낼 차례에 다시 넣었습니다")
+    )
+    assert page.evaluate("document.documentElement.scrollWidth") <= width
+
+
+def test_mark_sent_focuses_row_with_result_as_description(
     page: Page, live_server: LiveServer, bounced: Seat
 ) -> None:
-    """화면이 초점 자리를 정하지 않은 동작(직접 보냄 표시) 뒤엔 결과 알림 자체로 — 문서 처음이
-    아니다(#172)."""
+    """직접 보냄 표시 뒤 초점은 그 줄 제목, 결과 알림은 그 설명(#193 — 문서 처음이 아니다)."""
     page.context.add_cookies(
         [{"name": "sessionid", "value": bounced.client.cookies["sessionid"].value,
           "url": live_server.url}]
@@ -67,8 +95,9 @@ def test_result_without_spot_focuses_the_notice(
     page.goto(bounced.url(f"w/{KEY}/writes/"))
     page.get_by_role("button", name=f"{CUSTOMER} 답장 직접 보냄으로 표시").focus()
     page.keyboard.press("Enter")
-    notice = page.get_by_role("status", name=re.compile("김고객 직접 보냄으로 표시했습니다"))
-    expect(notice).to_be_focused()
+    row = page.get_by_text(f"받는 이 {CUSTOMER}", exact=True)
+    expect(row).to_be_focused()
+    expect(row).to_have_accessible_description(re.compile(f"{CUSTOMER} 직접 보냄으로 표시했습니다"))
 
 
 @pytest.fixture

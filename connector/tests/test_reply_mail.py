@@ -228,6 +228,6 @@ def test_manual_forward_row_title_is_customer_not_staff(desk: tuple[Seat, Seat])
     assert _post(_mail(a, "fwd", sender=_staff(a), from_name="직원")) == 200
     assert _confirm(a, _cases(a)[-1]) == 303
     page = a.client.get(a.url(f"w/{KEY}/writes/")).content.decode()
-    who = page.split('class="ax-wrow-who">', 1)[1].split("</span>", 2)
-    assert who[1] == CUSTOMER and _staff(a) not in who[1]
+    assert f"받는 이 </span>{CUSTOMER}</span>" in page
+    assert f"받는 이 </span>{_staff(a)}" not in page
     assert "고치기 전" not in page

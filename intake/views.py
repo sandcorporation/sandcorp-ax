@@ -226,12 +226,20 @@ def _mail(flow: flows.Flow, message: Message) -> dict[str, object]:
     head = MailHead.objects.filter(paste_id=message.paste_id).first()
     if head is None:
         return {}
-    previous = ""
+    previous = later = ""
     if head.previous_id is not None:
         before = Message.objects.filter(paste__mail__pk=head.previous_id).first()
         if before is not None:
             previous = shell.case_url(before)
-    return {"mail": head, "previous_url": previous}
+    after = (
+        Message.objects.filter(paste__mail__previous_id=head.pk)
+        .select_related("paste")
+        .order_by("-paste__mail__received_at")
+        .first()
+    )
+    if after is not None:  # 앞 건으로 따라온 재답장 건으로 돌아가는 길(#193)
+        later = shell.case_url(after)
+    return {"mail": head, "previous_url": previous, "later_url": later}
 
 
 @member_page("intake.paste")
@@ -252,6 +260,7 @@ def case_page(request: HttpRequest, slug: str, flow: str, message_id: str) -> Ht
         .first()
     )
     context = shell.context(request, "inbox", "건 보기") | {
+        "crumb_section_url": shell.flow_url("inbox", chosen),
         "m": message,
         "no": message.position + 1,
         "name": chosen.title(card),
@@ -331,11 +340,12 @@ def _reply_step(request: HttpRequest, message: Message, action: str) -> HttpResp
     """쓰기 상태 화면의 답장 단추 — 다시 보내기·주소 고쳐 다시 보내기·직접 보냄(표시)."""
     assert request.user.is_authenticated
     admin = shell.can(request, ADMIN_SCOPE)
+    fixing = "to" in request.POST  # 「주소 고쳐 다시 보내기」 칸에서 보냈다
     try:
         if action == "reply_mark":
-            replies.mark_sent(message.pk, request.user, admin=admin)
+            write = replies.mark_sent(message.pk, request.user, admin=admin)
         else:
-            replies.resend(
+            write = replies.resend(
                 message.pk,
                 request.user,
                 to=request.POST.get("to", ""),
@@ -343,8 +353,12 @@ def _reply_step(request: HttpRequest, message: Message, action: str) -> HttpResp
                 sure=request.POST.get("sure") == "1",
             )
     except replies.Refused as e:
+        if fixing:  # 칸을 연 채 그 칸의 오류로 — 초점도 그 칸(#193)
+            fix = Fix(message.pk, request.POST.get("to", ""), str(e))
+            return _writes_page(request, status=409, fix=fix)
         return _writes_page(request, status=409, notice=str(e))
-    shell.notify(request, f"{flows.label_of(message)} {REPLY_DONE[action]}")
+    # 결과는 그 줄 제목(받는 이)의 설명으로 읽힌다(#193).
+    shell.notify(request, f"{write.reply.to} {REPLY_DONE[action]}", focus=f"w-{message.pk}")
     return HttpResponseRedirect(shell.flow_url("writes", request.ax_flow), status=303)  # type: ignore[attr-defined]
 
 
@@ -401,6 +415,15 @@ def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
     return HttpResponseRedirect(back, status=303)
 
 
+@dataclass(frozen=True)
+class Fix:
+    """거절된 「주소 고쳐 다시 보내기」 — 그 줄의 칸을 연 채 넣은 주소와 칸 오류로 다시 그린다."""
+
+    message_id: str
+    to: str
+    error: str
+
+
 @dataclass
 class WriteRow:
     write: Write
@@ -418,6 +441,11 @@ class WriteRow:
     def sender_label(self) -> str:
         """계정 앞 말 — 나간 줄만 「보낸 계정」, 아직 안 나간 줄은 「보낼 계정」(#170)."""
         return SENDER_LABELS.get(self.state, "보낸 계정")
+
+    @property
+    def spot(self) -> str:
+        """동작 뒤 초점 자리 이름(`shell.notify(focus=...)`) — 이 줄 제목."""
+        return f"w-{self.write.message_id}"
 
     @property
     def can_act(self) -> bool:
@@ -512,7 +540,9 @@ def _changed(items: list[Write]) -> set[int]:
     return out
 
 
-def _writes_page(request: HttpRequest, status: int = 200, notice: str = "") -> HttpResponse:
+def _writes_page(
+    request: HttpRequest, status: int = 200, notice: str = "", fix: Fix | None = None
+) -> HttpResponse:
     flow = shell.flow_of(request)
     today = timezone.localdate(now())
     replying = isinstance(flow, ConfigFlow) and flow.replies
@@ -552,7 +582,8 @@ def _writes_page(request: HttpRequest, status: int = 200, notice: str = "") -> H
     context = shell.context(request, "writes") | {
         "rows": rows,
         "stats": stats,
-        "ask": request.GET.get("ask", ""),
+        "ask": fix.message_id if fix else request.GET.get("ask", ""),
+        "fix": fix,
         "back": request.GET.get("back", ""),  # 그만두기 뒤 초점이 돌아갈 줄(연 단추)
         "sheet": "메일 답장" if replying else flow.sheets.get(flow.write_sheet, flow.write_sheet),
         "notice": notice,
