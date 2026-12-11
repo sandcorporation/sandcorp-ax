@@ -8,7 +8,7 @@ from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat, assert_isolated, seat
-from connector.models import Helper, Write
+from connector.models import Helper, Snapshot, SnapshotRow, Write
 from intake.models import FlowSettings, Message
 from orders import reference
 from orders.models import OrderLine
@@ -194,6 +194,29 @@ def test_errors_mark_the_fields_and_focus_the_first(two_tenants: tuple[Seat, Sea
     page = _step(a, first, "later", name="들녘농원", code="").content.decode()
     assert " autofocus" in _tag(page, "cust-code")
     assert 'value="들녘농원"' in _tag(page, "cust-name")
+
+
+def _head_alert(page: str) -> tuple[str, str]:
+    """거래처 칸 머리의 알림 (여는 태그, 글)."""
+    form = page[page.index("ax-cust") :]
+    found = re.search(r'(<div role="alert"[^>]*>).*?<span>([^<]*)</span></div>', form, re.S)
+    assert found, "머리 알림이 없다"
+    return found[1], found[2]
+
+
+def test_field_errors_are_also_said_at_the_head(two_tenants: tuple[Seat, Seat]) -> None:
+    a, _ = two_tenants
+    _load(a)
+    first, _second = _two(a)
+    _step(a, first, "new")
+    tag, text = _head_alert(_step(a, first, "later", name="", code="").content.decode())
+    assert text == "이름을 적으세요 · 코드를 적으세요"
+    assert "autofocus" not in tag  # 초점은 첫 오류 칸
+    with with_tenant(a.tenant):
+        snapshot = Snapshot.objects.create(sheet="customers", read_at=now(), digest="d")
+        SnapshotRow.objects.create(snapshot=snapshot, row=2, key="C0042")
+    r = _step(a, first, "later", name="들녘농원", code="C0042")
+    assert _head_alert(r.content.decode())[1] == "코드 C0042 는 이미 있습니다"
 
 
 def test_discard_drops_the_orders_and_restore_proposes_again(

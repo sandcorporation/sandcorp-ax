@@ -255,7 +255,7 @@ FIELDS = ("name", "code", "phone", "address")  # 등록 초안의 거래처 칸
 
 @dataclass(frozen=True)
 class Form:
-    """거절된 거래처 폼: 칸별 오류, 위에 띄울 오류, 사람이 적은 값."""
+    """거절된 거래처 폼: 칸별 오류, 칸이 없는 오류(`head`), 사람이 적은 값."""
 
     errors: Mapping[str, str] = field(default_factory=dict)
     head: str = ""
@@ -264,8 +264,17 @@ class Form:
     @property
     def focus(self) -> str:
         """초점을 옮길 첫 오류 칸."""
+        return next(iter(self._wrong()), "")
+
+    @property
+    def alert(self) -> str:
+        """머리 알림 한 줄: `head`, 없으면 칸 오류를 화면 차례로 이은 것."""
+        return self.head or " · ".join(self.errors[name] for name in self._wrong())
+
+    def _wrong(self) -> list[str]:
+        """오류가 있는 칸, 화면 차례대로."""
         order = ("candidate", "other", "same_code", *FIELDS)
-        return next((name for name in order if name in self.errors), "")
+        return [name for name in order if name in self.errors]
 
 
 def check_fields(proposal_id: str, values: Mapping[str, str]) -> dict[str, str]:

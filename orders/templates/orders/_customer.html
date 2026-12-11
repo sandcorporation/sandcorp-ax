@@ -5,7 +5,7 @@
 <h3 id="cust-h" class="sc-field-label">{% if c.proposed %}거래처{% else %}새 거래처 · {{ c.name }}{% endif %}</h3>
 <span>{% if not c.proposed %}<span class="sc-badge sc-badge--neutral">{{ c.state_label }}</span> <span class="sc-badge sc-badge--warning">묶인 주문 {{ c.bundled }} · 거래처 대기</span>{% elif c.bundled > 1 %}<span class="sc-badge sc-badge--neutral">묶인 건 {{ c.bundled }}</span>{% endif %}</span>
 </div>
-{% if cf.head %}<div role="alert" tabindex="-1" autofocus class="sc-alert sc-alert--error ax-alert">{% include "web/_icon.html" with name="warn" %}<span>{{ cf.head }}</span></div>{% endif %}
+{% if cf.alert %}<div role="alert"{% if not cf.focus %} tabindex="-1" autofocus{% endif %} class="sc-alert sc-alert--error ax-alert">{% include "web/_icon.html" with name="warn" %}<span>{{ cf.alert }}</span></div>{% endif %}
 
 {% if c.proposed %}
 <p id="cust-prop"><strong>{{ c.sentence }}</strong></p>
