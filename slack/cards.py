@@ -18,7 +18,7 @@
 - `handle_case`(kit 단추 처리기): [확인]은 공용 `confirm_draft(via=slack)`, [보류]는 웹 보류와
   같다. 사람 잇기·카드 줄 찾기(채널·ts)·테넌트는 kit 가 한 뒤 부른다. 권한은 이어진 멤버십의
   스코프로 본다. 거부 글·본인 답(`CardResult.reply`)은 kit 가 누른 사람에게만 보인다. 웹으로 가는
-  단추는 `UNCHANGED` — 카드를 다시 그리지 않는다.
+  단추는 `UNCHANGED` — 카드를 다시 그리지 않는다. [같음]·[장부에 쓰기]는 `slack.customer`.
 
 모두 부르는 쪽 트랜잭션에서 kit 의 카드 줄·Outbox 줄만 쌓는다. 연결이 없거나 업무 채널이 비면
 아무 일 없다.
@@ -30,6 +30,7 @@ import hashlib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import replace
 from urllib.parse import urlsplit
 
 from django.db import IntegrityError, transaction
@@ -54,6 +55,7 @@ from intake import confirming, report, retention, services, shell, slack_card, s
 from intake.card_hooks import Percent
 from intake.models import Message
 from intake.money import monthly_limit, usd
+from slack import customer
 from slack.models import AlreadyShown, SlackChannels
 
 CASE = "ax.case"
@@ -108,7 +110,7 @@ def render_case(tenant: Tenant, target_id: str) -> CardView:
     message = _message(target_id)
     if retention.expired(message.paste):
         return _purged_view(message)
-    case = slack_cases.case_of(message)
+    case = replace(slack_cases.case_of(message), proposal=customer.part(message))
     shape = slack_card.already_card(case) if _already(case, message) else slack_card.case_card(case)
     url = site_origin() + shell.case_url(message)
     return _view(message.state, shape, case_id=message.pk, url=url, prefix=slack_card.CASE_PREFIX)
@@ -157,9 +159,13 @@ def _handling(message: Message) -> Iterator[None]:
 
 
 def handle_case(action: CardAction) -> str | CardResult:
-    """[확인]·[보류] 한 번. DB 만 쓴다(카드 다시 그리기·본인 답은 kit 가 같은 트랜잭션에 쌓는다)."""
+    """건 카드 단추 한 번. DB 만 쓴다(카드 다시 그리기·본인 답은 kit 가 같은 트랜잭션에 쌓는다)."""
     if action.action in LINKS:
         return UNCHANGED  # 웹으로 가는 단추 — 할 일 없음
+    if action.action in customer.BUTTONS:
+        message = _message(action.target_id)
+        with _handling(message):
+            return customer.press(action, message)
     button: slack_card.Button
     if action.action == "confirm":
         button = "confirm"
