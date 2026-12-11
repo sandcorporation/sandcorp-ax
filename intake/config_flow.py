@@ -73,6 +73,7 @@ class ConfigFlow(flows.Flow):
         self.target = target
         if target == FlowDef.Target.MAIL_REPLY:
             self.writes_label = "답장 상태"
+            self.icon = "reply"
         if target == FlowDef.Target.EXCEL:
             self.sheets = {self.key: self.label}
             self.write_sheet = self.key
