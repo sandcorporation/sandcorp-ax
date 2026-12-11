@@ -68,18 +68,18 @@ TABLE: dict[tuple[str, int, Button], tuple[str, str, str, tuple[str, ...]]] = {
     ("pending", B, C): ("fill", "웹에서 채우세요", "확인 필요 · 빈 칸 2", ("fill", "hold", "open")),
     ("pending", B, H): ("hold", "", "보류 · 나 · 04-14 09:05 · 빈 칸 2", ("fill", "open")),
     ("held", N, C): ("confirm", "", "확인됨 · 나 · 04-14 09:05", ()),
-    ("held", N, H): ("already", "", "이미 보류(김직원)", ("confirm", "open")),
+    ("held", N, H): ("already", "", "이미 보류(김직원) · 04-14 08:00", ("confirm", "open")),
     ("held", B, C): (
         "fill",
         "웹에서 채우세요",
         "보류 · 김직원 · 04-14 08:00 · 빈 칸 2",
         ("fill", "open"),
     ),
-    ("held", B, H): ("already", "", "이미 보류(김직원)", ("fill", "open")),
-    ("confirmed", N, C): ("already", "", "이미 확인됨(김직원)", ()),
-    ("confirmed", N, H): ("already", "", "이미 확인됨(김직원)", ()),
-    ("skipped", N, C): ("already", "", "이미 버림(김직원)", ()),
-    ("skipped", N, H): ("already", "", "이미 버림(김직원)", ()),
+    ("held", B, H): ("already", "", "이미 보류(김직원) · 04-14 08:00", ("fill", "open")),
+    ("confirmed", N, C): ("already", "", "이미 확인됨(김직원) · 04-14 08:00", ()),
+    ("confirmed", N, H): ("already", "", "이미 확인됨(김직원) · 04-14 08:00", ()),
+    ("skipped", N, C): ("already", "", "이미 버림(김직원) · 04-14 08:00", ()),
+    ("skipped", N, H): ("already", "", "이미 버림(김직원) · 04-14 08:00", ()),
 }
 
 
@@ -118,7 +118,11 @@ def test_not_an_order_card_shows_kind_and_web_ok_label(kind: str) -> None:
     card = sc.case_card(case)
     assert card.lines[:2] == ("*선우농원*", label)
     blocks = sc.blocks(card, case_id="01ABC", web_url="https://example.test/")
-    assert [a["text"]["text"] for a in blocks[1]["elements"]] == [ok, "보류", "웹에서 열기"]
+    assert [a["text"]["text"] for a in blocks[1]["elements"]] == [
+        ok,
+        "넘길 일로 보류",
+        "웹에서 열기",
+    ]
     done = sc.press(case, "confirm", by="나", at=DECIDED).card
     assert done.lines[1] == label
     assert sc.status_line(done) == f"확인됨({ok}) · 나 · 04-14 09:05"
@@ -145,7 +149,10 @@ def test_write_problem_card_then_resolved() -> None:
 
 def test_ai_limit_cards() -> None:
     near = sc.limit_card(80, "2026-04", cost="$24.00", limit="$30.00")
-    assert near.lines == ("월 AI 사용 80% · 2026-04", "이번 달 AI 비용 $24.00 · 한도 $30.00")
+    assert near.lines == (
+        "월 AI 사용 80% · 2026-04",
+        "이번 달 AI 비용 $24.00 · 한도 $30.00. " + sc.LIMIT_NEAR,
+    )
     assert near.status == "월 AI 사용 80% · 2026-04"
     over = sc.limit_card(100, "2026-04", cost="$30.10", limit="$30.00")
     assert over.lines == ("월 AI 한도를 넘었습니다 · 2026-04", "AI 후보 없이 초안만 올라옵니다.")
@@ -186,13 +193,17 @@ def test_blocks_are_slack_section_and_actions() -> None:
         "text": {"type": "mrkdwn", "text": "\n".join(card.lines)},
     }
     actions = blocks[1]["elements"]
-    assert [a["text"]["text"] for a in actions] == ["웹에서 채우기", "보류", "웹에서 열기"]
+    assert [a["text"]["text"] for a in actions] == [
+        "웹에서 채우기",
+        "넘길 일로 보류",
+        "웹에서 열기",
+    ]
     assert actions[0]["url"] == "https://example.test/m/01ABC/"
     assert actions[1] == {
         "type": "button",
         "action_id": "ax:hold",
         "value": "01ABC",
-        "text": {"type": "plain_text", "text": "보류"},
+        "text": {"type": "plain_text", "text": "넘길 일로 보류"},
     }
 
 
@@ -208,3 +219,9 @@ def test_delivery_line_under_items(delivery: str, line: str) -> None:
 
 def test_no_delivery_line_for_flows_without_dates() -> None:
     assert not any(ln.startswith("배송일") for ln in sc.case_card(CASE).lines)
+
+
+def test_blank_status_names_the_blank_fields() -> None:
+    card = sc.case_card(replace(CASE, missing=2, missing_names=("거래처", "1줄 수량")))
+    assert sc.status_line(card) == "확인 필요 · 빈 칸 2(거래처·1줄 수량)"
+    assert sc.status_line(sc.case_card(replace(CASE, missing=1))) == "확인 필요 · 빈 칸 1"

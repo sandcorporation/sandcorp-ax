@@ -49,12 +49,14 @@ def case_of(message: Message) -> slack_card.Case:
     flow = flows.of(message)
     card = flows.Card(message, message.draft)
     by, at = _decision(message)
+    miss = flow.missing(message) if message.state in Message.OPEN else []
     return slack_card.Case(
         state=str(message.state),
         customer=flow.customer(card),
         items=flow.items(card),
         received_at=message.paste.pasted_at,
-        missing=len(flow.missing(message)) if message.state in Message.OPEN else 0,
+        missing=len(miss),
+        missing_names=tuple(dict.fromkeys(str(m["msg"]).split(" (")[0] for m in miss)),
         by=by,
         at=at,
         ok_label=flow.ok_label(card),

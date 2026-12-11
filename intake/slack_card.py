@@ -28,7 +28,7 @@ Effect = Literal["confirm", "hold", "fill", "already"]
 
 LABELS: dict[str, str] = {
     "confirm": "확인",
-    "hold": "보류",
+    "hold": "넘길 일로 보류",  # 웹 확인함 단추와 같은 말
     "fill": "웹에서 채우기",
     "open": "웹에서 열기",
     "same": "같음",
@@ -62,6 +62,7 @@ class Case:
     items: Sequence[str]
     received_at: datetime
     missing: int = 0
+    missing_names: Sequence[str] = ()  # 빈 칸 이름 — 있으면 상태 줄이 어느 칸인지 말한다
     by: str = ""
     at: datetime | None = None
     ok_label: str = LABELS["confirm"]
@@ -113,7 +114,8 @@ def _status(case: Case) -> str:
     if case.state != "pending":
         parts += [p for p in (case.by, case.at and _time(case.at)) if p]
     if case.state in ("pending", "held") and case.missing:
-        parts.append(f"빈 칸 {case.missing}")
+        names = "·".join(case.missing_names)
+        parts.append(f"빈 칸 {case.missing}" + (f"({names})" if names else ""))
     return " · ".join(parts)
 
 
@@ -186,7 +188,8 @@ def case_card(case: Case) -> Shape:
 def already_card(case: Case) -> Shape:
     """이미 결정된 건에 단추가 눌림: 「이미 <상태>(이름)」, 남은 단추는 현재 상태대로."""
     who = f"({case.by})" if case.by else ""
-    return _card(case, f"이미 {STATES[case.state]}{who}", _buttons(case))
+    when = f" · {_time(case.at)}" if case.at else ""
+    return _card(case, f"이미 {STATES[case.state]}{who}{when}", _buttons(case))
 
 
 PURGED = "보관 기간이 지나 내용을 지웠습니다"
@@ -221,6 +224,7 @@ def write_card(
 
 LIMIT_OVER = "월 AI 한도를 넘었습니다"  # 웹 경고·관리자 메일과 같은 말
 LIMIT_STOPS = "AI 후보 없이 초안만 올라옵니다."
+LIMIT_NEAR = "넘으면 AI 후보가 멈추니 웹에서 한도를 확인하세요."
 
 
 def limit_card(percent: Literal[80, 100], month: str, *, cost: str, limit: str) -> Shape:
@@ -231,7 +235,7 @@ def limit_card(percent: Literal[80, 100], month: str, *, cost: str, limit: str) 
     `cost`·`limit` 은 화면과 같은 표기(`$1,234.50`·「한도 없음」)로 받는다."""
     if percent < 100:
         status = f"월 AI 사용 80% · {month}"
-        detail = f"이번 달 AI 비용 {cost} · 한도 {limit}"
+        detail = f"이번 달 AI 비용 {cost} · 한도 {limit}. {LIMIT_NEAR}"
     else:
         status = f"{LIMIT_OVER} · {month}"
         detail = LIMIT_STOPS

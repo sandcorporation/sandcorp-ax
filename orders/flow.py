@@ -447,10 +447,15 @@ class OrderFlow(flows.Flow):
         )
         code = draft.customer.code or next(iter([*draft.customer.candidates, *ai]), None)
         if code:
-            ref: parser.Reference = card.extra.setdefault("ref", reference.current())
+            ref: parser.Reference = card.extra.get("ref") or card.extra.setdefault(
+                "ref", reference.current()
+            )
             found = ref.customer(code)
             if found is not None:
-                return found.name
+                twins = sum(1 for c in ref.customers if c.name == found.name)
+                return (
+                    parser.customer_label(ref, found) if twins > 1 else found.name
+                )  # 동명은 구분 값까지
         return ""
 
     def delivery(self, card: flows.Card) -> str | None:

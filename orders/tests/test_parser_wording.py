@@ -83,3 +83,29 @@ def test_거래처가_비면_먼저_고를_것을_말한다() -> None:
     d = parse("복합비료 10포", "모르는이", "2026-04-14 08:15", [])
     (miss,) = [m for m in P.validate(ref(), d) if m["field"] == "customer"]
     assert "같음·다른 거래처·새 거래처 중 하나를 먼저 고르세요" in miss["msg"]
+
+
+def test_동명_거래처는_카드_제목에_구분_값까지_보인다() -> None:
+    from types import SimpleNamespace
+
+    from intake.flows import Card
+    from orders.flow import OrderFlow
+
+    twins = P.Reference(
+        customers=(
+            P.Customer(code="A", name="김철수", phone="010-0000-0001"),
+            P.Customer(code="B", name="김철수", phone="010-0000-0002"),
+            P.Customer(code="C", name="박말순", phone="010-0000-0003"),
+        ),
+        products=(),
+    )
+
+    def title(code: str) -> str:
+        d = parse("복합비료 10포", "박말순", "2026-04-14 08:15", [])
+        d.customer = P.CustomerPick(code)
+        card = Card(SimpleNamespace(ai={}), P.draft_to_dict(d))  # type: ignore[arg-type]
+        card.extra["ref"] = twins
+        return OrderFlow().customer(card)
+
+    assert title("A") == "김철수 · 010-0000-0001"
+    assert title("C") == "박말순"

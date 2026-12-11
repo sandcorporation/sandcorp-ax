@@ -77,7 +77,7 @@ def test_two_people_pressing_write_make_one_job(shop: Seat) -> None:
     _customer_copy(shop)
     m = _up(shop)
     card = _card(shop, m)
-    assert _buttons(card) == ["장부에 쓰기", "보류", "웹에서 열기"]
+    assert _buttons(card) == ["장부에 쓰기", "넘길 일로 보류", "웹에서 열기"]
     assert "거래처: *새 거래처* — 들녘농원" in _lines(card)
     assert any(line.endswith("코드 제안 C008") for line in _lines(card))
 
@@ -120,14 +120,14 @@ def test_write_without_helper_is_refused(shop: Seat) -> None:
 def test_blank_code_card_has_no_write_button(shop: Seat) -> None:
     m = _up(shop)
     card = _card(shop, m)
-    assert _buttons(card) == ["웹에서 채우기", "보류", "웹에서 열기"]
+    assert _buttons(card) == ["웹에서 채우기", "넘길 일로 보류", "웹에서 열기"]
     assert any(line.endswith("코드 빈칸") for line in _lines(card))
 
 
 def test_same_button_matches_the_candidate(shop: Seat) -> None:
     m = _up(shop, SAME)
     card = _card(shop, m)
-    assert _buttons(card) == ["같음", "보류", "웹에서 열기"]
+    assert _buttons(card) == ["같음", "넘길 일로 보류", "웹에서 열기"]
     assert any(line.startswith("거래처: *박말순(C001)과 같음* — ") for line in _lines(card))
 
     _press(shop, m, "same")
