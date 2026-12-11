@@ -9,9 +9,11 @@ from sandcorp_kit.core.models import Membership
 
 from accounts.testing import Seat, seat
 from connector import api
+from connector.models import Write
 from intake.models import Message
 from orders.tests.test_customers import (
     _confirm,
+    _fresh,
     _page,
     _proposal,
     _state,
@@ -84,7 +86,7 @@ def test_failed_write_shows_why_and_is_sent_again(two_tenants: tuple[Seat, Seat]
     page = _screen(a)
     assert _rows(page) == ["들녘농원 거래처 쓰기, 멈춤: 저장 실패: 디스크"]
     assert _buttons(page) == ["다시 보내기", "직접 넣음", "버리기"]
-    assert "묶인 주문 2 · 보류" in page
+    assert "묶인 주문 2 · 보류 1 · 확인 전 1" in page
     assert _rows(_screen(b)) == []  # 다른 테넌트
     other = b.client.post(b.url(PATH), {"action": "discard", "proposal": _proposal(a).pk})
     assert other.status_code == 404
@@ -93,7 +95,7 @@ def test_failed_write_shows_why_and_is_sent_again(two_tenants: tuple[Seat, Seat]
     assert len(_customer_jobs(a)) == 2
     page = _screen(a)
     assert _rows(page) == ["들녘농원 거래처 쓰기, 쓰는 중"]
-    assert "일감 대기" in page and "묶인 주문 2 · 거래처 대기" in page
+    assert "일감 대기" in page and "묶인 주문 2 · 거래처 대기 1 · 확인 전 1" in page
 
 
 def test_existing_code_is_entered_by_hand_not_resent(two_tenants: tuple[Seat, Seat]) -> None:
@@ -116,7 +118,31 @@ def test_existing_code_is_entered_by_hand_not_resent(two_tenants: tuple[Seat, Se
     assert _now_at(a) == ("applied", "") and _writes(a, first) == 1
     page = _screen(a)
     assert _rows(page) == ["들녘농원 거래처 쓰기, 반영됨"]
-    assert _buttons(page) == [] and "주문 쓰기 나감" in page
+    assert _buttons(page) == [] and "묶인 주문 2 · 나감 1 · 확인 전 1" in page
+
+
+def test_unconfirmed_orders_are_not_shown_as_sent_once_the_customer_is_in(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    """거래처가 반영돼도 확인 전 주문은 장부에 안 갔다(#234)."""
+    a, _ = two_tenants
+    _ready(a)
+    first, _second = _two(a)
+    _step(a, first, "new")
+    _step(a, first, "write", **NEW_ROW)
+    assert "묶인 주문 2 · 확인 전</summary>" in _screen(a)
+
+    _report(a, "done")
+    _copy(a, "C100")
+    page = _screen(a)
+    assert _rows(page) == ["들녘농원 거래처 쓰기, 반영됨"]
+    assert "묶인 주문 2 · 확인 전</summary>" in page and "나감" not in page
+
+    assert _confirm(a, _fresh(a, first)).status_code == 303
+    assert "묶인 주문 2 · 나감 1 · 확인 전 1" in _screen(a)
+    with with_tenant(a.tenant):
+        Write.objects.filter(message=first).update(status=Write.Status.DONE)
+    assert "완료 1" in _screen(a)
 
 
 def test_waiting_code_can_be_fixed(two_tenants: tuple[Seat, Seat]) -> None:
