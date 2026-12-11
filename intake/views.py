@@ -352,7 +352,14 @@ def _reply_step(request: HttpRequest, message: Message, action: str) -> HttpResp
                 sure=request.POST.get("sure") == "1",
             )
     except replies.Refused as e:
-        if fixing:  # 칸을 연 채 그 칸의 오류로 — 초점도 그 칸(#193)
+        row = (
+            Write.objects.select_related("reply")
+            .filter(message=message, target=Write.Target.MAIL_REPLY)
+            .first()
+        )
+        # 칸을 연 채 그 칸의 오류로 — 초점도 그 칸(#193). 그 사이 누가 먼저 처리해 줄에 칸이
+        # 없으면 알림으로(#206).
+        if fixing and row and "fix" in _reply_acts(row, admin):
             fix = Fix(message.pk, request.POST.get("to", ""), str(e))
             return _writes_page(request, status=409, fix=fix)
         return _writes_page(request, status=409, notice=str(e))
