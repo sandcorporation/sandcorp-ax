@@ -176,7 +176,12 @@ def test_keyboard_only_mail_panel_at_390px(
     expect(page.locator("[data-say]")).to_have_text("복사했습니다")
     # 다시 발급은 위험 구역(구획 맨 아래)에 있다 — 복사 바로 다음 Tab 이 아니다
     danger = page.get_by_role("region", name="받는 주소 다시 발급")
-    danger.get_by_role("button", name="다시 발급").focus()
+    reissue = danger.get_by_role("button", name="다시 발급")
+    for _ in range(12):  # Tab 을 눌러 가다 보면 닿는다(순서는 정하지 않는다)
+        if reissue.evaluate("(el) => el === document.activeElement"):
+            break
+        page.keyboard.press("Tab")
+    expect(reissue).to_be_focused()
     page.keyboard.press("Enter")
     dialog = page.get_by_role("dialog", name="받는 주소를 다시 발급할까요?")
     expect(dialog).to_be_visible()

@@ -104,11 +104,15 @@ def test_four_error_screens_share_one_state_frame(client: Client) -> None:
         "403": views.forbidden(request, PermissionError()).content.decode(),
         "404": client.get("/no-such-page/").content.decode(),
         "500": views.server_error(request).content.decode(),
+        "401": client.get("/t/alpha/", headers=PAGE).content.decode(),  # 막힘(로그인 필요)
     }
     for code, body in shown.items():
         assert f'<span class="ax-state-code ax-mono" aria-hidden="true">{code}</span>' in body
         assert body.count('class="sc-btn') == 2  # 단추 둘
-        assert 'role="alert"' in body and "<h1" in body
+        assert "<h1" in body
+        assert ('role="alert"' in body) == (code != "401")  # 막힘은 낭독기가 먼저 읽지 않는다
+    assert 'data-blocked="unauthenticated"' in shown["401"]
+    assert "ax-state--neutral" in shown["401"]
     assert "AX 에 없는 주소입니다." in shown["404"]
     assert "ax-state--neutral" in shown["404"] and "ax-state--danger" in shown["403"]
     assert 'href="">다시 시도</a>' in shown["500"]

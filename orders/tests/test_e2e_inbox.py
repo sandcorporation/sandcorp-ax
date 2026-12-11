@@ -95,6 +95,28 @@ def test_keyboard_only_paste_at_390px(page: Page, live_server: LiveServer, staff
     _no_side_scroll(page)
 
 
+def test_toast_does_not_cover_discard_button_at_390px(
+    page: Page, live_server: LiveServer, staff: Seat
+) -> None:
+    _login(page, live_server, staff)
+    page.set_viewport_size({"width": 390, "height": 640})
+    page.goto(staff.url())
+    page.get_by_role("textbox", name="받은 글 붙여넣기").fill(BATCH)
+    page.get_by_role("button", name="건별로 나누기").click()
+    toast = page.locator("[data-toast]")
+    expect(toast).to_have_text(re.compile("2건으로 나눴습니다"))
+    discard = page.get_by_role("form", name="초안").get_by_role("button", name="버리기")
+    discard.focus()  # 키보드로 닿으면 스크롤해 보인다
+    covered = discard.evaluate(
+        """(el) => {
+            const r = el.getBoundingClientRect();
+            const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            return !(top === el || el.contains(top));
+        }"""
+    )
+    assert not covered, "알림이 버리기 단추를 덮는다"
+
+
 def test_keyboard_only_confirm_all_then_writes_at_390px(
     page: Page, live_server: LiveServer, staff: Seat
 ) -> None:

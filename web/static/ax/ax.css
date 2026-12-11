@@ -423,6 +423,7 @@ a.sc-chip.ax-seg-opt{text-decoration:none}
 .ax-head-stats{flex:1 1 100%}
 .ax-head-stats .ax-stat{flex:1 1 0;min-width:0}
 .ax-detail .ax-actions{bottom:calc(3.5rem + env(safe-area-inset-bottom,0px))}
+.sc-app-page:has(.ax-detail .ax-actions) .ax-toast{bottom:calc(3.5rem + 4.5rem + env(safe-area-inset-bottom,0px))}
 .ax-steps{grid-template-columns:repeat(2,minmax(0,1fr))}
 .ax-step:nth-child(3){border-left:0}
 .ax-step:nth-child(n+3){border-top:1px solid var(--color-line)}
