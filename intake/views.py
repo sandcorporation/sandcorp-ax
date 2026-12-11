@@ -412,6 +412,7 @@ class WriteRow:
     reason: str
     acts: frozenset[str] = frozenset()  # 메일 답장 단추(`_reply_acts`)
     sender: str = ""  # 메일 답장의 보낸 계정(판에 적힌 길)
+    was: str = ""  # 메일 답장 주소를 고쳤으면 고치기 전 주소(확인한 건의 고객 메일)
 
     @property
     def sender_label(self) -> str:
@@ -456,12 +457,13 @@ SENDER_LABELS = {
 
 
 def _reply_reason(write: Write) -> str:
+    """답장 줄의 작은 글씨 이유 — 받는 이는 줄 제목이라 되풀이하지 않는다(#192)."""
     reply = write.reply
     if write.status in (Write.Status.FAILED, Write.Status.BOUNCED, Write.Status.COMPLAINED):
-        return f"{reply.to} · {reply.reason or '메일 서비스가 보내지 못했습니다.'}"
-    if write.status == Write.Status.WAITING and reply.reason:
-        return f"받는 이 {reply.to} · {reply.reason}"
-    return f"받는 이 {reply.to}"
+        return reply.reason or "메일 서비스가 보내지 못했습니다."
+    if write.status == Write.Status.WAITING:
+        return reply.reason
+    return ""
 
 
 def _reply_acts(write: Write, admin: bool) -> frozenset[str]:
@@ -532,23 +534,16 @@ def _writes_page(request: HttpRequest, status: int = 200, notice: str = "") -> H
             continue
         label, tone = states[state]
         card = flows.Card(w.message, w.message.draft)
-        acts, sender = frozenset[str](), ""
+        name, acts, sender, was = flow.title(card), frozenset[str](), "", ""
         if replying:
             reply = w.reply
+            name = reply.to  # 줄 제목은 답장이 실제로 간(가려는) 받는 이 — 원문 보낸 이가 아니다
             acts = _reply_acts(w, admin)
             sender = mail_settings.reply_sender(reply.route, reply.account, reply.connection_id)
+            first = flow.reply(w.message)[0] if isinstance(flow, ConfigFlow) else ""
+            was = first if first and first.lower() != reply.to.lower() else ""
         rows.append(
-            WriteRow(
-                w,
-                state,
-                label,
-                tone,
-                flow.title(card),
-                flow.summary(card),
-                _reason(w),
-                acts,
-                sender,
-            )
+            WriteRow(w, state, label, tone, name, flow.summary(card), _reason(w), acts, sender, was)
         )
     rows.sort(key=lambda r: order.index(r.state))
     stats = [

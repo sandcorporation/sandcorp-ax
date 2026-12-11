@@ -15,7 +15,7 @@ from accounts.testing import Seat, seat
 from connector.tests.test_reply_failures import _delivery, _work
 from connector.tests.test_reply_mail import _case, _confirm, _write
 from intake.models import FlowDef, FlowSettings
-from intake.tests.test_mail_in import FIELDS, KEY, _inquiry, _staff
+from intake.tests.test_mail_in import CUSTOMER, FIELDS, KEY, _inquiry, _staff
 from mailgate import inbound
 
 pytestmark = [pytest.mark.e2e, pytest.mark.timeout(3, func_only=True)]
@@ -47,12 +47,12 @@ def test_keyboard_fix_address_focus_and_escape_back(
           "url": live_server.url}]
     )  # fmt: skip
     page.goto(bounced.url(f"w/{KEY}/writes/"))
-    opener = page.get_by_role("link", name="김고객 답장 주소 고쳐 다시 보내기")
+    opener = page.get_by_role("link", name=f"{CUSTOMER} 답장 주소 고쳐 다시 보내기")
     opener.focus()
     page.keyboard.press("Enter")
     expect(page.get_by_role("textbox", name="받는 이 주소")).to_be_focused()
     page.keyboard.press("Escape")
-    expect(page.get_by_role("link", name="김고객 답장 주소 고쳐 다시 보내기")).to_be_focused()
+    expect(page.get_by_role("link", name=f"{CUSTOMER} 답장 주소 고쳐 다시 보내기")).to_be_focused()
 
 
 def test_result_without_spot_focuses_the_notice(
@@ -65,7 +65,7 @@ def test_result_without_spot_focuses_the_notice(
           "url": live_server.url}]
     )  # fmt: skip
     page.goto(bounced.url(f"w/{KEY}/writes/"))
-    page.get_by_role("button", name="김고객 답장 직접 보냄으로 표시").focus()
+    page.get_by_role("button", name=f"{CUSTOMER} 답장 직접 보냄으로 표시").focus()
     page.keyboard.press("Enter")
     notice = page.get_by_role("status", name=re.compile("김고객 직접 보냄으로 표시했습니다"))
     expect(notice).to_be_focused()

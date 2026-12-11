@@ -182,7 +182,9 @@ def test_scenarios_10_11_reconnect_needed_retries_then_resumes(
     assert line.status == "needs_reconnect" and not fakes.sent
     assert (write.status, write.reply.reason, write.reply.rejected) == ("waiting", LOST, False)
     page = _page(admin)
-    assert f"받는 이 {CUSTOMER} · {LOST}" in page
+    # 줄 제목이 받는 이, 작은 글씨는 이유만(#192)
+    assert f"받는 이 </span>{CUSTOMER}</span>" in page
+    assert f'<span class="ax-wrow-reason">{LOST} · ' in page
     # 아직 나가지 않은 줄은 「보낼 계정」, 나간 줄만 「보낸 계정」(#170)
     assert f'보낼 계정 <span class="ax-mono">{HELP.mail} · Outlook</span>' in page
     assert "보낸 계정" not in page
@@ -337,7 +339,8 @@ def test_send_as_denied_rejects_only_this_call(admin: Seat, server: FakeServer) 
     assert line.status == "connected"  # 다시 연결 아님 — 이 호출만 거부
     assert (write.status, write.reply.rejected) == ("failed", True)
     assert "HTTP 403" in write.reply.reason
-    assert f"{CUSTOMER} · {write.reply.reason}" in _page(admin)
+    page = _page(admin)
+    assert f"받는 이 </span>{CUSTOMER}</span>" in page and write.reply.reason in page
 
 
 def test_send_lost_after_request_is_unknown_not_resent(admin: Seat, server: FakeServer) -> None:
