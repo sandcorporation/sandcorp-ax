@@ -109,11 +109,9 @@ def uses(connection_id: str) -> list[str]:
     """그 연결을 쓰는 업무(「견적 문의 (받기·보내기) · 꺼짐」)."""
     names = dict(FlowDef.objects.values_list("key", "name"))
     found = []
-    for s in FlowSettings.objects.filter(mailbox_id=connection_id).order_by("flow"):
+    for s in FlowSettings.using_mailbox([connection_id]).order_by("flow"):
         parts = [w for w, on in (("받기", s.mail_route == "mailbox"),
                                  ("보내기", s.reply_route == "customer")) if on]  # fmt: skip
-        if not parts:
-            continue
         found.append(
             f"{names.get(s.flow, s.flow)} ({'·'.join(parts)}){'' if s.enabled else ' · 꺼짐'}"
         )
@@ -214,7 +212,7 @@ def _ro(word: str) -> str:
 
 @dataclass(frozen=True)
 class Effect:
-    """연결을 끊으면 그 연결을 고른 업무 하나에 생기는 일. 받는 곳·보내는 곳은 그 연결을 썼을
+    """연결을 끊으면 그 연결을 쓰는 업무 하나에 생기는 일. 받는 곳·보내는 곳은 그 연결을 썼을
     때만 — 돌아갈 길의 이름(업무 정의가 허용하면 전달 웹훅·우리 발송 주소), 없으면 `NOWHERE`."""
 
     name: str
@@ -255,7 +253,7 @@ def plan(connection_id: str) -> list[Effect]:
     """그 연결을 끊으면 업무마다 생길 일(아직 바꾸지 않는다)."""
     defs = {d.key: d for d in FlowDef.objects.all()}
     effects = []
-    for s in FlowSettings.objects.filter(mailbox_id=connection_id).order_by("flow"):
+    for s in FlowSettings.using_mailbox([connection_id]).order_by("flow"):
         d = defs.get(s.flow)
         inlet = outlet = None
         if s.mail_route == "mailbox":
@@ -267,17 +265,20 @@ def plan(connection_id: str) -> list[Effect]:
 
 
 def release(connection_id: str) -> list[Effect]:
-    """끊은 연결을 쓰던 업무를 끄고, 허용되면 전달 주소·우리 발송으로 되돌린다(`plan` 그대로)."""
+    """끊은 연결을 쓰던 업무를 끄고, 허용되면 전달 주소·우리 발송으로 되돌린다(`plan` 그대로).
+    연결 id·폴더는 쓰지 않던 업무에 남은 것까지 비운다 — 그 업무의 켜기는 그대로."""
     effects = plan(connection_id)
-    for s in FlowSettings.objects.filter(mailbox_id=connection_id):
+    for s in FlowSettings.using_mailbox([connection_id]):
         d = FlowDef.objects.filter(key=s.flow).first()
         if s.mail_route == "mailbox" and d and "forward" in d.inlets:
             s.mail_route = "forward"
         if s.reply_route == "customer" and d and "ours" in d.outlets:
             s.reply_route = "ours"
-        s.mailbox_id, s.mailbox_folder_id, s.mailbox_folder_name = "", "", ""
         s.enabled = False
         s.save()
+    FlowSettings.objects.filter(mailbox_id=connection_id).update(
+        mailbox_id="", mailbox_folder_id="", mailbox_folder_name=""
+    )
     return effects
 
 
