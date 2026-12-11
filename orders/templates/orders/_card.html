@@ -57,7 +57,7 @@
 <div class="ax-line-grid">
 <div class="sc-field"><label class="sc-field-label" for="{{ m.id }}-code-{{ i }}">품목 <span class="ax-req" aria-hidden="true">*</span></label>
 <select id="{{ m.id }}-code-{{ i }}" name="code-{{ i }}" class="sc-select"{% if "code" in miss %} aria-invalid="true"{% endif %}{% if line.item_reason %} aria-describedby="{{ m.id }}-why-{{ i }}"{% endif %}>
-<option value="">—</option>
+<option value="">{% if line.item and not line.code %}{{ line.item }} · 단가표에 없음{% else %}—{% endif %}</option>
 {% if ai_line.code %}<optgroup label="AI 후보">{% for c in ai_line.code %}<option value="{{ c }}">{{ ref|product_label:c }}</option>{% endfor %}</optgroup>{% endif %}
 {% if line.item_cands %}<optgroup label="후보">{% for c in line.item_cands %}<option value="{{ c }}">{{ ref|product_label:c }}</option>{% endfor %}</optgroup>{% endif %}
 {% if d.past_orders %}<optgroup label="지난 주문">{% for o in d.past_orders %}<option value="{{ o.code }}">{{ o.summary }}</option>{% endfor %}</optgroup>{% endif %}

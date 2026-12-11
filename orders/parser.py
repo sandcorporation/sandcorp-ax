@@ -1002,6 +1002,14 @@ def _item_words(text: str) -> str:
     return " ".join(words[cut:]) or text
 
 
+def _lead(head: str) -> int:
+    """첫 수량 앞 글에서 거래처·시간·이음 말이 끝나는 자리 — 줄 원문(밑줄 근거)은 그 뒤부터다
+    (#267). 그 뒤에 품목 낱말이 남지 않으면 0(원문 그대로)."""
+    words = list(re.finditer(r"\S+", head))
+    cut = max((i + 1 for i, w in enumerate(words) if _NOT_ITEM.fullmatch(w[0])), default=0)
+    return words[cut].start() if 0 < cut < len(words) else 0
+
+
 def make_line(ref: Reference, raw: str, item_text: str, q: Qty | None) -> Line:
     item = resolve_item(ref, item_text)
     line = Line(
@@ -1031,15 +1039,18 @@ def build_lines(ref: Reference, text: str) -> list[Line]:
             if find_aliases(ref, seg):
                 lines.append(make_line(ref, seg, seg, None))
             continue
+        raw = seg[_lead(seg[: qs[0].index]) :]
         prev = 0
         for i, q in enumerate(qs):
             item_text = seg[prev : q.index]
-            if not find_aliases(ref, item_text) and not any(
-                v.regex.search(item_text) for v in ref.vague
-            ):
+            if not find_aliases(ref, item_text):
+                vague = any(v.regex.search(item_text) for v in ref.vague)
                 after = seg[q.end : qs[i + 1].index if i + 1 < len(qs) else len(seg)]
-                item_text = after if find_aliases(ref, after) else _item_words(item_text)
-            lines.append(make_line(ref, seg, item_text, q))
+                if not vague and find_aliases(ref, after):
+                    item_text = after
+                else:  # 흐린 말(「비료」)로 걸린 조각도 거래처·시간 말은 뺀다(#267)
+                    item_text = _item_words(item_text)
+            lines.append(make_line(ref, raw, item_text, q))
             prev = q.end
     return lines
 
