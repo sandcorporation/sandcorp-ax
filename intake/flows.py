@@ -116,6 +116,9 @@ class AiAsk:
     purpose: str
     variables: dict[str, str]
     wanted: list[str]
+    # 키트 `service.run(thinking=)` — 저장된 프롬프트 판의 params 보다 앞선다.
+    # None 이면 판·키트 기본.
+    thinking: str | None = None
 
 
 NO_SENDER = "보낸 사람 없음"
