@@ -270,6 +270,29 @@ def test_same_job_twice_does_not_repeat_candidates(two_tenants: tuple[Seat, Seat
     assert _messages(a)[0].ai == {"customer": ["C001"]}
 
 
+def test_crash_after_the_call_does_not_ask_again(
+    two_tenants: tuple[Seat, Seat], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """AI 가 답한 뒤 원장에 쓰기 전에 죽어도, 일감이 다시 돌 때 같은 건을 다시 묻지 않는다."""
+    a, _ = two_tenants
+    _load(a)
+    fake = FakeProvider().script(_answer({"customer": "C001", "lines": []}), _answer({"lines": []}))
+    _post(a, fake)
+    with with_tenant(a.tenant):
+        row = Outbox.objects.get(topic=intake_ai.TOPIC)
+        create = LedgerEntry.objects.create
+        monkeypatch.setattr(LedgerEntry.objects, "create", lambda **_: 1 / 0)
+        with llm_provider.override({"fake": fake}), pytest.raises(ZeroDivisionError):
+            intake_ai.SuggestHandler().send(row)
+        monkeypatch.setattr(LedgerEntry.objects, "create", create)
+        asked = len(fake.requests)
+        with llm_provider.override({"fake": fake}):
+            intake_ai.SuggestHandler().send(row)
+    assert asked == 1
+    assert len(fake.requests) == 2  # 첫 건은 다시 묻지 않고, 둘째 건만 새로 묻는다
+    assert len(_ledger(a, LedgerEntry.Action.AI_SUGGESTED)) == 2
+
+
 def test_failed_or_limited_ai_leaves_reason(two_tenants: tuple[Seat, Seat]) -> None:
     a, b = two_tenants
     _load(a)

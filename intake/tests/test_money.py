@@ -14,6 +14,7 @@ def test_one_form_for_every_amount() -> None:
     assert usd(Decimal("0.005")) == "$0.01"
     assert usd(Decimal("1234.5")) == "$1,234.50"
     assert usd(Decimal(0)) == "$0.00"
+    assert usd(Decimal("0.001")) == "<$0.01"  # 한도 0.001 달러 — $0.00 으로 보이지 않는다
     assert usd(None) == "한도 없음"
 
 
