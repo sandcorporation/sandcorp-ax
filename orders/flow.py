@@ -234,8 +234,9 @@ class OrderFlow(flows.Flow):
     output = flows.Slot("orders:dispatch", "배차표")
     review = flows.Slot("orders:prices", "단가 확인 필요")
     card_actions_template = "orders/_card_actions.html"
-    sheets = {"customers": "거래처", "products": "품목", services.SHEET: "주문장부"}  # noqa: RUF012
+    sheets = ("customers", "products", services.SHEET)
     write_sheet = services.SHEET
+    write_label = "주문장부"
 
     def drafts(self, text: str, today: str) -> list[tuple[str, dict[str, Any]]]:
         return [(d.original, parser.draft_to_dict(d)) for d in services.parse(text, today)]

@@ -4,12 +4,14 @@ import json
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
+import pytest
 from sandcorp_kit.core.clock import FixedClock, use_clock
 from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat, assert_closed, assert_isolated
 from connector import snapshots
 from connector.models import Write
+from connector.testing import bind_all
 from intake.models import LedgerEntry, Message, PrintMark, Printout
 from orders import dispatch, parser, reference
 from orders.models import OrderLine
@@ -29,6 +31,13 @@ SHEET_ROW = {
     "seq": "오전",
     "driver": "기사 갑",
 }
+
+
+@pytest.fixture
+def two_tenants(two_tenants: tuple[Seat, Seat]) -> tuple[Seat, Seat]:
+    for seat in two_tenants:
+        bind_all(seat.tenant, "orders")
+    return two_tenants
 
 
 def _say(seat: Seat, line: str, at: timedelta) -> Message:

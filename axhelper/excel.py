@@ -1,10 +1,18 @@
-"""엑셀 포트. 읽기와, 일감의 칸만 쓰고 저장하기."""
+"""엑셀 포트. 읽기(줄·탭 이름·머리 줄)와, 일감의 칸만 쓰고 저장하기."""
 
 from __future__ import annotations
 
 import copy
+import re
 from dataclasses import dataclass, field
+from datetime import date, datetime
 from typing import Any, Protocol
+
+HEADER_SCAN_ROWS = 10  # 머리 줄을 찾는 위쪽 줄 수
+MAX_TABS = 100
+MAX_COLUMNS = 256  # 머리 줄에서 읽는 열 수
+MAX_HEADER_TEXT = 100
+_NOT_TEXT = re.compile(r"[+-]?[\d,]*\.?\d+%?|\d{4}-\d{2}-\d{2}")  # 숫자·날짜 꼴
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +54,11 @@ class ExcelPort(Protocol):
 
     def read(self, sheet: SheetMap) -> list[Row]: ...
 
+    def tabs(self) -> list[str]: ...
+
+    def header(self, tab: str, row: int) -> list[str]:
+        """탭의 줄 `row` 를 A열부터 글로(`header_values`). 없는 탭이면 `KeyError` 류."""
+
     def ready(self) -> None:
         """쓸 수 있는가. 아니면 `Busy`·`ReadOnly`."""
 
@@ -65,6 +78,35 @@ def col_index(letter: str) -> int:
     return n
 
 
+def header_values(cells: list[Any]) -> list[str]:
+    """A열부터의 칸 값 → 머리 글. 빈칸은 "", 뒤쪽 빈칸은 뗀다."""
+    out = []
+    for value in cells[:MAX_COLUMNS]:
+        if value is None:
+            text = ""
+        elif isinstance(value, datetime):
+            text = value.date().isoformat()
+        elif isinstance(value, date):
+            text = value.isoformat()
+        elif isinstance(value, float) and value.is_integer():
+            text = str(int(value))
+        else:
+            text = str(value).strip()
+        out.append(text[:MAX_HEADER_TEXT])
+    while out and not out[-1]:
+        out.pop()
+    return out
+
+
+def pick_header_row(excel: ExcelPort, tab: str) -> int:
+    """위 10줄 중 빈칸 아닌 글자 칸(숫자·날짜 아님)이 가장 많은 첫 줄. 글자가 없으면 1."""
+
+    def texts(row: int) -> int:
+        return sum(1 for v in excel.header(tab, row) if v and not _NOT_TEXT.fullmatch(v))
+
+    return max(range(1, HEADER_SCAN_ROWS + 1), key=texts)
+
+
 def rows_of(sheet: SheetMap, lines: dict[int, dict[str, Any]]) -> list[Row]:
     rows = []
     for n in sorted(lines):
@@ -80,9 +122,9 @@ def rows_of(sheet: SheetMap, lines: dict[int, dict[str, Any]]) -> list[Row]:
 
 @dataclass
 class FakeExcel:
-    """시험용: 탭 이름 → {줄 번호: {열 글자: 값}}. `saved` 는 마지막으로 저장된 모습."""
+    """시험용: `book` 은 탭 이름 → {줄 번호: {열 글자: 값}}. `saved` 는 마지막으로 저장된 모습."""
 
-    tabs: dict[str, dict[int, dict[str, Any]]] = field(default_factory=dict)
+    book: dict[str, dict[int, dict[str, Any]]] = field(default_factory=dict)
     busy: bool = False
     read_only: bool = False
     save_fails: bool = False
@@ -96,7 +138,14 @@ class FakeExcel:
         return None
 
     def read(self, sheet: SheetMap) -> list[Row]:
-        return rows_of(sheet, self.tabs.get(sheet.tab, {}))
+        return rows_of(sheet, self.book.get(sheet.tab, {}))
+
+    def tabs(self) -> list[str]:
+        return list(self.book)
+
+    def header(self, tab: str, row: int) -> list[str]:
+        line = {col_index(c): v for c, v in self.book[tab].get(row, {}).items()}
+        return header_values([line.get(n) for n in range(1, max(line, default=0) + 1)])
 
     def ready(self) -> None:
         if self.busy:
@@ -107,17 +156,17 @@ class FakeExcel:
     def put(self, sheet: SheetMap, row: int, cells: dict[str, Any]) -> None:
         self.ready()
         self.puts += 1
-        self.tabs.setdefault(sheet.tab, {}).setdefault(row, {}).update(cells)
+        self.book.setdefault(sheet.tab, {}).setdefault(row, {}).update(cells)
 
     def last_row(self, sheet: SheetMap) -> int:
-        return max(self.tabs.get(sheet.tab, {}) or [sheet.header_row])
+        return max(self.book.get(sheet.tab, {}) or [sheet.header_row])
 
     def save(self) -> None:
         if self.read_only:
             raise ReadOnly
         if self.save_fails:
             raise SaveFailed
-        self.saved = copy.deepcopy(self.tabs)
+        self.saved = copy.deepcopy(self.book)
 
 
 class ComExcel:  # pragma: no cover — Windows·Excel 이 있어야 돈다(PR 검사 밖 스모크)
@@ -164,6 +213,15 @@ class ComExcel:  # pragma: no cover — Windows·Excel 이 있어야 돈다(PR �
         for n in range(sheet.header_row + 1, self.last_row(sheet) + 1):
             lines[n] = {c: ws.Cells(n, col_index(c)).Value for c in cols.values()}
         return rows_of(sheet, lines)
+
+    def tabs(self) -> list[str]:
+        return [str(ws.Name) for ws in self._book.Worksheets]
+
+    def header(self, tab: str, row: int) -> list[str]:
+        ws = self._book.Worksheets(tab)
+        used = ws.UsedRange
+        last = min(int(used.Column + used.Columns.Count - 1), MAX_COLUMNS)
+        return header_values([ws.Cells(row, n).Value for n in range(1, last + 1)])
 
     def ready(self) -> None:
         if not self._app.Ready or not self._app.Interactive:
