@@ -21,7 +21,7 @@ from axhelper.loop import Helper
 from connector import snapshots
 from connector.fake_helper import Disabled, LocalServer
 from connector.models import Job, SnapshotRow, Write
-from connector.testing import job_of
+from connector.testing import bind, job_of
 from intake.models import LedgerEntry, Message
 from orders import reference
 from orders.models import OrderLine
@@ -84,6 +84,7 @@ def _confirmed(seat: Seat) -> Message:
 
 
 def _helper(seat: Seat, excel: FakeExcel) -> Helper:
+    bind(seat.tenant, {"orders": ORDERS})
     return Helper(LocalServer(seat.tenant), excel, {"orders": ORDERS})
 
 
@@ -249,6 +250,7 @@ def test_fake_helper_writes_xlsx_and_is_off_in_production(
     conf = {"workbook": str(tmp_path / "orders.xlsx"), "sheets": {"orders": spec}}
     (tmp_path / "helper.json").write_text(json.dumps(conf, ensure_ascii=False))
 
+    call_command("import_sheet_maps", "alpha", str(tmp_path / "helper.json"))
     with use_clock(FixedClock(T0 + timedelta(minutes=1))):
         call_command("fake_helper", "alpha", str(tmp_path / "helper.json"), "--once")
     ws = load_workbook(tmp_path / "orders.xlsx")["주문장부"]

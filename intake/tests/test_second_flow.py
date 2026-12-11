@@ -17,6 +17,7 @@ from axhelper.excel import FakeExcel, SheetMap
 from axhelper.loop import Helper
 from connector.fake_helper import LocalServer
 from connector.models import Write
+from connector.testing import bind
 from intake import flows
 from intake.models import FlowDef, FlowSettings, LedgerEntry, Message
 
@@ -29,8 +30,9 @@ class QuoteFlow(flows.Flow):
     kinds = {"quote": "견적"}  # noqa: RUF012
     fields = (flows.Field("who", "요청한 곳"), flows.Field("what", "견적 품목", long=True))
     noun = "요청"
-    sheets = {"quotes": "견적장부"}  # noqa: RUF012
+    sheets = ("quotes",)
     write_sheet = "quotes"
+    write_label = "견적장부"
 
     def drafts(self, text: str, today: str) -> list[tuple[str, dict[str, Any]]]:
         out = []
@@ -90,6 +92,7 @@ def _frame(a: Seat, b: Seat, who: str, what: str, *, parsed: bool, tab: str) -> 
         assert r.status_code == 303 and r["Location"] == a.url("w/quotes/")
 
     sheet = SheetMap(tab="견적장부", id_col="A", columns={who: "B", what: "C"}, fill_ids=True)
+    bind(a.tenant, {"quotes": sheet})
     excel = FakeExcel({"견적장부": {1: {"A": "id", "B": "요청한 곳", "C": "견적 품목"}}})
     helper = Helper(LocalServer(a.tenant), excel, {"quotes": sheet})
     with use_clock(FixedClock(T0 + timedelta(minutes=1))):

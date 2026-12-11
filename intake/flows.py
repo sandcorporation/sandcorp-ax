@@ -137,8 +137,9 @@ class Flow:
     review: Slot | None = None  # 확인 필요 보기 화면
     # 「확인」 뒤에 붙는 흐름의 단추들. 「확인」 앞에 두면 Enter 가 그 단추를 누른다.
     card_actions_template: str = ""
-    sheets: Mapping[str, str] = {}
+    sheets: Sequence[str] = ()  # 흐름이 쓰는 종류 키(사본 키)
     write_sheet: str = ""
+    write_label: str = ""  # 쓰는 장부 이름(쓰기 상태 화면)
     spec: Mapping[str, Any] = {}  # DB 업무 정의(`ConfigFlow`), 코드 업무는 빈 값
 
     def drafts(self, text: str, today: str) -> list[tuple[str, dict[str, Any]]]:

@@ -14,7 +14,7 @@ from axhelper.excel import FakeExcel, SheetMap
 from axhelper.loop import Helper
 from connector.fake_helper import LocalServer
 from connector.models import Job, Write
-from connector.testing import job_of
+from connector.testing import bind, job_of
 from intake.models import LedgerEntry, Message
 from orders import reference
 from orders.models import OrderLine
@@ -60,6 +60,7 @@ def _say(seat: Seat, line: str, at: timedelta) -> Message:
 
 
 def _setup(seat: Seat) -> None:
+    bind(seat.tenant, {"orders": ORDERS})
     with with_tenant(seat.tenant):
         reference.replace(json.loads(DATA.read_text()))
 

@@ -21,7 +21,7 @@ from axhelper.loop import Helper, digest
 from axhelper.server import Server, ServerError
 from connector import clients, jobs
 from connector.models import Job, Snapshot
-from connector.testing import HELPER_IDP
+from connector.testing import HELPER_IDP, bind
 from orders import reference
 
 T0 = datetime(2026, 4, 14, 0, 0, tzinfo=UTC)
@@ -83,6 +83,7 @@ def test_read_job_sends_snapshot_then_hash_only(
 ) -> None:
     a, b = two_tenants
     clients.register(a.tenant, "pc-alpha", principal=system_principal("test", "cli"))
+    bind(a.tenant, {"customers": CUSTOMERS})
     calls: list[tuple[str, dict[str, str]]] = []
     helper = _helper(idp, "pc-alpha", _book(), calls)
 
