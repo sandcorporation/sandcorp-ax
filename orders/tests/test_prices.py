@@ -54,8 +54,8 @@ def test_excel_row_shows_values_and_takes_a_price(two_tenants: tuple[Seat, Seat]
 
     with use_clock(FixedClock(T0 + timedelta(minutes=1))):
         assert helper.tick() == 1
-    assert excel.tabs["주문장부"][2]["H"] == 12000  # 그 줄의 단가 칸만
-    assert excel.tabs["주문장부"][2]["F"] == 4
+    assert excel.book["주문장부"][2]["H"] == 12000  # 그 줄의 단가 칸만
+    assert excel.book["주문장부"][2]["F"] == 4
     assert "단가가 빈 주문이 없습니다." in a.client.get(a.url("prices/")).content.decode()
 
 
@@ -84,11 +84,11 @@ def test_price_job_never_appends_a_row_missing_from_excel(two_tenants: tuple[Sea
     with use_clock(FixedClock(T0)):
         helper.send_snapshots()
     assert a.client.post(a.url("prices/"), {"id": "XL1", "price": "12000"}).status_code == 303
-    del excel.tabs["주문장부"][2]  # 단가를 보내는 사이 사람이 엑셀에서 그 줄을 지웠다
+    del excel.book["주문장부"][2]  # 단가를 보내는 사이 사람이 엑셀에서 그 줄을 지웠다
 
     with use_clock(FixedClock(T0 + timedelta(minutes=1))):
         assert helper.tick() == 1
-    assert list(excel.tabs["주문장부"]) == [1]  # 새 줄을 덧붙이지 않는다
+    assert list(excel.book["주문장부"]) == [1]  # 새 줄을 덧붙이지 않는다
     with with_tenant(a.tenant):
         (job,) = Job.objects.filter(kind=Job.Kind.WRITE)
     assert (job.status, job.result) == ("mismatch", {"missing": ["XL1"]})
@@ -109,8 +109,8 @@ def test_price_for_row_deleted_from_excel_stays_as_mismatch(
     assert _confirm(a, m, timedelta(seconds=10)) == 303
     with use_clock(FixedClock(T0 + timedelta(minutes=1))):
         assert helper.tick() == 1  # 엑셀에 썼다
-    (row,) = [n for n in excel.tabs["주문장부"] if n != 1]
-    del excel.tabs["주문장부"][row]  # 사람이 엑셀에서 그 줄을 지웠다
+    (row,) = [n for n in excel.book["주문장부"] if n != 1]
+    del excel.book["주문장부"][row]  # 사람이 엑셀에서 그 줄을 지웠다
     with use_clock(FixedClock(T0 + timedelta(minutes=2))):
         helper.send_snapshots()
     with with_tenant(a.tenant):
@@ -125,7 +125,7 @@ def test_price_for_row_deleted_from_excel_stays_as_mismatch(
 
     with use_clock(FixedClock(T0 + timedelta(minutes=3))):
         assert helper.tick() == 1
-    assert row not in excel.tabs["주문장부"]  # 새 줄을 덧붙이지 않는다
+    assert row not in excel.book["주문장부"]  # 새 줄을 덧붙이지 않는다
     page = a.client.get(a.url("prices/")).content.decode()
     listed = page.split('aria-label="엑셀에 못 쓴 단가"', 1)[1].split("</ul>", 1)[0]
     assert "선우길 · " in listed and "8000원" in listed

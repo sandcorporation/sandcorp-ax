@@ -124,6 +124,7 @@ class Job(TenantScoped):
     class Kind(models.TextChoices):
         READ = "read", "지금 읽기"
         WRITE = "write", "엑셀 쓰기"
+        HEADER = "header", "머리 줄 읽기"
 
     class Status(models.TextChoices):
         OPEN = "open", "대기"

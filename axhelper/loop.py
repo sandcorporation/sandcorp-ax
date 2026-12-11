@@ -6,6 +6,9 @@
 일감은 일감에 실린 맞춤(`map`, 없으면 설정 파일 값)으로 쓴다. 사본은 시트마다 따로 보내며,
 서버가 거절한 시트는 까닭을 `rejected` 와 로그에 남기고 다음 바퀴에 다시 보낸다.
 
+머리 줄 일감(`header`): 모든 탭(또는 일감이 짚은 탭 하나)의 머리 줄을 결과로 보낸다. 줄 번호는
+일감의 것, 없으면 맞춤의 것, 그것도 없으면 `pick_header_row`. 탭 이름·줄 번호·머리 값만 보낸다.
+
 쓰기 일감: 엑셀이 쓸 수 있는지 보고 → 서버에 쓰기 직전 확인 → id 칸으로 줄을 찾아 있으면 고치고
 없으면 아래에 더함(일감의 칸만) → 저장 → 다시 읽어 대조. 저장까지 되고 대조가 맞아야 완료다.
 `update_only` 일감(단가)이나 `update_only` 줄(사본과 다른 칸만 실은 변경·취소)은 줄이 없으면
@@ -27,7 +30,16 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from axhelper.excel import Busy, ExcelPort, ReadOnly, Row, SaveFailed, SheetMap
+from axhelper.excel import (
+    MAX_TABS,
+    Busy,
+    ExcelPort,
+    ReadOnly,
+    Row,
+    SaveFailed,
+    SheetMap,
+    pick_header_row,
+)
 from axhelper.server import Poster, ServerError
 
 log = logging.getLogger("axhelper")
@@ -143,6 +155,21 @@ class Helper:
         with self.excel:
             return self._snapshots()
 
+    # ── 머리 줄 ──
+
+    def _headers(self, payload: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        tabs = self.excel.tabs()
+        if (only := payload.get("tab")) is not None:
+            if only not in tabs:
+                return "failed", {"error": f"장부에 없는 탭: {only}"}
+            tabs = [only]
+        mapped = {s.tab: s.header_row for s in self.mapped.values()}
+        out = []
+        for tab in tabs[:MAX_TABS]:
+            row = payload.get("header_row") or mapped.get(tab) or pick_header_row(self.excel, tab)
+            out.append({"tab": tab, "header_row": row, "values": self.excel.header(tab, row)})
+        return "done", {"headers": out}
+
     # ── 쓰기 ──
 
     def _write(self, job: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
@@ -230,6 +257,8 @@ class Helper:
                 if job["kind"] == "read":
                     self.sent.clear()  # 「지금 읽기」는 본문을 다시 보낸다
                     done = self._read()
+                elif job["kind"] == "header":
+                    done = self._headers(job["payload"])
                 elif job["kind"] == "write":
                     done = self._write(job)
                     wrote = wrote or (done is not None and done[0] != "wait")

@@ -157,7 +157,7 @@ def test_lost_report_retaken_finds_lines_by_id(two_tenants: tuple[Seat, Seat]) -
     assert job_of(_write(a)).status == "writing"
     rows = {n for n, line in excel.saved["주문장부"].items() if line.get("C") in ("F01", "P02")}
     first = next(iter(rows))
-    excel.tabs["주문장부"][first]["F"] = "기사 갑"  # 그사이 직원이 기사 칸을 채웠다
+    excel.book["주문장부"][first]["F"] = "기사 갑"  # 그사이 직원이 기사 칸을 채웠다
 
     puts = excel.puts
     with use_clock(FixedClock(T0 + timedelta(minutes=4))):  # 기한 지남 → 결과 모름으로 다시 집힘
