@@ -158,7 +158,7 @@ def test_confirmed_order_is_duplicate_for_same_text(two_tenants: tuple[Seat, Sea
     again = _messages(a)[-1]
     r = a.client.post(a.url(f"m/{again.id}/"), _form(again))
     assert r.status_code == 400
-    assert "1줄 장부에 같은 주문" in r.content.decode()
+    assert "장부에 같은 주문: 1줄" in r.content.decode()
 
 
 def test_tenant_a_messages_are_invisible_to_b(two_tenants: tuple[Seat, Seat]) -> None:

@@ -71,6 +71,7 @@ class Card:
     message: Message
     draft: Any
     errors: list[str] = field(default_factory=list)
+    dups: list[str] = field(default_factory=list)  # 장부 중복 줄 — 빈 칸과 다른 까닭
     missing: set[str] = field(default_factory=set)
     extra: dict[str, Any] = field(default_factory=dict)
 
@@ -172,7 +173,8 @@ class Flow:
         return Card(
             message,
             message.draft,
-            errors=[m["msg"] for m in error.missing],
+            errors=[m["msg"] for m in error.missing if not m["field"].endswith(".dup")],
+            dups=[m["msg"] for m in error.missing if m["field"].endswith(".dup")],
             missing={m["field"] for m in error.missing},
         )
 

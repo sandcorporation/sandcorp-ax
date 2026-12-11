@@ -289,7 +289,12 @@ class Missing(TypedDict):
 class MissingFields(ValueError):
     def __init__(self, missing: Sequence[Missing]) -> None:
         self.missing = list(missing)
-        super().__init__("빈 칸: " + ", ".join(m["msg"] for m in missing))
+        blank = [m["msg"] for m in missing if not m["field"].endswith(".dup")]
+        dups = [m["msg"] for m in missing if m["field"].endswith(".dup")]
+        parts = ([f"빈 칸: {', '.join(blank)}"] if blank else []) + (
+            [f"장부에 같은 주문: {', '.join(dups)}"] if dups else []
+        )
+        super().__init__(" · ".join(parts))
 
 
 # ── 도움 함수 ────────────────────────────────────────────────────────────────────────────
@@ -462,10 +467,18 @@ def _digit_tail(name: str) -> str:
 PHONE = re.compile(r"(?<![\d-])0\d{1,2}[- .]?\d{3,4}[- .]?\d{4}(?![\d-])")
 
 
+# 기한 말의 숫자(「12월 20일까지」「3시 전에」)는 수량이 아니다(#277). 길이는 그대로 둔다.
+_DUE = re.compile(
+    r"(?:\d{1,2}월\s?)?\d{1,2}일\s?(?:까지|전에|안에|중)|\d{1,2}월\s?\d{1,2}일|"
+    r"\d{1,2}시(?:\s?\d{1,2}분)?\s?(?:까지|전에|안에|쯤|중)"
+)
+
+
 def find_qtys(text: str, ref: Reference | None = None) -> list[Qty]:
     out = []
     # 전화번호의 숫자는 수량이 아니다(#229). 길이는 그대로 둔다.
     masked = PHONE.sub(lambda m: "#" * len(m[0]), _mask_names(ref, text))
+    masked = _DUE.sub(lambda m: "#" * len(m[0]), masked)
     for m in _QTY.finditer(masked):
         if m[1] is not None:
             value, unit_raw = int(m[1].replace(",", "")), m[2]
@@ -526,6 +539,7 @@ _NOTES = [
         r"(오전|오후|아침|저녁|점심)?\s*(중|까지|전에|안에|에)?\s*(꼭)?"
     ),
     re.compile(r"(오전|오후|아침|저녁|점심)\s*(\d{1,2}시)?\s*(중|까지|전에|쯤)?"),
+    re.compile(r"(\d{1,2}월\s?)?\d{1,2}일\s?(까지|전에|안에|중)"),
     re.compile(r"\d{1,2}시\s*(까지|전에|쯤|이전|이후)?"),
     re.compile(r"급하진 ?않(음|아|아요)?|급해(요)?|급함|급히"),
     re.compile(r"[가-힣]+\s*(앞|옆|뒤)에"),
@@ -989,8 +1003,9 @@ def apply_unit(ref: Reference, line: Line, draft: Draft | None = None) -> Line:
 
 
 _NOT_ITEM = re.compile(
-    r"\S+님|\S+씨|오늘|내일|모레|글피|이번\s?주|다음\s?주|[월화수목금토일]요일|"
-    r"(?:오전|오후|아침|저녁|점심)에?|하고|그리고|랑|이랑|및|좀|꼭|주소는"
+    r"\S+님|\S+씨|(?:오늘|내일|모레|글피|이번\s?주|다음\s?주|[월화수목금토일]요일)(?:까지|중|안에|전에)?|"
+    r"\d{1,2}월|\d{1,2}일(?:까지|전에|안에|중)?|\d{1,2}시(?:까지|전에|안에|중)?|"
+    r"까지|전에|안에|(?:오전|오후|아침|저녁|점심)에?|하고|그리고|랑|이랑|및|좀|꼭|주소는"
 )
 
 
@@ -1214,7 +1229,7 @@ def validate(ref: Reference, draft: Draft, ledger: Sequence[Row] | None = None) 
                     miss.append(
                         {
                             "field": f"line{dup.line}.dup",
-                            "msg": f"{dup.line + 1}줄 장부에 같은 주문",
+                            "msg": f"{dup.line + 1}줄",
                         }
                     )
     if draft.kind == "cancel" and not draft.selected_links:

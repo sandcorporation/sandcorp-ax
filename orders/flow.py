@@ -293,7 +293,8 @@ class OrderFlow(flows.Flow):
         return flows.Card(
             message,
             draft,
-            errors=[m["msg"] for m in error.missing],
+            errors=[m["msg"] for m in error.missing if not m["field"].endswith(".dup")],
+            dups=[m["msg"] for m in error.missing if m["field"].endswith(".dup")],
             missing={m["field"] for m in error.missing},
         )
 
