@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import timedelta
 
 from django.contrib.auth.base_user import AbstractBaseUser
@@ -49,7 +49,7 @@ def propose(
     messages: Sequence[Message],
     phone: str = "",
     branch: str = CustomerProposal.Branch.NEW,
-    candidates: Sequence[str] = (),
+    candidates: Sequence[Mapping[str, object]] = (),
     evidence: Sequence[str] = (),
     draft: dict[str, str] | None = None,
 ) -> CustomerProposal:

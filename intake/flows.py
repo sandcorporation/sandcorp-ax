@@ -9,6 +9,7 @@
 - 원문 → 초안: `drafts`
 - 후보 찾기: `cards`(확인할 건에 그릴 값)·`ai_ask`·`ai_found`
 - 어댑터 쓰기 내용과 원래 줄 찾기: `write_sheet`·`write_rows`·`sheets`·`on_snapshot`
+- 건에 딸린 판단(선택): `on_ready`·`on_restore`·`lock_confirm`·`write_held`·`card_context`
 - 출력물(선택): `output` 에 흐름의 화면을 걸고 `intake.printing` 을 쓴다
 - 확인 필요 보기(선택): `review` 에 흐름이 모을 것을 보이는 화면을 걸고 `review_count` 로 센다
 - 화면에 그릴 말: `noun`·`pipe`·`summary`·`flags`·`alerts`·`evidence`·`ok_label`·`kind_label`
@@ -21,7 +22,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from django.contrib.auth.base_user import AbstractBaseUser
-from django.http import QueryDict
+from django.http import HttpRequest, QueryDict
 
 from intake.models import FlowSettings, Message, Paste
 
@@ -192,6 +193,23 @@ class Flow:
     def rework(self, message: Message, post: QueryDict, action: str) -> bool:
         """확인 말고 초안만 고치는 동작(예: 줄 더하기). 맡았으면 고친 초안을 저장하고 True."""
         return False
+
+    def on_ready(self, message: Message) -> None:
+        """받은 건이 AI 후보 채움까지 끝났다(카드에 넣기 전). 부른 쪽 트랜잭션에서 돈다."""
+
+    def on_restore(self, message: Message) -> None:
+        """버린 건을 되살렸다."""
+
+    def lock_confirm(self, message_id: str) -> None:
+        """확인이 건을 잠그기 전에 흐름이 먼저 잠글 것."""
+
+    def write_held(self, message: Message) -> bool:
+        """방금 확인한 건의 장부 쓰기를 지금 만들지 않는가(흐름이 나중에 만든다)."""
+        return False
+
+    def card_context(self, request: HttpRequest, card: Card) -> dict[str, Any]:
+        """고른 건을 그릴 때 요청한 사람에 따라 달라지는 값."""
+        return {}
 
     def write_rows(self, ids: Sequence[str]) -> list[dict[str, Any]]:
         """어댑터가 쓸 줄들: [{"id": 원래 줄을 찾는 id, "cells": {칸: 값}}]."""

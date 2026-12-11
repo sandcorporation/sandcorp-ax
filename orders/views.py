@@ -1,4 +1,4 @@
-"""주문 흐름의 화면(`/t/<slug>/…`): 단가 확인, 배차표, 출력한 배차표."""
+"""주문 흐름의 화면(`/t/<slug>/…`): 확인 카드의 거래처, 단가 확인, 배차표, 출력한 배차표."""
 
 from __future__ import annotations
 
@@ -14,10 +14,82 @@ from sandcorp_kit.core.clock import now
 
 from accounts.access import member_page
 from connector import snapshots
-from intake import shell
-from intake.models import Printout
-from orders import dispatch
+from intake import flows, shell
+from intake import views as intake_views
+from intake.models import Message, Printout
+from orders import customers, dispatch
 from orders import prices as order_prices
+from orders.models import Customer
+from proposals.services import CONFIRM_SCOPE, WRITE_SCOPE
+from proposals.transitions import Refusal, Rejected
+
+# 「같음」 단추들 → 고른 거래처 코드가 담긴 칸
+MATCH_STEPS = {"same": "candidate", "other": "other", "sameas": "same_code"}
+WRITE_NOT_READY = "장부에 쓰기는 아직 할 수 없습니다"
+
+
+@member_page("intake.confirm")
+def customer(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
+    """확인 카드의 거래처 부분: 같음·다른 거래처·새 거래처, 등록 초안의 단추들."""
+    message = get_object_or_404(Message.objects.select_related("paste"), pk=message_id)
+    flow = flows.of(message)
+    request.ax_flow = flow  # type: ignore[attr-defined]
+    inbox = shell.flow_url("inbox", flow)
+    back = f"{inbox}?m={message.pk}"
+    proposal = customers.of(message.pk)
+    if request.method != "POST" or proposal is None:
+        return HttpResponseRedirect(back, status=303)
+    assert request.user.is_authenticated
+    by = request.user
+    scopes = [s for s in (CONFIRM_SCOPE, WRITE_SCOPE) if shell.can(request, s)]
+
+    def refuse(form: customers.Form, status: int) -> HttpResponse:
+        request.ax_customer = form  # type: ignore[attr-defined]
+        return intake_views.page_at(request, message_id, status)
+
+    def done(text: str, url: str = back) -> HttpResponse:
+        shell.notify(request, text, focus=True)
+        return HttpResponseRedirect(url, status=303)
+
+    def rejected(result: Rejected, posted: dict[str, str]) -> HttpResponse:
+        if result.refusal == Refusal.ALREADY:  # 먼저 누른 사람이 있다 — 거래처 칸이 없을 수 있다
+            return done(result.reason)
+        if result.refusal == Refusal.DUPLICATE_CODE:
+            return refuse(customers.Form({"code": result.reason}, posted=posted), 409)
+        status = 403 if result.refusal == Refusal.FORBIDDEN else 409
+        return refuse(customers.Form(head=result.reason, posted=posted), status)
+
+    step = request.POST.get("step", "")
+    values = {name: request.POST.get(name, "").strip()[:200] for name in customers.FIELDS}
+    if step in MATCH_STEPS:
+        field = MATCH_STEPS[step]
+        found = Customer.objects.filter(code=request.POST.get(field, "")).first()
+        if found is None:
+            return refuse(customers.Form({field: "거래처를 고르세요"}), 400)
+        if result := customers.match(proposal.pk, found.code, by=by, scopes=scopes):
+            return rejected(result, {})
+        return done(f"맞춤 끝 · {found.name}({found.code})")
+    if step == "new":
+        if result := customers.new(proposal.pk, by=by, scopes=scopes):
+            return rejected(result, {})
+        return done("등록 초안을 만들었습니다.")
+    if step == "discard":
+        if result := customers.discard(proposal.pk, by=by, scopes=scopes):
+            return rejected(result, {})
+        return done("새 거래처와 묶인 주문을 버렸습니다.", inbox)
+    if step not in ("write", "later"):
+        return HttpResponse(status=400)
+    if WRITE_SCOPE not in scopes:
+        return refuse(customers.Form(head="거래처 장부 쓰기 권한 없음"), 403)
+    if step == "write" and not customers.has_helper():
+        return refuse(customers.Form(head="도우미 없음", posted=values), 409)
+    if errors := customers.check_fields(proposal.pk, values):
+        return refuse(customers.Form(errors, posted=values), 400)
+    if step == "write":  # 쓰기 일감(#222)이 붙기 전에는 상태를 바꾸지 않는다
+        return refuse(customers.Form(head=WRITE_NOT_READY, posted=values), 409)
+    if result := customers.register_later(proposal.pk, values, by=by, scopes=scopes):
+        return rejected(result, values)
+    return done(f"코드 {values['code']} 가 장부에 보이면 맞춥니다.")
 
 
 @member_page("intake.paste")

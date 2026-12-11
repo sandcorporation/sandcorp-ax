@@ -156,12 +156,13 @@ def _page(
     failed: flows.Card | None = None,
     status: int = 200,
     notice: str = "",
+    at: str = "",
 ) -> HttpResponse:
     flow = shell.flow_of(request)
     ai_status = ai.statuses(
         list(Message.objects.filter(state__in=Message.OPEN, paste__flow=flow.key))
     )
-    wanted = failed.message.pk if failed else request.GET.get("m")
+    wanted = failed.message.pk if failed else at or request.GET.get("m")
     groups = _groups(flow, failed, ai_status, wanted)
     rows = [r for g in groups for r in g.rows]
     current = _selected(groups, wanted)
@@ -209,8 +210,14 @@ def _page(
             "kind_tone": flow.kind_tones.get(card.kind, "neutral"),
             "kind_label": flow.kind_label(card),
             **_mail(flow, card.message),
+            **flow.card_context(request, card),
         }
     return render(request, "intake/inbox.html", context, status=status)
+
+
+def page_at(request: HttpRequest, message_id: str, status: int) -> HttpResponse:
+    """흐름의 폼이 거절됐다: 확인할 건을 그 건에서 다시 그린다(`request.ax_flow` 가 있어야 한다)."""
+    return _page(request, PasteForm(), status=status, at=message_id)
 
 
 def _ok_labels(flow: flows.Flow) -> str:

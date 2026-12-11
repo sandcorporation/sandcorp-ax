@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -18,6 +18,7 @@ from orders import parser, reference
 from orders.models import OrderLine, UnitMemory
 
 SHEET = "orders"  # 엑셀 주문장부 — 어댑터 시트 키
+PENDING_CODE = "~new"  # 아직 코드가 없는 새 거래처를 확인 검사에서만 가리키는 값. 저장하지 않는다.
 
 
 def _who(user: AbstractBaseUser) -> str:
@@ -242,16 +243,37 @@ def _save(row: parser.Row, message: Message) -> OrderLine:
     return line
 
 
-def confirm(message: Message, edits: Edits, by: AbstractBaseUser) -> flows.Confirmed:
-    """확인: 빈 칸이 있으면 `parser.MissingFields`. 더하거나 고친 줄을 저장한다."""
+def with_pending(
+    ref: parser.Reference, draft: parser.Draft, name: str
+) -> tuple[parser.Reference, parser.Draft]:
+    """거래처 대기(새 거래처 등록 중)인 주문은 그 이름의 거래처가 있는 것으로 확인한다."""
+    if not name or draft.kind != "order" or draft.customer.code:
+        return ref, draft
+    new = parser.Customer(PENDING_CODE, name, "", "", "", "", "")
+    return (
+        replace(ref, customers=(*ref.customers, new)),
+        replace(draft, customer=parser.CustomerPick(PENDING_CODE)),
+    )
+
+
+def confirm(
+    message: Message, edits: Edits, by: AbstractBaseUser, *, pending: str = ""
+) -> flows.Confirmed:
+    """확인: 빈 칸이 있으면 `parser.MissingFields`. 더하거나 고친 줄을 저장한다.
+
+    `pending` 은 거래처 대기인 새 거래처 이름 — 줄은 거래처 코드 없이 저장한다.
+    """
     ref, rows = reference.current(), ledger_rows()
     draft = apply_edits(current_draft(message), edits)
     message.draft = parser.draft_to_dict(draft)
+    ref, draft = with_pending(ref, draft, pending)
     state = parser.State(ledger=rows, unit_memory=unit_memory())
     result = parser.confirm(ref, draft, state, by=_who(by))
     added: list[str] = []
     for row in result.added:
         row.id = new_ulid()
+        if row.customer_code == PENDING_CODE:
+            row.customer_code = None
         added.append(_save(row, message).ref)
     for row in result.changed:
         _save(row, message)
@@ -259,7 +281,7 @@ def confirm(message: Message, edits: Edits, by: AbstractBaseUser) -> flows.Confi
         if row.alert:
             printing.mark_changed(row.id, row.alert)
     for key, memo in result.state.unit_memory.items():
-        if state.unit_memory.get(key) != memo:
+        if state.unit_memory.get(key) != memo and PENDING_CODE not in key:
             UnitMemory.objects.update_or_create(
                 key=key, defaults={"unit": memo.unit, "ratio": float(memo.ratio)}
             )

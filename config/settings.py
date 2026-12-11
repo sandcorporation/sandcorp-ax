@@ -134,6 +134,8 @@ ROLES = {
             # 메일 계정 연결(키트 `kit_mailbox`) — 메일 연결 화면.
             "mailbox.manage",
             "mailbox.read",
+            # 새 거래처를 거래처 장부에 넣기(확인함 등록 초안).
+            "ledger_customer.write",
         ],
     },
     "staff": {"name": "직원", "scopes": ["intake.*"]},
