@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from typing import Any
 
 from django import forms
 from django.db import transaction
@@ -20,10 +21,21 @@ from sandcorp_kit.perm.check import current_principal
 from accounts.access import member_api, member_page
 from connector import replies, writes
 from connector.models import Job, Write
-from intake import ai, card_hooks, confirming, flows, mail_settings, report, services, shell
+from intake import (
+    ai,
+    card_hooks,
+    confirming,
+    flows,
+    mail_settings,
+    report,
+    retention,
+    services,
+    shell,
+)
 from intake.config_flow import ConfigFlow
-from intake.models import FlowSettings, Handoff, MailHead, Message, Paste
+from intake.models import FlowSettings, Handoff, LedgerEntry, MailHead, Message, Paste
 from intake.slack_card import PURGED
+from intake.slack_cases import person
 
 
 class PasteForm(forms.Form):
@@ -442,6 +454,11 @@ def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
         f"{flows.label_of(message)} {done}",
         undo=message.pk if action == "skip" else "",
         focus=not to_writes,
+        link=(
+            (flows.of(message).writes_label, shell.flow_url("writes", request.ax_flow))  # type: ignore[attr-defined]
+            if replying and action in ("", "confirm")
+            else None
+        ),
     )
     if action == "restore":
         return HttpResponseRedirect(f"{back}?m={message.pk}", status=303)
@@ -470,6 +487,17 @@ class WriteRow:
     sender: str = ""  # 메일 답장의 보낸 계정(판에 적힌 길)
     was: str = ""  # 메일 답장 주소를 고쳤으면 고치기 전 주소(확인한 건의 고객 메일)
     sent_at: datetime | None = None  # 메일 답장이 실제로 나간 때(#196)
+    marked: bool = False  # 사람이 「직접 보냄」으로 닫은 줄 — sent_at 은 표시한 때다(#131-43)
+
+    @property
+    def cut(self) -> bool:
+        """연결을 끊어 못 보낸 답장 — 줄에서 메일 연결로 가는 길을 낸다(#148-17)."""
+        reply = self.write.reply if self.write.target == Write.Target.MAIL_REPLY else None
+        return (
+            reply is not None
+            and self.write.status == Write.Status.FAILED
+            and (reply.reason == replies.CUT_REASON)
+        )
 
     @property
     def decided(self) -> str:
@@ -538,11 +566,29 @@ SENDER_LABELS = {
 }
 
 
+CODE_HEAD = {
+    Write.Status.BOUNCED: "받는 쪽 메일 서버가 돌려보냈습니다",
+    Write.Status.COMPLAINED: "받는 이가 수신을 거부했습니다",
+}
+
+
 def _reply_reason(write: Write) -> str:
-    """답장 줄의 작은 글씨 이유 — 받는 이는 줄 제목이라 되풀이하지 않는다(#192)."""
+    """답장 줄의 작은 글씨 이유 — 받는 이는 줄 제목이라 되풀이하지 않는다(#192). 메일 서비스가
+    준 코드 이유(`550 5.1.1 …`)는 사람 말 뒤에 붙인다(#131-37)."""
     reply = write.reply
+    if write.status == Write.Status.UNKNOWN:
+        if replies.decided(write):
+            return "메일 서비스가 보냈는지 알려 주지 않았습니다. 관리자가 처리합니다."
+        return "메일 서비스가 보냈는지 알려 주지 않았습니다. 24시간 뒤 관리자가 처리합니다."
     if write.status in (Write.Status.FAILED, Write.Status.BOUNCED, Write.Status.COMPLAINED):
-        return reply.reason or "메일 서비스가 보내지 못했습니다."
+        if not reply.reason:
+            return "메일 서비스가 보내지 못했습니다."
+        if reply.reason == replies.CUT_REASON:
+            return "보내는 곳 메일함 연결이 끊겨 보내지 못했습니다."
+        head = CODE_HEAD.get(write.status) or (
+            "메일 서비스가 받지 않았습니다" if reply.rejected else "보내지 못했습니다"
+        )
+        return f"{head}: {reply.reason}"
     if write.status == Write.Status.WAITING:
         return reply.reason
     return ""
@@ -593,6 +639,19 @@ def _changed(items: list[Write]) -> set[int]:
     return out
 
 
+def _marked(items: Any) -> set[int]:
+    """지금 판의 답장을 사람이 「직접 보냄」으로 닫은 쓰기 줄(원장 REPLY_MARKED 의 판)."""
+    out: set[int] = set()
+    marks = LedgerEntry.objects.filter(
+        action=LedgerEntry.Action.REPLY_MARKED, message_id__in=[w.message_id for w in items]
+    ).values_list("message_id", "data")
+    done = {(mid, (data or {}).get("edition")) for mid, data in marks}
+    for w in items:
+        if w.status == Write.Status.SENT and (w.message_id, w.reply.edition) in done:
+            out.add(w.pk)
+    return out
+
+
 def _writes_page(
     request: HttpRequest, status: int = 200, notice: str = "", fix: Fix | None = None
 ) -> HttpResponse:
@@ -610,6 +669,7 @@ def _writes_page(
     )
     order = list(states)
     changed = _changed(list(items))
+    handled = _marked(items) if replying else set()
     rows = []
     for w in items:
         state = "changed" if w.pk in changed else _state(w)
@@ -618,17 +678,23 @@ def _writes_page(
         label, tone = states[state]
         card = flows.Card(w.message, w.message.draft)
         name, acts, sender, was, sent_at = flow.title(card), frozenset[str](), "", "", None
+        marked = False
         if replying:
             reply = w.reply
-            name = reply.to  # 줄 제목은 답장이 실제로 간(가려는) 받는 이 — 원문 보낸 이가 아니다
+            # 줄 제목은 답장이 실제로 간(가려는) 받는 이 — 원문 보낸 이가 아니다. 보관 기한이 지나
+            # 비운 줄은 「지운 답장」(#131-42)
+            name = reply.to or "지운 답장"
             acts = _reply_acts(w, admin)
             sender = mail_settings.reply_sender(reply.route, reply.account, reply.connection_id)
             first = flow.reply(w.message)[0] if isinstance(flow, ConfigFlow) else ""
             was = first if first and first.lower() != reply.to.lower() else ""
             sent_at = reply.sent_at
+            marked = w.pk in handled
         summary = flow.summary(card)
         rows.append(
-            WriteRow(w, state, label, tone, name, summary, _reason(w), acts, sender, was, sent_at)
+            WriteRow(
+                w, state, label, tone, name, summary, _reason(w), acts, sender, was, sent_at, marked
+            )
         )
     rows.sort(key=lambda r: order.index(r.state))
     stats = [
@@ -689,6 +755,8 @@ class HandoffRow:
     case: str  # 「n번 이름」
     case_url: str
     case_state: str
+    erased: bool = False  # 보관 기한이 지나 건 내용을 지웠다(#131-19)
+    by: str = ""  # 올린 사람 — 확인한 사람, 보류는 원장 보류 줄의 사람(#163-6)
 
     @property
     def name(self) -> str:
@@ -706,8 +774,22 @@ def _handoff_row(h: Handoff) -> HandoffRow:
     m = h.message
     flow = flows.of(m)
     url = shell.case_url(m, flow, from_list=True) if m.state in Message.OPEN else ""
+    by = m.decided_by
+    if by is None:
+        held = (
+            LedgerEntry.objects.filter(message=m, action=LedgerEntry.Action.HELD)
+            .select_related("actor")
+            .order_by("-at", "-pk")
+            .first()
+        )
+        by = held.actor if held else None
     return HandoffRow(
-        h, flows.label_of(m), url or shell.flow_url("writes", flow), m.get_state_display()
+        h,
+        flows.label_of(m),
+        url or shell.flow_url("writes", flow),
+        m.get_state_display(),
+        retention.expired(m.paste),
+        person(by) if by else "",
     )
 
 

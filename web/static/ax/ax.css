@@ -421,6 +421,7 @@ a.sc-chip.ax-seg-opt{text-decoration:none}
 .ax-step--none .ax-step-v{font-weight:400;color:var(--color-muted)}
 .ax-step--done::after,.ax-step--wait::after{content:"";position:absolute;left:0;right:0;bottom:0;height:3px;background:var(--color-success)}
 .ax-step--wait::after{background:var(--color-warning)}
+.ax-step--fail::after{content:"";position:absolute;left:0;right:0;bottom:0;height:3px;background:var(--color-danger)}
 .ax-step[aria-current="step"] .ax-step-k{color:var(--color-ink);font-weight:600}
 .ax-two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr));gap:var(--space-4);align-items:start}
 .ax-src--ok{border-left-color:var(--color-success)}

@@ -143,7 +143,7 @@ def test_fix_on_a_row_already_handled_focuses_the_notice(
     # follow — 다른 탭처럼 그쪽 결과 알림까지 읽고 지나간다.
     assert bounced.client.post(url, {"action": "reply_mark"}, follow=True).status_code == 200
     field.press("Enter")
-    alert = page.get_by_role("alert").filter(has_text="지금은 다시 보낼 수 없습니다.")
+    alert = page.get_by_role("alert").filter(has_text="이미 직접 보냄으로 처리한 답장입니다.")
     expect(alert).to_be_focused()
 
 

@@ -19,7 +19,7 @@ from sandcorp_kit.usage.limits import MANAGE_SCOPE
 from accounts import members, tenancy
 from accounts.access import member_page, operator_page
 from accounts.models import Invite
-from intake import shell
+from intake import korean, shell
 from intake.money import usd
 from intake.ops import NOT_AI, LimitForm, flow_summary, limit_initial, set_monthly_limit
 
@@ -176,7 +176,7 @@ def _member_action(request: HttpRequest, action: str) -> HttpResponse:
             request.session[NOTICE] = members.refusal(principal, membership_id, action)
         else:
             word = "막았습니다" if action == "block" else "되살렸습니다"
-            request.session[NOTICE] = f"{done.user.email} 을(를) {word}."
+            request.session[NOTICE] = f"{done.user.email}{korean.eul(done.user.email)} {word}."
     return HttpResponseRedirect(request.path, status=303)
 
 

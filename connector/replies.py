@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from datetime import date, datetime, time, timedelta
 from typing import Any, Literal
 
@@ -37,7 +38,7 @@ from sandcorp_kit.mailbox.provider import DsnReport
 
 from connector import mailbox_out
 from connector.models import ReplyMail, Write
-from intake import flows
+from intake import flows, korean
 from intake.config_flow import ConfigFlow, is_address
 from intake.models import FlowSettings, LedgerEntry, MailHead, Message
 from mailgate import service as mail
@@ -148,8 +149,12 @@ def _new_message_id() -> str:
     return f"{new_ulid().lower()}@{domain}"
 
 
+_FORWARD_HEAD = re.compile(r"^\s*(?:(?:fwd?|전달)\s*:\s*)+", re.IGNORECASE)
+
+
 def _subject(head: MailHead | None) -> str:
-    subject = head.subject if head else ""
+    """답장 제목 — 전달받은 메일의 「Fwd:」·「전달:」 머리는 떼고 「Re:」 하나만 붙인다."""
+    subject = _FORWARD_HEAD.sub("", head.subject if head else "")
     return subject if subject.lower().startswith("re:") else f"Re: {subject}".strip()
 
 
@@ -310,6 +315,32 @@ def _unknown_gate(write: Write, *, admin: bool, sure: bool) -> None:
         raise Refused("「두 번 갈 수 있습니다」 확인을 거치지 않았습니다.")
 
 
+def _settled(write: Write, doing: str) -> str:
+    """처리할 수 없다는 글 — 누가 먼저 처리했으면 누가·무엇으로 했는지 함께 말한다(#131-49)."""
+    state = state_of(write)
+    entry = (
+        LedgerEntry.objects.filter(
+            message_id=write.message_id,
+            action__in=(LedgerEntry.Action.REPLY_MARKED, LedgerEntry.Action.REPLY_RESENT),
+        )
+        .select_related("actor")
+        .order_by("-at", "-pk")
+        .first()
+    )
+    who = ""
+    if entry is not None and entry.actor is not None:
+        actor = entry.actor
+        who = (actor.get_full_name() or actor.email.split("@")[0]).strip()
+    if entry is not None and state in (ReplyState.SENT, ReplyState.SENDING, ReplyState.QUEUED):
+        by = f"{who}{korean.i(who)} " if who else "먼저 "
+        if entry.action == LedgerEntry.Action.REPLY_MARKED:
+            return f"{by}이미 직접 보냄으로 처리한 답장입니다."
+        return f"{by}이미 다시 보낸 답장입니다. 상태 화면을 새로 고쳐 보세요."
+    if state is ReplyState.SENT:
+        return "이미 나간 답장입니다."
+    return f"지금은 {doing} 수 없습니다."
+
+
 def _connected(connection_id: str) -> bool:
     """보내는 곳으로 고른 연결이 있고 지금 연결됨인가 — 끊기·다시 연결 필요면 다시 보내지 않는다."""
     return (
@@ -346,17 +377,17 @@ def resend(
             raise Refused(
                 f"메일 서비스가 받지 않은 주소입니다. 주소를 고쳐 보내세요: {reply.reason}"
             )
-        raise Refused("지금은 다시 보낼 수 없습니다.")
+        raise Refused(_settled(write, "다시 보낼"))
     if now_out["route"] == "customer" and not _connected(now_out["connection_id"]):
         raise Refused("보내는 곳 메일함 연결이 필요합니다. 메일함을 연결해 고른 뒤 다시 보내세요.")
     if state is ReplyState.UNKNOWN:
         _unknown_gate(write, admin=admin, sure=sure)
     elif state not in (ReplyState.FAILED, ReplyState.BOUNCED, ReplyState.COMPLAINED):
-        raise Refused("지금은 다시 보낼 수 없습니다.")
+        raise Refused(_settled(write, "다시 보낼"))
     if blocked(address) is not None:
-        raise Refused(f"{address} 은(는) 반송·수신 거부로 막힌 주소입니다.")
+        raise Refused(f"{address}{korean.eun(address)} 반송·수신 거부로 막힌 주소입니다.")
     if not _apply(write, RESEND):
-        raise Refused("지금은 다시 보낼 수 없습니다.")
+        raise Refused(_settled(write, "다시 보낼"))
     _note(
         write,
         edition=reply.edition + 1,
@@ -393,9 +424,9 @@ def mark_sent(message_id: str, by: AbstractBaseUser, *, admin: bool = False) -> 
         _unknown_gate(write, admin=admin, sure=True)
     elif state is ReplyState.FAILED:
         if not needs_fixed_address(state, rejected=reply.rejected, reason=reply.reason):
-            raise Refused("지금은 직접 보냄으로 표시할 수 없습니다.")
+            raise Refused(_settled(write, "직접 보냄으로 표시할"))
     elif state not in (ReplyState.BOUNCED, ReplyState.COMPLAINED):
-        raise Refused("지금은 직접 보냄으로 표시할 수 없습니다.")
+        raise Refused(_settled(write, "직접 보냄으로 표시할"))
     _apply(write, MARK_SENT)
     _ledger(write, LedgerEntry.Action.REPLY_MARKED, by, edition=write.reply.edition)
     return write
@@ -587,7 +618,7 @@ class ReplyHandler:
         reply = write.reply
         try:
             if blocked(reply.to) is not None:
-                raise mail.SendRejected(f"{reply.to} 은(는) 막힌 주소입니다.")
+                raise mail.SendRejected(f"{reply.to}{korean.eun(reply.to)} 막힌 주소입니다.")
             self._send(write, reply)
         except mailbox_out.Disconnected as e:
             _note_locked(write.pk, edition, reason=CUT_REASON, rejected=True)

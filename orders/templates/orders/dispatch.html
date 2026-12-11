@@ -1,4 +1,5 @@
 {% extends "web/app.html" %}
+{% load intake_tags %}
 {% block main %}
 <section class="ax-view" aria-labelledby="d-h">
 <form method="post" id="board" aria-label="회차">{% csrf_token %}<input type="hidden" name="day" value="{{ board.day|date:'Y-m-d' }}"><input type="hidden" name="round" value="{{ picked }}"><button type="submit" name="action" value="round" class="sc-visually-hidden" tabindex="-1" aria-hidden="true">저장</button></form>
@@ -15,7 +16,7 @@
 <button type="submit" class="sc-btn sc-btn--secondary sc-btn--sm">보기</button>
 </form>
 {% if empty %}<div role="alert" class="sc-alert ax-alert ax-alert--warning">{% include "web/_icon.html" with name="warn" %}<span>{{ board.day|date:"n/j" }} {{ empty }}에 실을 주문이 없어 출력하지 않았습니다.</span></div>{% endif %}
-{% if picked %}<ol class="ax-phist" aria-label="{{ picked }} 출력 기록">{% for p in printouts %}<li><a href="{% url 'orders:printout' slug=tenant.slug printout_id=p.pk %}">출력 <span class="ax-mono">{{ p.at|date:"H:i" }}</span> {{ p.by.get_full_name|default:p.by.email }}</a></li>{% empty %}<li>이 회차는 아직 출력하지 않았습니다</li>{% endfor %}</ol>{% endif %}
+{% if picked %}<ol class="ax-phist" aria-label="{{ picked }} 출력 기록">{% for p in printouts %}<li><a href="{% url 'orders:printout' slug=tenant.slug printout_id=p.pk %}">출력 <span class="ax-mono">{{ p.at|date:"H:i" }}</span> {{ p.by|person }}</a></li>{% empty %}<li>이 회차는 아직 출력하지 않았습니다</li>{% endfor %}</ol>{% endif %}
 {% if lines %}<div class="sc-table-scroll">
 <table class="sc-table">
 <caption class="sc-visually-hidden">배차표 {{ board.day|date:"n/j" }} {{ picked|default:"회차 미정" }}</caption>

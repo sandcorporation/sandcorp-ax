@@ -17,7 +17,6 @@ from orders.tests.test_customers import (
     _confirm,
     _fresh,
     _load,
-    _page,
     _proposal,
     _state,
     _step,
@@ -234,14 +233,14 @@ def test_waiting_customer_shows_what_to_write_in_the_ledger(
     first, _second = _drafted(a)
     assert _step(a, first, "later", **NEW_ROW, address="새길 12").status_code == 303
     guide = "엑셀 거래처 탭에 코드 C100 로 적으면 맞춥니다"
-    for page in (_screen(a), _page(a, first)):
+    for page in (_screen(a),):  # 확인한 건의 주소는 건 읽기로 간다(카드 칸은 열린 건만)
         entry = page[page.index('aria-label="들녘농원 장부에 적을 칸"') :].split("</dl>")[0]
         assert all(value in entry for value in ("들녘농원", "010-0000-9999", "새길 12"))
         assert guide in page
 
     with with_tenant(a.tenant):  # 보관 기한이 지나 전화·주소가 비워졌다
         CustomerProposal.objects.update(draft={"name": "들녘농원", "code": "C100"})
-    for page in (_screen(a), _page(a, first)):
+    for page in (_screen(a),):  # 확인한 건의 주소는 건 읽기로 간다(카드 칸은 열린 건만)
         entry = page[page.index('aria-label="들녘농원 장부에 적을 칸"') :].split("</dl>")[0]
         assert "<dt>전화</dt><dd>—</dd><dt>주소</dt><dd>—</dd>" in entry
 
@@ -253,7 +252,7 @@ def test_ledger_entry_leaves_out_columns_the_ledger_lacks(two_tenants: tuple[Sea
     first, _second = _two(a)
     assert _step(a, first, "new").status_code == 303
     assert _step(a, first, "later", name="들녘농원", code="C100").status_code == 303
-    for page in (_screen(a), _page(a, first)):
+    for page in (_screen(a),):  # 확인한 건의 주소는 건 읽기로 간다(카드 칸은 열린 건만)
         entry = page[page.index('aria-label="들녘농원 장부에 적을 칸"') :].split("</dl>")[0]
         assert "<dt>이름</dt>" in entry and "<dt>전화</dt>" not in entry
         assert "<dt>주소</dt>" not in entry

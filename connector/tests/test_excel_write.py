@@ -329,14 +329,14 @@ def test_open_writes_stay_reachable_past_recent_decisions(two_tenants: tuple[Sea
             for n in range(25)
         )  # fmt: skip
     page = _writes(a)
-    section = page[page.index('aria-label="쓰기"') :]
+    section = page[page.index('aria-label="쓰기 상태"') :]
     assert (
         '<dt class="sc-stat-label">실패</dt><dd class="sc-stat-value sc-tone-danger">1</dd>' in page
     )
     assert 'value="resend"' in section and f"?ask={m.id}" in section
     asked = _writes(a, f"?ask={m.id}")
     assert "되돌릴 수 없고" in asked and 'value="manual"' in asked and 'name="sure"' in asked
-    assert "data-esc>그만두기" in asked
+    assert "data-esc autofocus>그만두기" in asked
 
 
 def test_manual_close_needs_the_confirm_step(two_tenants: tuple[Seat, Seat]) -> None:
