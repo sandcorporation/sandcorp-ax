@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 from django.db import IntegrityError, connection, transaction
-from django.db.migrations.executor import MigrationExecutor
+from django.db.migrations.loader import MigrationLoader
 from sandcorp_kit.core import worker
 from sandcorp_kit.core.clock import FixedClock, use_clock
 from sandcorp_kit.core.context import with_tenant
@@ -212,12 +212,16 @@ def _columns(table: str) -> set[str]:
 
 
 def test_migration_rolls_back_and_forward(desk: tuple[Seat, Seat]) -> None:
-    """마지막 연결 판(0005 보내는 곳) 하나만 오간다 — 앞 판들은 그 티켓에서 시험했다(CPU 한도)."""
-    executor = MigrationExecutor(connection)
-    executor.migrate([("connector", "0004_reply_failures")])
+    """0005(보내는 곳)만 오간다. `migrate` 로 0004 까지 되돌리면 뒤 판과 0005 에 기대는
+    다른 앱 판까지 따라가 마이그레이션이 늘 때마다 CPU 한도를 넘는다."""
+    loader = MigrationLoader(connection)
+    migration = loader.get_migration("connector", "0005_reply_outlet")
+    before = loader.project_state(("connector", "0005_reply_outlet"), at_end=False)
+    with connection.schema_editor() as editor:
+        migration.unapply(before.clone(), editor)
     assert not {"route", "connection_id", "account"} & _columns("connector_replymail")
-    executor.loader.build_graph()
-    executor.migrate(executor.loader.graph.leaf_nodes())
+    with connection.schema_editor() as editor:
+        migration.apply(before.clone(), editor)
     assert {"route", "connection_id", "account"} <= _columns("connector_replymail")
     assert ReplyMail._base_manager.count() == 0
 
