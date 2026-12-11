@@ -71,7 +71,9 @@ def _confirm(who: Seat, m: Message):  # type: ignore[no-untyped-def]
 
 
 def _page(who: Seat, m: Message) -> str:
-    return who.client.get(who.url(f"?m={m.pk}")).content.decode()
+    return who.client.get(
+        who.url(f"?m={m.pk}"), follow=True
+    ).content.decode()  # 확인한 건은 건 읽기로 넘어간다
 
 
 def _writes(who: Seat, m: Message) -> int:
