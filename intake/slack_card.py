@@ -4,6 +4,7 @@
   첫 줄 아래 업무 이름(메일 건은 메일 제목도) 줄. 배송일이 있는 흐름은 품목 아래 배송일 줄
   (없으면 「배송일 미정」).
 - `press`: 상태 × 단추 전이표 — 누른 단추에 할 일, 본인에게 보일 말, 뒤 카드.
+- `purged_card`: 보관 기한이 지나 내용을 지운 건 — 고객·본문 조각·단추 없이 한 줄.
 - `write_card`·`limit_card`: 엑셀 쓰기 실패·불일치, AI 한도 알림.
 - `blocks`: 카드 → Slack 블록 JSON(앱 쪽 자료). 전송은 kit `slack` 이 한다.
 
@@ -153,6 +154,13 @@ def already_card(case: Case) -> Shape:
     """이미 결정된 건에 단추가 눌림: 「이미 <상태>(이름)」, 남은 단추는 현재 상태대로."""
     who = f"({case.by})" if case.by else ""
     return _card(case, f"이미 {STATES[case.state]}{who}", _buttons(case))
+
+
+PURGED = "보관 기간이 지나 내용을 지웠습니다"
+
+
+def purged_card() -> Shape:
+    return Shape((PURGED,), (), PURGED)
 
 
 def press(case: Case, button: Button, *, by: str, at: datetime) -> Step:
