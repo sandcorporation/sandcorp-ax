@@ -43,7 +43,7 @@
 {% if d.kind == "change" or d.kind == "cancel" or d.kind == "inquiry" %}
 {% if card.extra.answers %}<div class="ax-box">
 <p class="sc-panel-title" style="margin: 0 0 var(--space-2)">답할 정보</p>
-<dl class="ax-kv" aria-label="답할 정보">{% for a in card.extra.answers %}<dt>주문</dt><dd>{{ a.order }}</dd><dt>배송일</dt><dd>{{ a.delivery }}</dd><dt>회차</dt><dd>{{ a.round }}</dd>{% endfor %}</dl>
+<dl class="ax-kv" role="group" aria-label="답할 정보">{% for a in card.extra.answers %}<dt>주문</dt><dd>{{ a.order }}</dd><dt>배송일</dt><dd>{{ a.delivery }}</dd><dt>회차</dt><dd>{{ a.round }}</dd>{% endfor %}</dl>
 </div>{% endif %}
 {% endif %}
 

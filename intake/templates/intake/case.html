@@ -14,7 +14,7 @@
 </figure>
 {% if reply %}<figure class="ax-src{% if write.status == "sent" %} ax-src--ok{% endif %}" style="margin: 0">
 <figcaption id="case-reply" class="ax-pane-h"><span class="sc-field-label">보낸 답장</span><span class="sc-badge sc-badge--neutral">{{ write.get_status_display }}</span></figcaption>
-<dl class="ax-kv" aria-label="보낸 답장"><dt>받는 이</dt><dd class="ax-mono" style="overflow-wrap: anywhere">{{ reply.to }}</dd><dt>제목</dt><dd style="overflow-wrap: anywhere">{{ reply.subject }}</dd>{% if reply.sent_at %}<dt>보낸 시각</dt><dd class="ax-mono">{{ reply.sent_at|date:"n/j H:i" }}</dd>{% endif %}</dl>
+<dl class="ax-kv" role="group" aria-label="보낸 답장"><dt>받는 이</dt><dd class="ax-mono" style="overflow-wrap: anywhere">{{ reply.to }}</dd><dt>제목</dt><dd style="overflow-wrap: anywhere">{{ reply.subject }}</dd>{% if reply.sent_at %}<dt>보낸 시각</dt><dd class="ax-mono">{{ reply.sent_at|date:"n/j H:i" }}</dd>{% endif %}</dl>
 <blockquote class="ax-raw" style="margin: 0">{{ reply.text }}</blockquote>
 </figure>{% endif %}
 </div>

@@ -33,7 +33,7 @@
 <section class="sc-panel" aria-labelledby="s2">
 <div class="sc-panel-section" style="flex-direction: row; align-items: center; justify-content: space-between"><h2 id="s2" class="sc-panel-title">{{ flow_def.label }} 흐름</h2><span tabindex="0" class="sc-badge sc-badge--neutral" title="흐름 켜기는 운영사가 바꿉니다" aria-label="읽기 전용 · 흐름 켜기는 운영사가 바꿉니다">읽기 전용</span></div>
 <div class="sc-panel-section" style="gap: var(--space-4)">
-<dl class="ax-kv" aria-label="흐름">{% for label, value in flow %}<dt>{{ label }}</dt><dd>{{ value }}</dd>{% endfor %}</dl>
+<dl class="ax-kv" role="group" aria-label="흐름">{% for label, value in flow %}<dt>{{ label }}</dt><dd>{{ value }}</dd>{% endfor %}</dl>
 <div>
 <p class="sc-field-label" style="margin: 0 0 6px">AI가 하지 않는 일</p>
 {% if not_ai %}<ul style="margin: 0; padding-left: 18px; font-size: 0.8125rem">{% for x in not_ai %}<li>{{ x }}</li>{% endfor %}</ul>{% else %}<p class="ax-hint">없음</p>{% endif %}

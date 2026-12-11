@@ -9,7 +9,7 @@
 {% if conn.state == "revoked" %}<div class="ax-sec-body ax-sec-body--ruled"><div role="alert" class="sc-alert ax-alert ax-alert--warning">{% include "web/_icon.html" with name="warn" %}<div><strong>Slack이 연결을 받지 않습니다.</strong>{% if conn.reason %} {{ conn.reason }}{% endif %} 알림이 멈췄습니다.{% if conn.unsent %} 카드가 가지 않은 확인 대기 건 {{ conn.unsent }}건은 다시 연결하면 보냅니다.{% endif %} 같은 워크스페이스로 다시 연결하면 채널 설정이 그대로 살아납니다.
 <form method="post" class="ax-sec-after">{% csrf_token %}<button type="submit" name="action" value="connect" class="sc-btn sc-btn--sm">다시 연결</button></form></div></div></div>{% endif %}
 <div class="ax-sec-body ax-sec-body--ruled">
-<dl class="ax-kv" aria-label="Slack 연결"><dt>워크스페이스</dt><dd><strong>{{ conn.workspace }}</strong>{% if conn.domain %} <span class="ax-mono ax-muted">{{ conn.domain }}</span>{% endif %}</dd>{% if conn.by %}<dt>연결한 사람</dt><dd>{{ conn.by }}{% if conn.at %} · <span class="ax-mono">{{ conn.at|date:"n월 j일 H:i" }}</span>{% endif %}</dd>{% endif %}</dl>
+<dl class="ax-kv" role="group" aria-label="Slack 연결"><dt>워크스페이스</dt><dd><strong>{{ conn.workspace }}</strong>{% if conn.domain %} <span class="ax-mono ax-muted">{{ conn.domain }}</span>{% endif %}</dd>{% if conn.by %}<dt>연결한 사람</dt><dd>{{ conn.by }}{% if conn.at %} · <span class="ax-mono">{{ conn.at|date:"n월 j일 H:i" }}</span>{% endif %}</dd>{% endif %}</dl>
 </div>
 <div class="ax-sec-body ax-sec-body--ruled">
 <div class="ax-sec-row"><h3 class="ax-sec-sub">알림 채널</h3><form method="post">{% csrf_token %}<button type="submit" name="action" value="reload" class="sc-btn sc-btn--secondary sc-btn--sm"{% if conn.state != "on" %} disabled{% endif %}>채널 목록 다시 읽기</button></form></div>

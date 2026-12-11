@@ -10,7 +10,7 @@
 <div class="sc-field"><label class="sc-field-label" for="month">달</label><input type="month" id="month" name="month" class="sc-input" value="{{ r.month|date:'Y-m' }}"></div>
 <button type="submit" class="sc-btn sc-btn--secondary sc-btn--sm">보기</button>
 </form>
-<dl class="sc-stat" aria-label="{{ r.month|date:'Y-m' }} 숫자">
+<dl class="sc-stat" role="group" aria-label="{{ r.month|date:'Y-m' }} 숫자">
 <div class="sc-stat-item"><dt class="sc-stat-label">처리 건수</dt><dd class="sc-stat-value">{{ r.confirmed }}건</dd></div>
 <div class="sc-stat-item"><dt class="sc-stat-label">버림</dt><dd class="sc-stat-value">{{ r.skipped }}건</dd></div>
 <div class="sc-stat-item"><dt class="sc-stat-label">건당 확인 시간</dt><dd class="sc-stat-value">{{ r.seconds|seconds }}</dd></div>
