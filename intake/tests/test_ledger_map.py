@@ -237,8 +237,13 @@ def test_reread_queues_a_job_and_shows_the_helper_is_off() -> None:
     with with_tenant(admin.tenant):
         Helper.objects.create(seen_at=now() - timedelta(hours=1))
     first = admin.client.post(admin.url(URL), {"action": "reread"})
+    assert (first.status_code, first["Location"]) == (302, admin.url(URL))
     admin.client.post(admin.url(URL), {"action": "reread"})  # 대기 중이면 더 만들지 않는다
-    assert "머리 줄 읽기 대기 · 도우미 꺼짐 · 마지막 응답" in first.content.decode()
+    page = admin.client.get(admin.url(URL)).content.decode()
+    assert "머리 줄 읽기 대기 · 도우미 꺼짐 · 마지막 응답" in page
+    assert "다시 보기" in page
+    state = admin.client.get(admin.url(URL), headers={"accept": "application/json"}).json()
+    assert (state["pending"], state["wait"]) == (True, False)  # 꺼진 도우미는 기다리지 않는다
     with with_tenant(admin.tenant):
         assert [j.payload for j in Job.objects.all()] == [{}]
 
@@ -247,10 +252,39 @@ def test_changed_row_number_rereads_that_tab_only() -> None:
     admin = seat("alpha", role="admin")
     read(admin)
     response = post(admin, action="reread", row_0="3")
-    assert "다시 읽는 중" in response.content.decode()
+    assert response.status_code == 302
+    assert "다시 읽는 중" in admin.client.get(admin.url(URL)).content.decode()
     with with_tenant(admin.tenant):
         assert [j.payload for j in Job.objects.all()] == [{"tab": "거래처", "header_row": 3}]
         assert not SheetBinding.objects.filter(version__gt=0).exists()
+
+
+def test_picks_survive_the_redirect_until_the_read_is_shown() -> None:
+    admin = seat("alpha", role="admin")
+    read(admin)
+    post(admin, action="reread", read_0="1", col_0_C="", col_0_D="phone")
+
+    def shown() -> tuple[str, dict[str, str]]:
+        section = admin.client.get(admin.url(URL)).context["sections"][0]
+        return section.row_number, {r.column: r.field for r in section.rows if r.field}
+
+    picked = {"B": "name", "D": "phone"}
+    assert shown() == ("1", picked)
+    assert shown() == ("1", picked)  # 읽는 동안은 새로고침해도 남는다
+    read(admin, values=[*HEAD, "주소"], row=2)  # 도우미가 번호를 바꿔 읽었다
+    with with_tenant(admin.tenant):
+        Job.objects.update(status=Job.Status.DONE)
+    assert shown() == ("2", picked)  # 고치지 않은 번호는 새로 읽은 것
+    assert shown()[1] == {}  # 결과를 보인 뒤에는 두지 않는다
+
+
+def test_wrong_row_number_is_shown_after_the_redirect() -> None:
+    admin = seat("alpha", role="admin")
+    read(admin)
+    assert post(admin, action="reread", row_0="11").status_code == 302
+    assert "머리 줄 번호는 1~10입니다" in admin.client.get(admin.url(URL)).content.decode()
+    with with_tenant(admin.tenant):
+        assert not Job.objects.exists()
 
 
 def test_failed_read_is_shown() -> None:

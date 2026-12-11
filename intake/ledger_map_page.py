@@ -6,7 +6,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass, field
+from typing import TypedDict
 
 from django.contrib.auth.models import User
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect, JsonResponse
@@ -100,39 +102,41 @@ def sections() -> list[Section]:
     return out
 
 
-def _posted(request: HttpRequest) -> list[tuple[str, int]]:
+def _posted(data: Mapping[str, str]) -> list[tuple[str, int]]:
     """폼의 시트들 — (탭, 번호)."""
     out = []
     i = 0
-    while (tab := request.POST.get(f"tab_{i}")) is not None:
+    while (tab := data.get(f"tab_{i}")) is not None:
         out.append((tab, i))
         i += 1
     return out
 
 
-def _apply(request: HttpRequest, shown: list[Section]) -> list[tuple[int, Section]]:
+def _apply(data: Mapping[str, str], shown: list[Section]) -> list[tuple[int, Section]]:
     """보낸 값을 화면의 시트에 얹는다(폼 차례대로). 그 사이 사라진 시트는 빠진다."""
     left = list(shown)
     out = []
-    for tab, i in _posted(request):
+    for tab, i in _posted(data):
         same = [s for s in left if s.header.tab == tab]
         if not same:
             continue
-        binding_kind = request.POST.get(f"was_{i}", "")
+        binding_kind = data.get(f"was_{i}", "")
         section = next(
             (s for s in same if (s.binding.kind if s.binding else "") == binding_kind), same[0]
         )
         left.remove(section)
-        kind = request.POST.get(f"kind_{i}", "")
+        kind = data.get(f"kind_{i}", "")
         stored = {r.column: (r.field, r.source) for r in section.rows}
         if kind != section.kind:
             stored = {}
         section.kind = kind if kind in KINDS else ""
-        section.row_number = request.POST.get(f"row_{i}", section.row_number)
-        section.id_col = request.POST.get(f"id_{i}", "")
+        section.row_number = data.get(f"row_{i}", section.row_number)
+        section.id_col = data.get(f"id_{i}", "")
         known = {f.name for f in section.fields}
         for row in section.rows:
-            value = request.POST.get(f"col_{i}_{row.column}", "")
+            value = data.get(f"col_{i}_{row.column}")
+            if value is None and stored:
+                continue  # 보낼 때는 없던 열 — 다시 읽어 새로 생겼다
             row.field = value if value in known else ""
             before = stored.get(row.column)
             if not row.field:
@@ -153,7 +157,7 @@ def _particle(word: str) -> str:
 def _check(request: HttpRequest, posted: list[tuple[int, Section]]) -> list[str]:
     errors = []
     taken: dict[str, str] = {}  # 종류 → 먼저 고른 탭
-    if len(posted) != len(_posted(request)):
+    if len(posted) != len(_posted(request.POST)):
         errors.append("머리 줄이 바뀌었습니다. 고른 것을 다시 확인하세요")
     for i, s in posted:
         tab = s.header.tab
@@ -187,7 +191,7 @@ def _check(request: HttpRequest, posted: list[tuple[int, Section]]) -> list[str]
 
 
 def _confirm(request: HttpRequest) -> HttpResponse:
-    posted = _apply(request, sections())
+    posted = _apply(request.POST, sections())
     errors = _check(request, posted)
     if errors:
         return _render(request, [s for _, s in posted], errors=errors)
@@ -207,10 +211,56 @@ def _confirm(request: HttpRequest) -> HttpResponse:
     ]
     assert isinstance(request.user, User)  # member_page 가 로그인을 지킨다
     version = mapping.confirm(choices, {s.header.tab for _, s in posted}, request.user)
+    request.session.pop(_draft_key(), None)
     shell.notify(request, f"판 {version} 확인됨")
+    return _back()
+
+
+def _back() -> HttpResponseRedirect:
     return HttpResponseRedirect(
         reverse("intake:ledger_map", kwargs={"slug": current_tenant().slug})
     )
+
+
+class Draft(TypedDict):
+    """머리 줄을 읽는 동안 세션에 두는, 아직 확인하지 않은 화면 값."""
+
+    version: int
+    data: dict[str, str]
+    errors: list[str]
+
+
+def _draft_key() -> str:
+    return f"ledger_map_draft:{current_tenant().slug}"
+
+
+def _keep(request: HttpRequest, errors: list[str] | None = None) -> None:
+    data = {k: v for k, v in request.POST.items() if k not in ("csrfmiddlewaretoken", "action")}
+    draft = Draft(version=mapping.version(), data={k: str(v) for k, v in data.items()},
+                  errors=errors or [])  # fmt: skip
+    request.session[_draft_key()] = draft
+
+
+def _restore(request: HttpRequest, shown: list[Section], reading: bool) -> list[str]:
+    """두어 둔 값을 새로 읽은 화면에 얹고 그때의 오류를 돌려준다. 읽기가 끝났으면 버린다."""
+    draft: Draft | None = request.session.get(_draft_key())
+    if draft is None:
+        return []
+    if not reading or draft["version"] != mapping.version():
+        del request.session[_draft_key()]
+    if draft["version"] != mapping.version():
+        return []
+    data = dict(draft["data"])
+    for _, i in _posted(data):
+        # 번호를 고치지 않은 시트는 새로 읽은 번호를 따른다.
+        if data.get(f"row_{i}") == data.get(f"read_{i}"):
+            data.pop(f"row_{i}", None)
+    _apply(data, shown)
+    if reading and draft["errors"]:
+        request.session[_draft_key()] = Draft(
+            version=draft["version"], data=draft["data"], errors=[]
+        )
+    return draft["errors"]
 
 
 def _ask(tab: str | None = None, header_row: int | None = None) -> None:
@@ -222,8 +272,9 @@ def _ask(tab: str | None = None, header_row: int | None = None) -> None:
 
 
 def _reread(request: HttpRequest) -> HttpResponse:
-    """번호를 고친 시트가 있으면 그 시트만, 없으면 모든 탭을 다시 읽게 한다."""
-    posted = _apply(request, sections())
+    """번호를 고친 시트가 있으면 그 시트만, 없으면 모든 탭을 다시 읽게 한다. 새로고침이 일감을
+    또 만들지 않게 화면 요청은 값을 두고 GET 으로 돌린다."""
+    posted = _apply(request.POST, sections())
     changed: list[str] = []
     errors = []
     for _, s in posted:
@@ -234,20 +285,34 @@ def _reread(request: HttpRequest) -> HttpResponse:
             errors.append(f"{s.header.tab}: 머리 줄 번호는 1~{MAX_HEADER_ROW}입니다")
             continue
         _ask(s.header.tab, number)
-        s.rereading = True
         changed.append(s.header.tab)
     if not changed and not errors:
         _ask()
     if "application/json" in request.headers.get("Accept", ""):
+        _keep(request)
         return JsonResponse({"tabs": changed, "status": _reading(), "errors": errors})
-    if not posted:
-        return _render(request, sections())
-    return _render(
-        request,
-        [s for _, s in posted],
-        errors=errors,
-        error_title="머리 줄을 읽지 못했습니다",
+    _keep(request, errors)
+    return _back()
+
+
+def _keep_and_show(request: HttpRequest) -> HttpResponse:
+    """읽기가 끝난 것을 안 스크립트가 고르던 값을 둔 채 화면을 새로 받는다."""
+    _keep(request)
+    return _back()
+
+
+def _pending() -> bool:
+    return Job.objects.filter(kind=Job.Kind.HEADER, status__in=PENDING).exists()
+
+
+def _state() -> JsonResponse:
+    """화면이 되묻는 읽기 상태. `wait` 가 거짓이면 더 묻지 않는다(끝났거나 도우미가 꺼졌다)."""
+    pending = _pending()
+    response = JsonResponse(
+        {"pending": pending, "wait": pending and not _helper_off(), "status": _reading()}
     )
+    response["Vary"] = "Accept"
+    return response
 
 
 def _helper_off() -> str:
@@ -263,7 +328,7 @@ def _helper_off() -> str:
 
 def _reading() -> str:
     """대기 중인 머리 줄 읽기. 없으면 빈 글."""
-    if not Job.objects.filter(kind=Job.Kind.HEADER, status__in=PENDING).exists():
+    if not _pending():
         return ""
     off = _helper_off()
     return f"머리 줄 읽기 대기 · {off}" if off else "머리 줄 읽기 일감 보냄 · 도우미 대기"
@@ -302,6 +367,7 @@ def _render(
     *,
     errors: list[str] | None = None,
     error_title: str = "확인하지 못했습니다",
+    reading: str | None = None,
 ) -> HttpResponse:
     return render(
         request,
@@ -318,7 +384,7 @@ def _render(
             },
             "version_line": _version_line(),
             "next_version": mapping.version() + 1,
-            "reading": _reading(),
+            "reading": _reading() if reading is None else reading,
             "read_failed": _read_failed(),
             "ai": map_ai.status(),
             "max_row": MAX_HEADER_ROW,
@@ -326,7 +392,7 @@ def _render(
     )
 
 
-ACTIONS = {"confirm": _confirm, "reread": _reread}
+ACTIONS = {"confirm": _confirm, "reread": _reread, "keep": _keep_and_show}
 
 
 @member_page("flow.manage")
@@ -336,5 +402,13 @@ def ledger_map(request: HttpRequest, slug: str) -> HttpResponse:
         if action is None:
             raise Http404
         return action(request)
+    if "application/json" in request.headers.get("Accept", ""):
+        return _state()
     map_ai.queue(current_principal(request))
-    return _render(request, sections())
+    # 상태를 시트보다 먼저 본다 — 사이에 읽기가 끝나면 화면이 한 번 더 물을 뿐이다.
+    reading = _reading()
+    shown = sections()
+    errors = _restore(request, shown, bool(reading))
+    return _render(
+        request, shown, errors=errors, error_title="머리 줄을 읽지 못했습니다", reading=reading
+    )

@@ -168,6 +168,58 @@ document.addEventListener("change", (event) => {
 
 // 장부 칸 맞추기: 종류를 바꾸면 그 시트의 모형 칸 후보를 바꾸고 고른 것을 비운다. 모형 칸을 고르면
 // 출처가 「관리자」가 된다. 머리 줄 번호를 바꾸면 그 시트를 다시 읽게 한다(고른 것·초점은 그대로).
+// 읽기를 기다리는 동안은 상태를 되묻고, 끝나면 고른 것·초점을 둔 채 새 머리 값으로 다시 그린다.
+const LEDGER_POLL_MS = 1000;
+const LEDGER_POLL_LIMIT = 60;
+let ledgerPolling = false;
+
+async function ledgerRefresh(form) {
+  const body = new FormData(form);
+  body.set("action", "keep");
+  const response = await fetch(window.location.href, { method: "POST", body });
+  if (!response.ok) return;
+  const page = new DOMParser().parseFromString(await response.text(), "text/html");
+  const fresh = page.querySelector("[data-ledger-map]");
+  if (!fresh) return;
+  const focused = form.contains(document.activeElement) ? document.activeElement.name : "";
+  form.replaceChildren(...fresh.childNodes);
+  if (focused) form.querySelector(`[name="${CSS.escape(focused)}"]`)?.focus();
+  const live = document.querySelector("[data-say]");
+  if (live && !form.querySelector("[data-read-failed]")) live.textContent = "머리 줄을 읽었습니다";
+}
+
+// 끝(읽음·실패)이나 도우미 꺼짐을 알리는 응답에서 멈춘다. 상한을 넘으면 「다시 보기」만 남는다.
+function ledgerPoll(form) {
+  if (ledgerPolling) return;
+  ledgerPolling = true;
+  let left = LEDGER_POLL_LIMIT;
+  const ask = async () => {
+    try {
+      const response = await fetch(window.location.href, { headers: { Accept: "application/json" }, cache: "no-store" });
+      if (response.ok) {
+        const state = await response.json();
+        const text = form.querySelector("[data-reading-text]");
+        if (!state.pending) await ledgerRefresh(form);
+        else if (text.textContent !== state.status) text.textContent = state.status;
+        if (!state.wait) {
+          ledgerPolling = false;
+          return;
+        }
+      }
+    } catch {
+      // 연결이 잠깐 끊겨도 다음 차례에 다시 묻는다.
+    }
+    if (--left > 0) setTimeout(ask, LEDGER_POLL_MS);
+    else ledgerPolling = false;
+  };
+  setTimeout(ask, LEDGER_POLL_MS);
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  const form = document.querySelector("[data-ledger-map]");
+  if (form && form.querySelector("[data-reading-text]").textContent) ledgerPoll(form);
+});
+
 function ledgerSource(select) {
   const badge = select.closest("li").querySelector("[data-source]");
   badge.className = "sc-badge sc-badge--success";
@@ -198,7 +250,10 @@ document.addEventListener("change", async (event) => {
     const response = await fetch(window.location.href, { method: "POST", body, headers: { Accept: "application/json" } });
     if (!response.ok) return;
     const result = await response.json();
-    form.querySelector("[data-reading]").textContent = result.errors.join(" ") || result.status;
-    if (!result.errors.length) sheet.querySelector("[data-read-at]").textContent = "다시 읽는 중";
+    form.querySelector("[data-reading-text]").textContent = result.errors.join(" ") || result.status;
+    form.querySelector("[data-reading-again]").hidden = Boolean(result.errors.length);
+    if (result.errors.length) return;
+    sheet.querySelector("[data-read-at]").textContent = "다시 읽는 중";
+    ledgerPoll(form);
   }
 });
