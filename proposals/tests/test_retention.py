@@ -1,9 +1,10 @@
-"""보관 기한(명세 #215 정한 것 5): 끝난 새 거래처 제안은 90일이 지나면 전화·주소·근거를 비운다.
-열린 제안과 90일 안 된 것은 그대로. 거래처 쓰기 일감에 실린 전화·주소도 같다."""
+"""보관 기한(명세 #215 정한 것 5): 새 거래처 제안은 끝난 지 90일이 지나면 전화·주소·근거를 비운다.
+열린 제안과 끝난 지 90일 안 된 것은 그대로. 거래처 쓰기 일감에 실린 전화·주소도 같다."""
 
 from __future__ import annotations
 
 from datetime import timedelta
+from typing import Any
 
 from sandcorp_kit.core.clock import FixedClock, use_clock
 from sandcorp_kit.core.context import with_tenant
@@ -16,7 +17,8 @@ from intake.tests.test_mail_in import T0
 from intake.tests.test_retention import _run
 from proposals import services
 from proposals.models import CustomerProposal
-from proposals.transitions import OPEN, TERMINAL, State
+from proposals.tests.test_services import WRITE
+from proposals.transitions import OPEN, TERMINAL, Event, State
 
 DAY = timedelta(days=1)
 PHONE = "010-0000-9999"
@@ -44,13 +46,13 @@ def _proposal(name: str, state: State, day: int = 0) -> CustomerProposal:
     return proposal
 
 
-def _job(status: str, proposal: CustomerProposal | None = None) -> Job:
-    """T0 에 만든 거래처 쓰기 일감. `proposal` 이 있으면 그 제안이 든다."""
+def _job(status: str, proposal: CustomerProposal | None = None, ended: int = 0) -> Job:
+    """T0 에 만들어 `ended` 일 뒤에 끝난 거래처 쓰기 일감. `proposal` 이 있으면 그 제안이 든다."""
     cells = {"name": "들녘농원", "phone": PHONE, "address": ADDRESS}
     line = {"id": "C100", "new_only": True, "cells": cells}
     with use_clock(FixedClock(T0)):
         job = jobs.create(Job.Kind.WRITE, {"sheet": "customers", "lines": [line]})
-    Job.objects.filter(pk=job.pk).update(status=status)
+    Job.objects.filter(pk=job.pk).update(status=status, done_at=T0 + ended * DAY)
     if proposal:
         CustomerProposal.objects.filter(pk=proposal.pk).update(job=job)
     return job
@@ -105,3 +107,46 @@ def test_old_finished_proposals_lose_phone_address_and_evidence(
         assert (got.phone, got.evidence, "phone" in got.draft) == ("", [], False)
 
     assert _run(a, T0 + 92 * DAY)["proposals"] == 0
+
+
+def _apply(proposal: CustomerProposal, day: int, event: Event, **given: Any) -> None:
+    with use_clock(FixedClock(T0 + day * DAY)):
+        services.apply(proposal.pk, event, scopes=WRITE, **given)
+
+
+def test_period_starts_when_the_proposal_ends_not_when_it_is_made(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    """D0 에 만들어 장부에 쓰고, 사본 대기로 있다가 D95 에 반영됐다."""
+    a, _ = two_tenants
+    with with_tenant(a.tenant):
+        proposal = _proposal("들녘농원", State.PROPOSED)
+        _apply(proposal, 0, Event.WRITE, code="C100")
+        written = _job(Job.Status.DONE, proposal)
+        _apply(proposal, 0, Event.JOB_DONE, job_id=written.pk)
+        _apply(proposal, 95, Event.COPY_ONE, code="C100")
+        assert CustomerProposal.objects.get(pk=proposal.pk).state == State.APPLIED
+
+    assert _run(a, T0 + 96 * DAY)["proposals"] == 0
+    with with_tenant(a.tenant):
+        assert _kept(proposal) and _cells(written)["phone"] == PHONE
+
+    assert _run(a, T0 + (95 + 91) * DAY)["proposals"] == 1
+    with with_tenant(a.tenant):
+        assert not _kept(proposal) and _cells(written) == {"name": "들녘농원"}
+
+
+def test_job_no_proposal_holds_is_kept_for_the_period_after_it_ends(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    a, _ = two_tenants
+    with with_tenant(a.tenant):
+        dropped = _job(Job.Status.FAILED, ended=50)  # D0 에 만들어 D50 에 실패
+
+    _run(a, T0 + 91 * DAY)
+    with with_tenant(a.tenant):
+        assert _cells(dropped)["phone"] == PHONE
+
+    _run(a, T0 + 141 * DAY)
+    with with_tenant(a.tenant):
+        assert _cells(dropped) == {"name": "들녘농원"}

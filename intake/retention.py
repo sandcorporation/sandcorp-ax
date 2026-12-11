@@ -6,9 +6,9 @@
 비우고, 넘길 일은 고객·본문을 비운다. 걸러낸 줄은 7일, 전달 확인 메일은 보관
 기한이 지나면 줄째 지운다. 주기 작업은 `intake.jobs.mail_retention`.
 
-새 거래처 제안은 끝 상태이고 만든 지 보관 기한이 지나면 전화·근거 문장·후보의 근거와 초안의
-전화·주소를 비운다(이름·코드·상태는 남는다). 거래처 쓰기 일감에 실린 전화·주소도 끝난 일감이면
-비운다. 열린 제안과 그 제안이 든 일감은 그대로다.
+새 거래처 제안은 끝 상태에 들어간 지 보관 기한이 지나면 전화·근거 문장·후보의 근거와 초안의
+전화·주소를 비운다(이름·코드·상태는 남는다). 거래처 쓰기 일감에 실린 전화·주소는 일감이 끝난 지
+보관 기한이 지나면 비운다. 열린 제안과 기한 안에 끝난 제안이 든 일감은 그대로다.
 
 이번에 비운 건마다 지우기 트랜잭션이 끝난 뒤 `card_hooks.case_purged` 를 부른다 — Slack 카드를
 지운 꼴로 고치는 일(kit Outbox 다시 그리기·재시도·dead)이 실패해도 지우기는 되돌아가지 않는다.
@@ -144,9 +144,12 @@ def _ledger(old: QuerySet[Paste]) -> None:
 
 
 def _proposals(cutoff: datetime) -> int:
-    """끝난 새 거래처 제안의 전화·근거. 후보의 근거에는 전화번호가 들어간다. 비운 제안 수."""
+    """끝난 새 거래처 제안의 전화·근거. 후보의 근거에는 전화번호가 들어간다. 비운 제안 수.
+
+    끝 상태는 어떤 사건도 받지 않으므로 `updated_at` 이 끝난 때다.
+    """
     held = ~Q(phone="") | ~Q(evidence=[]) | Q(draft__has_any_keys=list(CONTACT))
-    old = CustomerProposal.objects.filter(held, state__in=TERMINAL, created_at__lt=cutoff)
+    old = CustomerProposal.objects.filter(held, state__in=TERMINAL, updated_at__lt=cutoff)
     count = 0
     for p in old.only("pk", "draft", "candidates"):
         count += CustomerProposal.objects.filter(pk=p.pk).update(
@@ -160,13 +163,19 @@ def _proposals(cutoff: datetime) -> int:
 
 def _customer_jobs(cutoff: datetime) -> None:
     """끝난 거래처 쓰기 일감의 전화·주소 칸. 다시 보내기로 제안이 놓은 일감도 여기서 비운다."""
-    in_use = CustomerProposal.objects.filter(state__in=OPEN, job__isnull=False).values("job_id")
-    old = Job.objects.filter(
-        kind=Job.Kind.WRITE,
-        status__in=FINISHED,
-        payload__sheet=CUSTOMER_SHEET,
-        created_at__lt=cutoff,
-    ).exclude(pk__in=in_use)
+    in_use = CustomerProposal.objects.filter(
+        Q(state__in=OPEN) | Q(updated_at__gte=cutoff), job__isnull=False
+    ).values("job_id")
+    old = (
+        Job.objects.annotate(since=Coalesce("done_at", "created_at"))
+        .filter(
+            kind=Job.Kind.WRITE,
+            status__in=FINISHED,
+            payload__sheet=CUSTOMER_SHEET,
+            since__lt=cutoff,
+        )
+        .exclude(pk__in=in_use)
+    )
     for job in old.only("pk", "payload"):
         lines = [
             {**x, "cells": {k: v for k, v in x["cells"].items() if k not in CONTACT}}
