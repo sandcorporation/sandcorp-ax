@@ -61,3 +61,10 @@ def test_keyboard_follows_previous_link_to_confirmed_case(
     expect(sent).to_contain_text(ANSWER)
     expect(sent).to_contain_text("Re: 견적 문의드립니다")
     assert page.evaluate("document.documentElement.scrollWidth") <= width
+    # 막다른 곳이 아니다 — 따라온 재답장 건으로, 위치 줄의 업무는 확인할 건으로(#193).
+    crumb = page.get_by_role("navigation", name="위치").get_by_role("link", name="견적 문의")
+    expect(crumb).to_have_attribute("href", who.url(f"w/{KEY}/"))
+    page.get_by_role("link", name="바로 뒤 건 보기").focus()
+    page.keyboard.press("Enter")
+    expect(page).to_have_url(re.compile(f"m={after.pk}"))
+    expect(page.get_by_role("link", name="바로 앞 건 보기")).to_be_visible()

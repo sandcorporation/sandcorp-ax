@@ -27,6 +27,7 @@ from intake.tests.test_mail_in import (
     _inquiry,
     _mail,
     _post,
+    _staff,
 )
 from mailgate import fake
 from mailgate.models import FakeSent
@@ -66,7 +67,7 @@ def test_scenario_6_confirm_sends_reply_with_four_headers(desk: tuple[Seat, Seat
     assert (write.target, write.status, write.job_id) == ("mail_reply", "waiting", None)
     assert FakeSent.objects.count() == 0  # 웹 요청은 메일 서비스를 부르지 않는다
     page = a.client.get(a.url(f"w/{KEY}/writes/")).content.decode()
-    assert "대기" in page and f"받는 이 {CUSTOMER}" in page
+    assert "대기" in page and f"받는 이 </span>{CUSTOMER}</span>" in page
     assert (
         "1번 김고객 확인해 답장을 보낼 차례에 넣었습니다." in page
     )  # 「확인했습니다」가 아니다(#129)
@@ -219,3 +220,14 @@ def test_migration_rolls_back_and_forward(desk: tuple[Seat, Seat]) -> None:
     executor.migrate(executor.loader.graph.leaf_nodes())
     assert {"route", "connection_id", "account"} <= _columns("connector_replymail")
     assert ReplyMail._base_manager.count() == 0
+
+
+def test_manual_forward_row_title_is_customer_not_staff(desk: tuple[Seat, Seat]) -> None:
+    """직원이 손으로 전달한 건의 답장 줄 제목은 실제 받는 이(고객) — 전달한 직원이 아니다(#192)."""
+    a, _ = desk
+    assert _post(_mail(a, "fwd", sender=_staff(a), from_name="직원")) == 200
+    assert _confirm(a, _cases(a)[-1]) == 303
+    page = a.client.get(a.url(f"w/{KEY}/writes/")).content.decode()
+    assert f"받는 이 </span>{CUSTOMER}</span>" in page
+    assert f"받는 이 </span>{_staff(a)}" not in page
+    assert "고치기 전" not in page

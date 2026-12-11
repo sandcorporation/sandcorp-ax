@@ -114,6 +114,9 @@ def test_scenario_8_bounce_blocks_address_and_resend_needs_fixed_address(
     assert (write.status, write.reply.edition, write.reply.to) == ("waiting", 2, NEW)
     page = _page(a)  # 알림은 줄 상태(대기)와 맞는다 — 「다시 보냈습니다」가 아니다(#129)
     assert "답장을 보낼 차례에 다시 넣었습니다." in page and "다시 보냈습니다" not in page
+    # 줄 제목은 고친 주소, 고치기 전 주소는 작은 글씨로만(#192)
+    assert f"받는 이 </span>{NEW}</span>" in page
+    assert f'고치기 전 <span class="ax-mono">{CUSTOMER}</span>' in page
     assert _rows(write) == [(f"reply:{write.pk}:1", "done"), (f"reply:{write.pk}:2", "pending")]
     _work()
     again = FakeSent.objects.get(to=NEW)
@@ -186,6 +189,9 @@ def test_scenario_9_eighth_failure_is_failed_and_resend_same_address(
     assert _rows(write) == [(f"reply:{write.pk}:1", "dead")]
     page = _page(a)
     assert "실패" in page and "답장 다시 보내기" in page and "주소 고쳐" not in page
+    assert (
+        "직접 보냄" not in page and _act(a, write, "reply_mark") == 409
+    )  # 일시 실패는 그대로(#194)
 
     assert _act(a, write, "reply_resend", to=NEW) == 303  # 같은 주소로만 — 고친 주소는 무시
     write = _write(a)
@@ -194,7 +200,9 @@ def test_scenario_9_eighth_failure_is_failed_and_resend_same_address(
     assert _write(a).status == "sent" and FakeSent.objects.get().to == CUSTOMER
 
 
-def test_scenario_9_rejected_shows_reason_only(desk: tuple[Seat, Seat]) -> None:
+def test_scenario_9_rejected_resends_only_to_a_fixed_address(desk: tuple[Seat, Seat]) -> None:
+    """받지 않아 실패한 답장은 반송처럼 [주소 고쳐 다시 보내기][직접 보냄] — 같은 주소로는 다시
+    보내지 않는다(#194, 명세 #84 결정 2026-12-11)."""
     a, _ = desk
     _confirm(a, _case(a))
     FakeFault.objects.create(kind="rejected")
@@ -203,14 +211,37 @@ def test_scenario_9_rejected_shows_reason_only(desk: tuple[Seat, Seat]) -> None:
     assert (write.status, write.reply.rejected) == ("failed", True)
     assert write.reply.reason == "가짜: 받는 이 주소를 받지 않음"
     page = _page(a)
-    assert "받는 이 주소를 받지 않음" in page and "답장 다시 보내기" not in page
+    assert "받는 이 주소를 받지 않음" in page
+    assert f"{CUSTOMER} 답장 주소 고쳐 다시 보내기" in page
+    assert f"{CUSTOMER} 답장 직접 보냄으로 표시" in page
+    assert f'aria-label="{CUSTOMER} 답장 다시 보내기"' not in page  # 같은 주소 다시 보내기 없음
     assert _act(a, write, "reply_resend") == 409
+    r = a.client.post(a.url(f"m/{write.message_id}/"), {"action": "reply_resend", "to": CUSTOMER})
+    assert r.status_code == 409  # 고치지 않은 주소 — 칸 오류로 까닭
+    body = r.content.decode()
+    assert 'aria-invalid="true"' in body and "메일 서비스가 받지 않은 주소입니다" in body
+    assert _write(a).status == "failed"
     # 운영 재큐도 막는다 — 다시 보내기는 늘 새 판.
     row = Outbox.objects.get(topic=replies.TOPIC)
     with pytest.raises(Rejected):
         outbox.requeue(row.pk, actor="test")
     row.refresh_from_db()
     assert row.status == "dead"
+
+    assert _act(a, write, "reply_resend", to=NEW) == 303  # 고친 주소로는 새 판
+    write = _write(a)
+    assert (write.status, write.reply.edition, write.reply.to) == ("waiting", 2, NEW)
+
+
+def test_rejected_can_be_marked_sent(desk: tuple[Seat, Seat]) -> None:
+    """받지 않아 실패한 답장은 [직접 보냄]으로 닫을 수 있다(#194)."""
+    a, _ = desk
+    _confirm(a, _case(a))
+    FakeFault.objects.create(kind="rejected")
+    _work()
+    write = _write(a)
+    assert _act(a, write, "reply_mark") == 303
+    assert _write(a).status == "sent"
 
 
 def _unknown(who: Seat) -> Write:

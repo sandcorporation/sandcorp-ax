@@ -102,12 +102,19 @@ def test_keyboard_only_mail_panel_at_390px(
     wide = page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
     assert wide <= 0, f"가로 스크롤 {wide}px"
 
-    forward = "문의 주소로 온 메일을 이 주소로 자동 전달"
-    for box in (
-        page.get_by_role("group", name="받는 주소"),
-        page.get_by_role("button", name="받는 주소 복사"),
-    ):
-        expect(box).to_have_accessible_description(forward)
+    # 어디서 전달을 거는지와 걸렸는지가 받는 주소의 설명으로 읽힌다(#190)
+    forward = mail_settings.FORWARD_HINT
+    expect(page.get_by_role("group", name="받는 주소")).to_have_accessible_description(
+        f"{forward} {mail_settings.NOT_FORWARDED}"
+    )
+    expect(page.get_by_role("button", name="받는 주소 복사")).to_have_accessible_description(
+        forward
+    )
+    # Reply-To 값 바로 뒤에 왜 보낸 계정과 다른지 한 줄(#195), 390px 에서도 칸 안에
+    why = page.get_by_text(mail_settings.REPLY_TO_HINT, exact=True)
+    expect(why).to_be_visible()
+    reply_to = page.get_by_role("definition").filter(has=why)
+    expect(reply_to).to_have_text(re.compile(rf"{mail_settings.REPLY_TO_HINT}$"))
     form = page.get_by_role("form", name="견적 문의 경로·주소")
     expect(form.get_by_role("textbox", name="문의 주소")).to_have_accessible_description(
         "고객이 문의를 보내는 주소"
@@ -191,11 +198,10 @@ def test_keyboard_focus_stays_after_switch_and_save(
 
     page.get_by_role("button", name="켜기").focus()
     page.keyboard.press("Enter")
-    expect(page.locator(".sc-savebar-text")).to_have_text("견적 문의 켰습니다")
+    on = f"견적 문의 켰습니다 · {mail_settings.NOT_FORWARDED}"  # 켜기는 막지 않는다(#190)
+    expect(page.locator(".sc-savebar-text")).to_have_text(on)
     expect(page.get_by_role("button", name="끄기")).to_be_focused()
-    expect(page.get_by_role("button", name="끄기")).to_have_accessible_description(
-        "견적 문의 켰습니다"
-    )
+    expect(page.get_by_role("button", name="끄기")).to_have_accessible_description(on)
 
 
 def test_connection_change_after_save_error_redraws_folder(
@@ -352,5 +358,56 @@ def test_inlet_block_follows_connection_with_gmail_first(
     for _ in range(3):
         page.keyboard.press("Tab")
     expect(form.get_by_role("button", name="받기 권한 더하기")).to_be_focused()
+    wide = page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
+    assert wide <= 0, f"가로 스크롤 {wide}px"
+
+
+@pytest.fixture
+def unlinked(transactional_db: None) -> Generator[Seat]:
+    """메일함 길이 허용됐지만 메일 연결이 하나도 없는 관리자."""
+    old = slack_link.use(FakeSlack())
+    who = seat("alpha", role="admin")
+    with with_tenant(who.tenant):
+        FlowDef.objects.create(
+            key="quote_mail", name="견적 문의", source="mail", target="mail_reply",
+            inlets=["forward", "mailbox"], outlets=["ours", "customer"],
+        )  # fmt: skip
+        FlowSettings(flow="quote_mail", enabled=False).save()
+        inbound.issue("quote_mail")
+    yield who
+    slack_link.use(old)
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+def test_routes_read_their_meaning_and_blocked_ones_link_to_mail_connection(
+    page: Page, live_server: LiveServer, unlinked: Seat, width: int
+) -> None:
+    """경로마다 뜻이 라디오의 설명, 연결이 없어 꺼진 메일함 길은 이름에 까닭, 경로 칸 설명에
+    「메일 연결」 링크와 지금 길로 쓴다는 말 — 키보드로 링크까지 간다(#191)."""
+    page.set_viewport_size({"width": width, "height": 844})
+    page.context.add_cookies(
+        [{"name": "sessionid", "value": unlinked.client.cookies["sessionid"].value,
+          "url": live_server.url}]
+    )  # fmt: skip
+    page.goto(unlinked.url("settings/flow/"))
+    form = page.get_by_role("form", name="견적 문의 경로·주소")
+    hints = mail_settings.ROUTE_HINTS
+    forward = form.get_by_role("radio", name="전달 웹훅")
+    expect(forward).to_be_checked()
+    expect(forward).to_have_accessible_description(hints["forward"])
+    ours = form.get_by_role("radio", name="우리 발송 주소")
+    expect(ours).to_have_accessible_description(hints["ours"])
+    for name, route in (("연결 메일함", "mailbox"), ("고객사 메일 계정", "customer")):
+        radio = form.get_by_role("radio", name=name)
+        expect(radio).to_be_disabled()
+        expect(radio).to_have_accessible_name(f"{name} {mail_settings.NO_CONNECTION}")
+        expect(radio).to_have_accessible_description(hints[route])
+    inlets = form.get_by_role("group", name="받기 경로")
+    expect(inlets).to_have_accessible_description(re.compile("연결 없이 지금 길로 받고 보냅니다"))
+    forward.focus()
+    page.keyboard.press("Tab")
+    link = inlets.get_by_role("link", name="메일 연결")
+    expect(link).to_be_focused()
+    expect(link).to_have_attribute("href", unlinked.url("settings/mailbox/"))
     wide = page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
     assert wide <= 0, f"가로 스크롤 {wide}px"

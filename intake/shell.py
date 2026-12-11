@@ -16,13 +16,14 @@ from django.urls import reverse
 from sandcorp_kit.ai.usage import MONTHLY_COST_RULE
 from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import current_tenant
+from sandcorp_kit.mailbox.models import MailConnection
 from sandcorp_kit.perm.check import Allowed, check, current_principal
 from sandcorp_kit.usage.models import UsageLimit
 
 from connector import snapshots, writes
 from connector.models import Helper, Write
 from intake import flows, report, slack_link
-from intake.models import LedgerEntry, Message
+from intake.models import FlowSettings, LedgerEntry, Message
 from intake.money import monthly_limit
 
 HELPER_STALE = timedelta(minutes=2)  # 도우미는 5초마다 온다 — 2분 안 오면 꺼짐
@@ -37,7 +38,12 @@ class NavItem:
     href: str
     count: int | None = None
     current: bool = False
-    mark: str = ""  # 메뉴 옆 경고 표시(예: Slack 알림 멈춤)
+    mark: str = ""  # 메뉴 옆 경고 표시(예: Slack 알림 멈춤 `slack`, 메일 연결 끊김 `mail`)
+
+    @property
+    def mark_text(self) -> str:
+        """점과 함께 보이고 메뉴 이름에도 들어가는 말 — 메일 연결 끊김(#198)."""
+        return "끊김" if self.mark == "mail" else ""
 
 
 @dataclass(frozen=True)
@@ -146,7 +152,15 @@ def slack_stopped() -> bool:
     return slack_link.link().connection().state == "revoked"
 
 
-def _nav(request: HttpRequest, flow: flows.Flow, stopped: bool = False) -> list[NavGroup]:
+def mail_cut() -> bool:
+    """연결한 메일함이 다시 연결을 기다린다(끊김) — 그동안 메일함 길로 받고 보내지 못한다.
+    사용자가 끊은 연결은 아니다(#198, 명세 #101 「끊김 표시」)."""
+    return MailConnection.objects.filter(status=MailConnection.Status.NEEDS_RECONNECT).exists()
+
+
+def _nav(
+    request: HttpRequest, flow: flows.Flow, stopped: bool = False, cut: bool = False
+) -> list[NavGroup]:
     slug = current_tenant().slug
 
     def url(name: str) -> str:
@@ -201,7 +215,9 @@ def _nav(request: HttpRequest, flow: flows.Flow, stopped: bool = False) -> list[
                 mark="slack" if stopped else "",
             )
         )
-        admin.append(NavItem("mailbox", "메일 연결", url("intake:mailbox")))
+        admin.append(
+            NavItem("mailbox", "메일 연결", url("intake:mailbox"), mark="mail" if cut else "")
+        )
     if can(request, "member.manage"):
         admin.append(NavItem("report", "보고서", url("intake:report")))
     if admin:
@@ -213,7 +229,8 @@ def context(request: HttpRequest, tab: str, title: str = "") -> dict[str, Any]:
     """공통 틀 문맥. `tab` 은 메뉴에서 지금 쪽, `title` 은 경로 끝 이름."""
     flow = flow_of(request)
     stopped = slack_stopped()
-    nav = _nav(request, flow, stopped)
+    cut = mail_cut()
+    nav = _nav(request, flow, stopped, cut)
     label = title or next((i.label for g in nav for i in g.items if i.key == tab), "")
     section = "관리" if tab in ADMIN_TABS else flow.label
     user = request.user
@@ -225,6 +242,7 @@ def context(request: HttpRequest, tab: str, title: str = "") -> dict[str, Any]:
         "tab": tab,
         "page_title": label,
         "crumb_section": section,
+        "crumb_section_url": "",  # 위치 줄 업무 칸을 링크로 할 화면(건 보기)만 채운다
         "nav": nav,
         "flow_def": flow,
         "inbox_url": flow_url("inbox", flow),
@@ -240,5 +258,13 @@ def context(request: HttpRequest, tab: str, title: str = "") -> dict[str, Any]:
             if stopped and can(request, "flow.manage")
             else ""
         ),
+        # 메일 연결 끊김: 고칠 수 있는 관리자는 띠와 링크, 직원은 메일을 켠 테넌트에만 한 줄
+        "mail_fix_url": (
+            reverse("intake:mailbox", kwargs={"slug": current_tenant().slug})
+            if cut and can(request, "flow.manage")
+            else ""
+        ),
+        "mail_cut": cut
+        and (can(request, "flow.manage") or FlowSettings.objects.filter(enabled=True).exists()),
         "toast": request.session.pop(NOTICE_KEY, None),
     }

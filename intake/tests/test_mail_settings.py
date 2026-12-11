@@ -17,7 +17,7 @@ from intake.mailbox_link import Connection
 from intake.models import FlowDef, FlowSettings
 from intake.tests.slack_fake import FakeSlack
 from mailgate import inbound
-from mailgate.models import FilteredMail, InboundAddress
+from mailgate.models import FilteredMail, ForwardingConfirmation, InboundAddress
 from mailgate.triage import Reason
 
 PAGE = "settings/flow/"
@@ -47,6 +47,18 @@ def test_receive_block_follows_the_connection() -> None:
     assert mail_settings.receive_block(outlook, both) == ""
     assert mail_settings.receive_block(None, both) == ""
     assert mail_settings.receive_block(None, []) == mail_settings.NO_CONNECTION
+
+
+def test_route_block_is_one_rule_for_both_directions() -> None:
+    """받기 `mailbox`·보내기 `customer` 의 꺼짐 까닭은 한 규칙(#191): 연결이 없으면 둘 다,
+    Gmail 은 받기만 막는다. 메일 서비스 길은 막지 않는다."""
+    gmail = _c("g", "google")
+    for route in ("mailbox", "customer"):
+        assert mail_settings.route_block(route, None, []) == mail_settings.NO_CONNECTION
+    assert mail_settings.route_block("customer", gmail, [gmail]) == ""
+    assert mail_settings.route_block("mailbox", gmail, [gmail]) == mail_settings.GMAIL_SEND_ONLY
+    assert mail_settings.route_block("forward", None, []) == ""
+    assert mail_settings.route_block("ours", None, []) == ""
 
 
 @pytest.fixture(autouse=True)
@@ -88,7 +100,8 @@ def test_scenario_2_inquiry_then_on_with_copy(admin: Seat) -> None:
     assert '<h2 id="ml-quote_mail-h" class="sc-panel-title">견적 문의</h2>' in body
     copy = f'data-copy="{addr}" aria-label="받는 주소 복사" aria-describedby="ml-{KEY}-addr-m">'
     assert copy in body
-    assert f'id="ml-{KEY}-addr-m">문의 주소로 온 메일을 이 주소로 자동 전달</p>' in body  # #128
+    assert f'id="ml-{KEY}-addr-m">{mail_settings.FORWARD_HINT}</p>' in body  # #128·#190
+    assert f'id="ml-{KEY}-fwd">{mail_settings.NOT_FORWARDED}</p>' in body
     assert '<span class="sc-badge sc-badge--neutral">꺼짐</span>' in body
     assert "reply@example.test" in body and "500통" in body and "90일" in body
 
@@ -112,9 +125,34 @@ def test_scenario_2_inquiry_then_on_with_copy(admin: Seat) -> None:
     r = _post(admin, "mail_switch", on="1")
     assert r.status_code == 303 and _settings(admin).enabled is True
     body = admin.client.get(admin.url(PAGE)).content.decode()
-    assert '<span class="sc-savebar-text" id="ax-toast-text">견적 문의 켰습니다</span>' in body
+    # 켜기는 막지 않고, 아직 전달이 없으면 함께 말한다(#190)
+    on = f"견적 문의 켰습니다 · {mail_settings.NOT_FORWARDED}"
+    assert f'<span class="sc-savebar-text" id="ax-toast-text">{on}</span>' in body
     assert '<span class="sc-badge sc-badge--success">켜짐</span>' in body
-    assert '<dt>Reply-To</dt><dd class="ax-mono">help@example.com</dd>' in body
+    # Reply-To 는 보낸 계정과 왜 다른지 한 줄로(#195) — 길 뜻 줄과 같은 말
+    hint = mail_settings.REPLY_TO_HINT
+    assert (
+        f'<dt>Reply-To</dt><dd><span class="ax-mono">help@example.com</span>'
+        f'<span class="sc-field-hint">{hint}</span></dd>'
+    ) in body
+    assert all(hint in mail_settings.ROUTE_HINTS[k] for k in ("ours", "customer"))
+
+
+def test_forward_state_shows_last_arrival_at_the_live_address(admin: Seat) -> None:
+    """전달이 걸렸는지 — 지금 받는 주소로 온 전달 확인 메일·걸러낸 메일이 있으면 마지막 때, 옛
+    받는 주소로 온 것은 셈하지 않는다. 그때 켜기 알림은 덧말 없이(#190)."""
+    with with_tenant(admin.tenant):
+        FilteredMail.objects.create(flow=KEY, reason=Reason.ROUTE_CHANGED, sender_hash="x")
+    body = admin.client.get(admin.url(PAGE)).content.decode()
+    assert f'id="ml-{KEY}-fwd">{mail_settings.NOT_FORWARDED}</p>' in body
+    with with_tenant(admin.tenant):
+        ForwardingConfirmation.objects.create(flow=KEY, at=now() + timedelta(minutes=1))
+    body = admin.client.get(admin.url(PAGE)).content.decode()
+    assert f'id="ml-{KEY}-fwd">마지막 전달 <span class="ax-mono">' in body
+    _post(admin, "mail_save", inquiry="help@example.com")
+    _post(admin, "mail_switch", on="1")
+    body = admin.client.get(admin.url(PAGE)).content.decode()
+    assert '<span class="sc-savebar-text" id="ax-toast-text">견적 문의 켰습니다</span>' in body
 
 
 def test_bad_addresses_are_field_errors_and_nothing_saved(admin: Seat) -> None:
@@ -177,3 +215,28 @@ def test_staff_cannot_open_and_other_tenant_sees_nothing(admin: Seat) -> None:
     assert _post(other, "mail_reissue").status_code == 404
     assert _post(other, "mail_switch", on="0").status_code == 404
     assert _address(admin) == old
+
+
+def test_routes_say_what_they_mean_and_where_to_connect(admin: Seat) -> None:
+    """경로마다 뜻 한 줄, 허용됐지만 메일 연결이 없어 꺼진 메일함 길은 까닭과 「메일 연결」
+    링크(#191). 허용 안 된 길은 그리지 않는다."""
+    with with_tenant(admin.tenant):
+        FlowDef.objects.filter(key=KEY).update(inlets=["forward"], outlets=["ours"])
+    body = admin.client.get(admin.url(PAGE)).content.decode()
+    for route in ("forward", "ours"):
+        assert mail_settings.ROUTE_HINTS[route] in body
+    assert (
+        "연결 메일함" not in body
+        and admin.url("settings/mailbox/") not in body.split("받기 경로")[1]
+    )
+
+    with with_tenant(admin.tenant):
+        FlowDef.objects.filter(key=KEY).update(
+            inlets=["forward", "mailbox"], outlets=["ours", "customer"]
+        )
+    body = admin.client.get(admin.url(PAGE)).content.decode()
+    assert 'name="mail_route" value="mailbox" disabled' in body
+    assert 'name="reply_route" value="customer" disabled' in body
+    assert f'<small class="ax-muted">{mail_settings.NO_CONNECTION}</small>' in body
+    hint = f'id="ml-{KEY}-mail_route-m"><a href="{admin.url("settings/mailbox/")}">메일 연결</a>'
+    assert hint in body and "연결 없이 지금 길로 받고 보냅니다" in body

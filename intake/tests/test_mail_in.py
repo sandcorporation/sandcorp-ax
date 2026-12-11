@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -24,10 +24,11 @@ from sandcorp_kit.usage.limits import set_limit
 
 from accounts.testing import Seat
 from intake import ai as intake_ai
+from intake import mail_settings
 from intake.models import FlowDef, FlowSettings, LedgerEntry, MailHead, Message, Paste
 from mailgate import inbound
 from mailgate.fake import inbound_body, sign
-from mailgate.models import FilteredMail, ForwardingConfirmation
+from mailgate.models import FilteredMail, ForwardingConfirmation, InboundAddress
 from mailgate.triage import Reason, sender_hash
 
 T0 = datetime(2026, 12, 10, 1, 0, tzinfo=UTC)
@@ -244,6 +245,17 @@ def test_scenario_3_forwarding_confirmation_in_settings_no_case(desk: tuple[Seat
     assert last is not None and (last.code, last.linked) == ("987654321", False)
     page = a.client.get(a.url("settings/flow/")).content.decode()
     assert "https://evil.example.net/x" in page and 'href="https://evil.example.net' not in page
+
+
+def test_forwarded_case_counts_as_forward_arrival(desk: tuple[Seat, Seat]) -> None:
+    """건이 된 전달 메일은 「전달이 걸렸다」의 증거다(#190)."""
+    a, _ = desk
+    with with_tenant(a.tenant):
+        InboundAddress.objects.update(issued_at=T0 - timedelta(hours=1))  # 메일(T0)보다 먼저 발급
+        assert mail_settings.last_forward(KEY, inbound.active(KEY)) is None
+    assert _post(_mail(a)) == 200
+    with with_tenant(a.tenant):
+        assert mail_settings.last_forward(KEY, inbound.active(KEY)) is not None
 
 
 def test_scenario_5_manual_forward_by_staff_only(desk: tuple[Seat, Seat]) -> None:

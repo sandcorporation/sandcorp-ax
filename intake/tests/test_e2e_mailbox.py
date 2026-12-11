@@ -48,7 +48,9 @@ def test_keyboard_disconnect_at_390px(page: Page, live_server: LiveServer, admin
     session.save()
     page.goto(admin.url("settings/mailbox/"))
     expect(page.get_by_role("heading", name="연결 2")).to_be_focused()
-    expect(page.get_by_role("alert").first).to_contain_text("회사 관리자 승인이 필요합니다")
+    expect(
+        page.get_by_role("alert").filter(has_text="회사 관리자 승인이 필요합니다")
+    ).to_be_visible()  # 끊긴 연결이 있어 끊김 띠(#198)도 함께 뜬다
     wide = page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
     assert wide <= 0, f"가로 스크롤 {wide}px"
 

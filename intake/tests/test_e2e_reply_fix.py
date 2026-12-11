@@ -1,5 +1,5 @@
 """답장 상태 e2e: 반송된 답장의 「주소 고쳐 다시 보내기」를 키보드로 열면 초점이 주소 칸, Esc 로
-그만두면 연 단추로 돌아온다(#130). 초점 자리가 없는 결과는 알림 자체로(#172)."""
+그만두면 연 단추로 돌아온다(#130). 고쳐 보낸 결과·거절은 그 줄·그 칸에서 읽힌다(#193)."""
 
 from __future__ import annotations
 
@@ -12,12 +12,14 @@ from pytest_django.live_server_helper import LiveServer
 from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat, seat
-from connector.tests.test_reply_failures import _delivery, _work
+from connector.tests.test_reply_failures import NEW, _delivery, _work
 from connector.tests.test_reply_mail import _case, _confirm, _write
 from intake.models import FlowDef, FlowSettings
-from intake.tests.test_mail_in import FIELDS, KEY, _inquiry, _staff
+from intake.tests.test_mail_in import CUSTOMER, FIELDS, KEY, _inquiry, _staff
 from mailgate import inbound
+from mailgate.models import FakeFault
 
+AT = r"(\d+월 \d+일 )?\d\d:\d\d"  # 줄의 때 — 오늘이 아니면 날짜가 붙는다
 pytestmark = [pytest.mark.e2e, pytest.mark.timeout(3, func_only=True)]
 
 
@@ -47,28 +49,100 @@ def test_keyboard_fix_address_focus_and_escape_back(
           "url": live_server.url}]
     )  # fmt: skip
     page.goto(bounced.url(f"w/{KEY}/writes/"))
-    opener = page.get_by_role("link", name="김고객 답장 주소 고쳐 다시 보내기")
+    opener = page.get_by_role("link", name=f"{CUSTOMER} 답장 주소 고쳐 다시 보내기")
     opener.focus()
     page.keyboard.press("Enter")
     expect(page.get_by_role("textbox", name="받는 이 주소")).to_be_focused()
     page.keyboard.press("Escape")
-    expect(page.get_by_role("link", name="김고객 답장 주소 고쳐 다시 보내기")).to_be_focused()
+    expect(page.get_by_role("link", name=f"{CUSTOMER} 답장 주소 고쳐 다시 보내기")).to_be_focused()
 
 
-def test_result_without_spot_focuses_the_notice(
+@pytest.fixture
+def rejected(transactional_db: None) -> Generator[Seat]:
+    """메일 서비스가 받지 않아(Rejected) 실패한 답장 하나."""
+    who = seat("alpha")
+    with with_tenant(who.tenant):
+        FlowDef.objects.create(
+            key=KEY, name="견적 문의", source="mail", target="mail_reply", fields=FIELDS
+        )
+        FlowSettings.objects.create(
+            flow=KEY, inquiry_address=_inquiry(who), staff_addresses=[_staff(who)]
+        )
+        inbound.issue(KEY)
+    _confirm(who, _case(who, from_name="김고객"))
+    FakeFault.objects.create(kind="rejected")
+    _work()
+    assert (_write(who).status, _write(who).reply.rejected) == ("failed", True)
+    yield who
+
+
+def _fix_by_keyboard(page: Page, live_server: LiveServer, who: Seat, width: int, why: str) -> None:
+    """고치지 않은 주소로 보내면 칸이 열린 채 칸 오류(`why`)가 칸의 설명, 초점은 그 칸 — 문서
+    처음이 아니다. 고친 주소로 보내면 초점은 그 줄 제목(받는 이), 결과 알림이 그 설명."""
+    page.set_viewport_size({"width": width, "height": 844})
+    page.context.add_cookies(
+        [{"name": "sessionid", "value": who.client.cookies["sessionid"].value,
+          "url": live_server.url}]
+    )  # fmt: skip
+    page.goto(who.url(f"w/{KEY}/writes/"))
+    page.get_by_role("link", name=f"{CUSTOMER} 답장 주소 고쳐 다시 보내기").focus()
+    page.keyboard.press("Enter")
+    field = page.get_by_role("textbox", name="받는 이 주소")
+    expect(field).to_be_focused()
+    page.keyboard.press("Enter")  # 고치지 않은 주소 그대로
+    expect(field).to_be_focused()
+    expect(field).to_have_accessible_description(re.compile(why))
+    field.fill(NEW)
+    page.keyboard.press("Enter")
+    row = page.get_by_text(f"받는 이 {NEW}", exact=True)
+    expect(row).to_be_focused()
+    expect(row).to_have_accessible_description(
+        re.compile(f"{NEW} 답장을 보낼 차례에 다시 넣었습니다")
+    )
+    assert page.evaluate("document.documentElement.scrollWidth") <= width
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+def test_keyboard_fix_refused_keeps_field_then_result_describes_row(
+    page: Page, live_server: LiveServer, bounced: Seat, width: int
+) -> None:
+    """반송 줄(#193): 막힌 주소 그대로면 칸 오류, 고친 주소면 그 줄로."""
+    _fix_by_keyboard(page, live_server, bounced, width, "막힌 주소")
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+def test_rejected_row_fixes_address_like_bounce(
+    page: Page, live_server: LiveServer, rejected: Seat, width: int
+) -> None:
+    """받지 않아 실패한 줄에도 이유와 [주소 고쳐 다시 보내기][직접 보냄], 같은 주소는 칸 오류로
+    막힌다(#194)."""
+    page.context.add_cookies(
+        [{"name": "sessionid", "value": rejected.client.cookies["sessionid"].value,
+          "url": live_server.url}]
+    )  # fmt: skip
+    page.goto(rejected.url(f"w/{KEY}/writes/"))
+    expect(page.get_by_text("받는 이 주소를 받지 않음")).to_be_visible()
+    expect(page.get_by_role("button", name=f"{CUSTOMER} 답장 직접 보냄으로 표시")).to_be_visible()
+    _fix_by_keyboard(page, live_server, rejected, width, "받지 않은 주소")
+
+
+def test_mark_sent_focuses_row_with_result_as_description(
     page: Page, live_server: LiveServer, bounced: Seat
 ) -> None:
-    """화면이 초점 자리를 정하지 않은 동작(직접 보냄 표시) 뒤엔 결과 알림 자체로 — 문서 처음이
-    아니다(#172)."""
+    """직접 보냄 표시 뒤 초점은 그 줄 제목, 결과 알림은 그 설명(#193 — 문서 처음이 아니다)."""
     page.context.add_cookies(
         [{"name": "sessionid", "value": bounced.client.cookies["sessionid"].value,
           "url": live_server.url}]
     )  # fmt: skip
     page.goto(bounced.url(f"w/{KEY}/writes/"))
-    page.get_by_role("button", name="김고객 답장 직접 보냄으로 표시").focus()
+    page.get_by_role("button", name=f"{CUSTOMER} 답장 직접 보냄으로 표시").focus()
     page.keyboard.press("Enter")
-    notice = page.get_by_role("status", name=re.compile("김고객 직접 보냄으로 표시했습니다"))
-    expect(notice).to_be_focused()
+    row = page.get_by_text(f"받는 이 {CUSTOMER}", exact=True)
+    expect(row).to_be_focused()
+    # 결과 알림 뒤로 그 줄의 확인한 때·나간 때가 이어 읽힌다(#196)
+    expect(row).to_have_accessible_description(
+        re.compile(rf"{re.escape(CUSTOMER)} 직접 보냄으로 표시했습니다\. 확인 {AT} .+ · 나감 {AT}$")
+    )
 
 
 @pytest.fixture

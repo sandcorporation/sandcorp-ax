@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from django import forms
 from django.db import transaction
@@ -23,7 +23,6 @@ from connector.models import Job, Write
 from intake import ai, card_hooks, confirming, flows, mail_settings, report, services, shell
 from intake.config_flow import ConfigFlow
 from intake.models import FlowSettings, Handoff, MailHead, Message, Paste
-from mailgate.reply import CUT_REASON
 
 
 class PasteForm(forms.Form):
@@ -226,12 +225,20 @@ def _mail(flow: flows.Flow, message: Message) -> dict[str, object]:
     head = MailHead.objects.filter(paste_id=message.paste_id).first()
     if head is None:
         return {}
-    previous = ""
+    previous = later = ""
     if head.previous_id is not None:
         before = Message.objects.filter(paste__mail__pk=head.previous_id).first()
         if before is not None:
             previous = shell.case_url(before)
-    return {"mail": head, "previous_url": previous}
+    after = (
+        Message.objects.filter(paste__mail__previous_id=head.pk)
+        .select_related("paste")
+        .order_by("-paste__mail__received_at")
+        .first()
+    )
+    if after is not None:  # 앞 건으로 따라온 재답장 건으로 돌아가는 길(#193)
+        later = shell.case_url(after)
+    return {"mail": head, "previous_url": previous, "later_url": later}
 
 
 @member_page("intake.paste")
@@ -252,6 +259,7 @@ def case_page(request: HttpRequest, slug: str, flow: str, message_id: str) -> Ht
         .first()
     )
     context = shell.context(request, "inbox", "건 보기") | {
+        "crumb_section_url": shell.flow_url("inbox", chosen),
         "m": message,
         "no": message.position + 1,
         "name": chosen.title(card),
@@ -331,11 +339,12 @@ def _reply_step(request: HttpRequest, message: Message, action: str) -> HttpResp
     """쓰기 상태 화면의 답장 단추 — 다시 보내기·주소 고쳐 다시 보내기·직접 보냄(표시)."""
     assert request.user.is_authenticated
     admin = shell.can(request, ADMIN_SCOPE)
+    fixing = "to" in request.POST  # 「주소 고쳐 다시 보내기」 칸에서 보냈다
     try:
         if action == "reply_mark":
-            replies.mark_sent(message.pk, request.user, admin=admin)
+            write = replies.mark_sent(message.pk, request.user, admin=admin)
         else:
-            replies.resend(
+            write = replies.resend(
                 message.pk,
                 request.user,
                 to=request.POST.get("to", ""),
@@ -343,8 +352,12 @@ def _reply_step(request: HttpRequest, message: Message, action: str) -> HttpResp
                 sure=request.POST.get("sure") == "1",
             )
     except replies.Refused as e:
+        if fixing:  # 칸을 연 채 그 칸의 오류로 — 초점도 그 칸(#193)
+            fix = Fix(message.pk, request.POST.get("to", ""), str(e))
+            return _writes_page(request, status=409, fix=fix)
         return _writes_page(request, status=409, notice=str(e))
-    shell.notify(request, f"{flows.label_of(message)} {REPLY_DONE[action]}")
+    # 결과는 그 줄 제목(받는 이)의 설명으로 읽힌다(#193).
+    shell.notify(request, f"{write.reply.to} {REPLY_DONE[action]}", focus=f"w-{message.pk}")
     return HttpResponseRedirect(shell.flow_url("writes", request.ax_flow), status=303)  # type: ignore[attr-defined]
 
 
@@ -401,6 +414,15 @@ def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
     return HttpResponseRedirect(back, status=303)
 
 
+@dataclass(frozen=True)
+class Fix:
+    """거절된 「주소 고쳐 다시 보내기」 — 그 줄의 칸을 연 채 넣은 주소와 칸 오류로 다시 그린다."""
+
+    message_id: str
+    to: str
+    error: str
+
+
 @dataclass
 class WriteRow:
     write: Write
@@ -412,6 +434,18 @@ class WriteRow:
     reason: str
     acts: frozenset[str] = frozenset()  # 메일 답장 단추(`_reply_acts`)
     sender: str = ""  # 메일 답장의 보낸 계정(판에 적힌 길)
+    was: str = ""  # 메일 답장 주소를 고쳤으면 고치기 전 주소(확인한 건의 고객 메일)
+    sent_at: datetime | None = None  # 메일 답장이 실제로 나간 때(#196)
+
+    @property
+    def decided(self) -> str:
+        """확인한 때 — 오늘이면 시각, 아니면 날짜와 시각."""
+        return _when(self.write.message.decided_at)
+
+    @property
+    def sent(self) -> str:
+        """답장이 나간 때 — 확인한 때와 같은 꼴(#196). 안 나갔으면 빈 값."""
+        return _when(self.sent_at) if self.sent_at else ""
 
     @property
     def sender_label(self) -> str:
@@ -419,9 +453,24 @@ class WriteRow:
         return SENDER_LABELS.get(self.state, "보낸 계정")
 
     @property
+    def spot(self) -> str:
+        """동작 뒤 초점 자리 이름(`shell.notify(focus=...)`) — 이 줄 제목."""
+        return f"w-{self.write.message_id}"
+
+    @property
     def can_act(self) -> bool:
         excel = self.write.target == Write.Target.EXCEL
         return excel and self.state in ("failed", "mismatch", "waiting")
+
+
+def _when(at: datetime | None) -> str:
+    """줄의 때 — 오늘이면 「H:i」, 아니면 「n월 j일 H:i」."""
+    if at is None:
+        return ""
+    local = timezone.localtime(at)
+    if local.date() == timezone.localdate(now()):
+        return f"{local:%H:%M}"
+    return f"{local.month}월 {local.day}일 {local:%H:%M}"
 
 
 # 쓰기 상태 순서: 손쓸 것부터.
@@ -456,24 +505,24 @@ SENDER_LABELS = {
 
 
 def _reply_reason(write: Write) -> str:
+    """답장 줄의 작은 글씨 이유 — 받는 이는 줄 제목이라 되풀이하지 않는다(#192)."""
     reply = write.reply
     if write.status in (Write.Status.FAILED, Write.Status.BOUNCED, Write.Status.COMPLAINED):
-        return f"{reply.to} · {reply.reason or '메일 서비스가 보내지 못했습니다.'}"
-    if write.status == Write.Status.WAITING and reply.reason:
-        return f"받는 이 {reply.to} · {reply.reason}"
-    return f"받는 이 {reply.to}"
+        return reply.reason or "메일 서비스가 보내지 못했습니다."
+    if write.status == Write.Status.WAITING:
+        return reply.reason
+    return ""
 
 
 def _reply_acts(write: Write, admin: bool) -> frozenset[str]:
     """답장 줄의 단추: `fix` 주소 고쳐 다시 보내기, `mark` 직접 보냄(표시), `resend` 같은 주소로
     다시 보내기, `sure` 「두 번 갈 수 있습니다」 확인 뒤 다시 보내기."""
-    status = write.status
-    if status in (Write.Status.BOUNCED, Write.Status.COMPLAINED):
-        return frozenset({"fix", "mark"})
-    if status == Write.Status.FAILED and (
-        not write.reply.rejected or write.reply.reason == CUT_REASON
-    ):
-        return frozenset({"resend"})
+    status, reply = write.status, write.reply
+    state = replies.state_of(write)
+    if replies.needs_fixed_address(state, rejected=reply.rejected, reason=reply.reason):
+        return frozenset({"fix", "mark"})  # 반송·수신 거부·서비스가 받지 않은 실패(#194)
+    if status == Write.Status.FAILED:
+        return frozenset({"resend"})  # 일시 실패·「연결 끊음」
     if status == Write.Status.UNKNOWN and admin and replies.decided(write):
         return frozenset({"mark", "sure"})
     return frozenset()
@@ -510,7 +559,9 @@ def _changed(items: list[Write]) -> set[int]:
     return out
 
 
-def _writes_page(request: HttpRequest, status: int = 200, notice: str = "") -> HttpResponse:
+def _writes_page(
+    request: HttpRequest, status: int = 200, notice: str = "", fix: Fix | None = None
+) -> HttpResponse:
     flow = shell.flow_of(request)
     today = timezone.localdate(now())
     replying = isinstance(flow, ConfigFlow) and flow.replies
@@ -532,23 +583,18 @@ def _writes_page(request: HttpRequest, status: int = 200, notice: str = "") -> H
             continue
         label, tone = states[state]
         card = flows.Card(w.message, w.message.draft)
-        acts, sender = frozenset[str](), ""
+        name, acts, sender, was, sent_at = flow.title(card), frozenset[str](), "", "", None
         if replying:
             reply = w.reply
+            name = reply.to  # 줄 제목은 답장이 실제로 간(가려는) 받는 이 — 원문 보낸 이가 아니다
             acts = _reply_acts(w, admin)
             sender = mail_settings.reply_sender(reply.route, reply.account, reply.connection_id)
+            first = flow.reply(w.message)[0] if isinstance(flow, ConfigFlow) else ""
+            was = first if first and first.lower() != reply.to.lower() else ""
+            sent_at = reply.sent_at
+        summary = flow.summary(card)
         rows.append(
-            WriteRow(
-                w,
-                state,
-                label,
-                tone,
-                flow.title(card),
-                flow.summary(card),
-                _reason(w),
-                acts,
-                sender,
-            )
+            WriteRow(w, state, label, tone, name, summary, _reason(w), acts, sender, was, sent_at)
         )
     rows.sort(key=lambda r: order.index(r.state))
     stats = [
@@ -557,7 +603,8 @@ def _writes_page(request: HttpRequest, status: int = 200, notice: str = "") -> H
     context = shell.context(request, "writes") | {
         "rows": rows,
         "stats": stats,
-        "ask": request.GET.get("ask", ""),
+        "ask": fix.message_id if fix else request.GET.get("ask", ""),
+        "fix": fix,
         "back": request.GET.get("back", ""),  # 그만두기 뒤 초점이 돌아갈 줄(연 단추)
         "sheet": "메일 답장" if replying else flow.sheets.get(flow.write_sheet, flow.write_sheet),
         "notice": notice,
