@@ -102,6 +102,47 @@ def sections() -> list[Section]:
     return out
 
 
+@dataclass(frozen=True)
+class SavedRow:
+    header: str
+    column: str
+    field_label: str  # 맞추지 않은 열은 빈 글
+    source_label: str
+
+
+@dataclass(frozen=True)
+class Saved:
+    """확인했지만 머리 줄을 아직 읽지 않은 시트 — 보기만 한다."""
+
+    binding: SheetBinding
+    rows: list[SavedRow]
+
+    @property
+    def kind_label(self) -> str:
+        return KINDS[self.binding.kind]
+
+
+def saved() -> list[Saved]:
+    read = SheetHeader.objects.values_list("tab", flat=True)
+    found = SheetBinding.objects.filter(kind__in=KINDS, version__gt=0).exclude(tab__in=read)
+    order = list(KINDS)
+    out = []
+    for binding in sorted(found, key=lambda b: order.index(b.kind)):
+        labels = {f.name: f.label for f in FIELDS[binding.kind]}
+        maps = ColumnMap.objects.filter(kind=binding.kind, confirmed_at__isnull=False)
+        rows = [
+            SavedRow(
+                m.header or f"{m.column}열",
+                m.column,
+                labels.get(m.model_field, ""),
+                ColumnMap.Source(m.source).label if m.model_field else "",
+            )
+            for m in sorted(maps, key=lambda m: (len(m.column), m.column))
+        ]
+        out.append(Saved(binding, rows))
+    return out
+
+
 def _posted(data: Mapping[str, str]) -> list[tuple[str, int]]:
     """폼의 시트들 — (탭, 번호)."""
     out = []
@@ -375,6 +416,7 @@ def _render(
         shell.context(request, "ledger_map")
         | {
             "sections": shown,
+            "saved": saved(),
             "errors": errors or [],
             "error_title": error_title,
             "kinds": KINDS,

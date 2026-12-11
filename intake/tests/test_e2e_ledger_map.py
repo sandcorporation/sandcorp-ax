@@ -9,12 +9,13 @@ from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat, seat
-from axhelper.excel import FakeExcel
+from axhelper.excel import FakeExcel, SheetMap
 from axhelper.loop import Helper as HelperLoop
 from connector import mapping
 from connector.api import do_map
 from connector.fake_helper import LocalServer
 from connector.models import Helper, Job
+from connector.testing import bind
 from intake.tests.test_ledger_map import answer, read, suggest
 
 pytestmark = [pytest.mark.e2e, pytest.mark.timeout(3, func_only=True)]
@@ -110,3 +111,17 @@ def test_reread_shows_the_new_header_without_reloading(
     assert page.evaluate("window.notReloaded")
     with with_tenant(admin.tenant):
         assert Job.objects.count() == 1
+
+
+def test_confirmed_map_without_a_read_header_fits_a_narrow_screen(
+    page: Page, live_server: LiveServer, transactional_db: None
+) -> None:
+    who = seat("alpha", role="admin")
+    columns = {"name": "B", "phone": "C"}
+    bind(who.tenant, {"customers": SheetMap(tab="거래처", id_col="A", columns=columns)})
+    page.set_viewport_size({"width": 390, "height": 844})
+    _open(page, live_server, who)
+    expect(page.get_by_role("list", name="거래처 칸").get_by_role("listitem")).to_have_count(2)
+    assert page.evaluate("document.documentElement.scrollWidth - window.innerWidth") <= 0
+    page.get_by_role("button", name="머리 줄 읽기").click()
+    expect(page.get_by_text("머리 줄 읽기 대기 · 도우미 없음")).to_be_visible()

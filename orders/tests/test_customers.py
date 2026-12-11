@@ -295,4 +295,4 @@ def test_order_waiting_for_its_customer_is_counted_and_said(
 
 def _menu_writes(who: Seat) -> int:
     nav = who.client.get(who.url()).context["nav"]
-    return next(i.count for group in nav for i in group.items if i.key == "writes")
+    return next(int(i.count) for group in nav for i in group.items if i.key == "writes")
