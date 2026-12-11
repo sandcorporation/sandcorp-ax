@@ -85,8 +85,9 @@ def _blank_text(draft: parser.Draft, wanted: list[str]) -> str:
             rows.append("- 주문처(party): 메시지에 적힌 이름·전화·주소와 근거")
             continue
         what, _, index = name.partition(":")
-        raw = draft.lines[int(index)].raw
-        rows.append(f"- {index}줄 {'품목' if what == 'item' else '수량'}: {raw}")
+        line = draft.lines[int(index)]
+        said = line.item if what == "item" and line.item else line.raw
+        rows.append(f"- {index}줄 {'품목' if what == 'item' else '수량'}: {said}")
     return "\n".join(rows)
 
 
@@ -200,7 +201,7 @@ def shortlist(ref: parser.Reference, draft: parser.Draft, wanted: list[str]) -> 
         if what != "item":
             continue
         line = draft.lines[int(index)]
-        query = _grams(line.raw)
+        query = _grams(line.item or line.raw)
         scored = ((_score((p.name, *p.aliases), query), p.code) for p in ref.products)
         known = [code for code in line.item_cands if ref.product(code)]
         found = list(dict.fromkeys([*known, *_top(scored, PRODUCT_LIMIT)]))[:PRODUCT_LIMIT]
