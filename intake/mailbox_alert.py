@@ -97,20 +97,18 @@ def on_invalidated(sender: object, connection: MailConnection, reason: str, **_:
     tenant = connection.tenant
 
     def send() -> None:
-        sent = all(
-            [
-                mailing.send(
-                    SUBJECT,
-                    body,
-                    to,
-                    target_type="intake.mailboxalert",
-                    target_id=alert.pk,
-                    tenant_id=tenant.pk,
-                )
-                for body, to in mails
-            ]
-        )
-        if not sent:  # 다음 끊김에 다시 보낸다
+        results = [
+            mailing.send(
+                SUBJECT,
+                body,
+                to,
+                target_type="intake.mailboxalert",
+                target_id=alert.pk,
+                tenant_id=tenant.pk,
+            )
+            for body, to in mails
+        ]
+        if not any(results):  # 하나라도 갔으면 그 받는 이들이 다음 끊김에 또 받지 않게 둔다
             with with_tenant(tenant):
                 MailboxAlert.objects.filter(pk=alert.pk).update(mailed=False)
 

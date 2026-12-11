@@ -415,6 +415,35 @@ def test_scenario_10_11_revoked_mails_admins_once_then_same_account_only(
     assert alerts == [("invalid_grant", True), ("invalid_grant", False), ("consent_required", True)]
 
 
+def test_alert_counts_as_mailed_when_any_permission_group_got_it(
+    admin: Seat,
+    fakes: FakeProviders,
+    monkeypatch: pytest.MonkeyPatch,
+    django_capture_on_commit_callbacks: Callable[..., Any],
+) -> None:
+    """권한 묶음별로 보내다 하나만 못 갔어도 이미 받은 사람이 다음 끊김에 또 받지 않는다."""
+    from intake import mailbox_alert
+
+    connect(admin, fakes)
+    sent: list[list[str]] = []
+
+    def send(subject: str, body: str, to: list[str], **_: object) -> bool:
+        sent.append(list(to))
+        return len(sent) == 1  # 첫 묶음만 갔다
+
+    monkeypatch.setattr(
+        mailbox_alert,
+        "_recipients",
+        lambda: {"a@example.test": (True, True), "b@example.test": (False, False)},
+    )
+    monkeypatch.setattr(mailbox_alert.mailing, "send", send)
+    with django_capture_on_commit_callbacks(execute=True):
+        mailbox_alert.on_invalidated(None, line(admin), "invalid_grant")
+    assert len(sent) == 2
+    with with_tenant(admin.tenant):
+        assert list(MailboxAlert.objects.values_list("mailed", flat=True)) == [True]
+
+
 def _local(at: datetime) -> str:
     return f"{timezone.localtime(at):%-m월 %-d일 %H:%M}"
 
