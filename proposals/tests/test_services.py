@@ -137,7 +137,6 @@ def test_code_must_be_new_except_when_a_person_put_it_in_the_ledger(
             got = _do(second, Event.WRITE, code=taken)
             assert got == Rejected(Refusal.DUPLICATE_CODE, f"코드 {taken} 는 이미 있습니다")
         assert services.code_taken("C0001")
-        assert not services.code_taken("C0001", check_copy=False)
         assert not services.code_taken("C0003", first.pk)
         assert not services.code_taken("C0100")
         # 직접 넣음: 사본에 있는 코드는 되고, 다른 열린 제안의 코드는 안 된다.

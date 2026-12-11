@@ -182,13 +182,10 @@ def _in_open(code: str, proposal_id: str = "") -> bool:
     return others.exclude(pk=proposal_id).exists()
 
 
-def code_taken(code: str, proposal_id: str = "", *, check_copy: bool = True) -> bool:
-    """그 코드를 새 거래처에 못 쓰는가 — 사본에 있거나 다른 열린 제안이 기다린다.
-
-    「직접 넣음」·「코드 고치기」는 `check_copy=False`(사본에 있는 것이 정상이다).
-    """
+def code_taken(code: str, proposal_id: str = "") -> bool:
+    """그 코드를 새 거래처에 못 쓰는가 — 사본에 있거나 다른 열린 제안이 기다린다."""
     code = code.strip()
-    return (check_copy and _in_copy(code)) or _in_open(code, proposal_id)
+    return _in_copy(code) or _in_open(code, proposal_id)
 
 
 def propose_code() -> str:
