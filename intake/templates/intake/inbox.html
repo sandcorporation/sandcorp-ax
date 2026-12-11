@@ -1,7 +1,7 @@
 {% extends "web/app.html" %}
 {% load ax intake_tags %}
 {% block main %}
-<div class="sc-page-head ax-head"><h1 class="sc-page-head-title">확인할 건</h1><dl class="ax-stats ax-head-stats" role="group" aria-label="현황"><div class="ax-stat"><dt class="ax-stat-label">남음</dt><dd class="ax-stat-value">{{ left }}</dd></div><div class="ax-stat{% if held %} ax-stat--warn{% endif %}"><dt class="ax-stat-label">보류</dt><dd class="ax-stat-value">{{ held }}</dd></div><div class="ax-stat"><dt class="ax-stat-label">건당</dt><dd class="ax-stat-value">{{ median|seconds }}</dd></div></dl></div>
+<div class="sc-page-head ax-head"><h1 class="sc-page-head-title">확인할 건</h1><dl class="ax-stats ax-head-stats" role="group" aria-label="현황"><div class="ax-stat"><dt class="ax-stat-label">남음</dt><dd class="ax-stat-value">{{ pending }}</dd></div><div class="ax-stat{% if held %} ax-stat--warn{% endif %}"><dt class="ax-stat-label">보류</dt><dd class="ax-stat-value">{{ held }}</dd></div><div class="ax-stat"><dt class="ax-stat-label">건당</dt><dd class="ax-stat-value">{{ median|seconds }}</dd></div></dl></div>
 {% if notice %}<div role="alert" tabindex="-1" autofocus class="sc-alert sc-alert--error ax-alert">{% include "web/_icon.html" with name="warn" %}<span>{{ notice }}</span></div>{% endif %}
 {% if flow.enabled %}<form method="post" action="{{ inbox_url }}" class="sc-panel ax-paste" aria-labelledby="paste-l">
 {% csrf_token %}
@@ -47,7 +47,15 @@
 </nav>
 
 <section class="sc-panel ax-detail" aria-labelledby="dt-h">
-{% if not current %}
+{% if dropped_view %}
+<div class="sc-panel-section ax-dt-head">
+<h2 id="dt-h" class="ax-dt-title" tabindex="-1"><span class="ax-muted" style="font-size: 0.8125rem; font-weight: 500; margin-right: 6px"><span class="ax-mono">{{ dropped_view.no }}</span>번</span> {{ dropped_view.name }}</h2>
+<span class="sc-badge sc-badge--neutral">버림</span>
+</div>
+<div class="sc-panel-section ax-dt-body">
+<figure class="ax-src" style="margin: 0"><figcaption class="ax-pane-h"><span class="sc-field-label">원문</span></figcaption><blockquote class="ax-raw" style="margin: 0">{{ dropped_view.message.text|default:"보관 기간이 지나 내용을 지웠습니다" }}</blockquote></figure>
+</div>
+{% elif not current %}
 <div class="sc-panel-section" style="align-items: flex-start">
 <h2 id="dt-h" class="ax-dt-title" tabindex="-1"{% if toast.focus and not left %} data-focus{% endif %}>확인할 {{ flow_def.noun }}이 없습니다</h2>
 <a class="sc-btn sc-btn--secondary sc-btn--sm" href="{{ writes_url }}">{{ flow_def.writes_label }} 보기</a>

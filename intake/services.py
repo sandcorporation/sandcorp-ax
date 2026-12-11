@@ -165,7 +165,7 @@ def hold(message_id: str, by: AbstractBaseUser) -> None:
     title = flow.title(flows.Card(message, message.draft))  # 목록 줄 제목과 같은 규칙
     note = flows.HandoffNote(
         Handoff.HELD,
-        "" if title == flows.NO_SENDER else title,
+        "" if title in flows.UNNAMED else title,
         flow.headline(message),
         "확인 전에 보류",
     )

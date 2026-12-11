@@ -23,6 +23,7 @@ from connector.models import Job, Write
 from intake import ai, card_hooks, confirming, flows, mail_settings, report, services, shell
 from intake.config_flow import ConfigFlow
 from intake.models import FlowSettings, Handoff, MailHead, Message, Paste
+from intake.slack_card import PURGED
 
 
 class PasteForm(forms.Form):
@@ -165,7 +166,11 @@ def _page(
     wanted = failed.message.pk if failed else at or request.GET.get("m")
     groups = _groups(flow, failed, ai_status, wanted)
     rows = [r for g in groups for r in g.rows]
+    held = sum(1 for r in rows if r.card.message.state == Message.State.HELD)
     current = _selected(groups, wanted)
+    dropped = next((x for g in groups for x in g.dropped if x.message.pk == wanted), None)
+    if dropped:  # 버린 건의 주소로 왔다 — 다른 건을 대신 보이지 않는다
+        current = None
     today = timezone.localdate(now())
     pasted = Paste.objects.filter(flow=flow.key, source=Paste.Source.PASTE)
     mailed = Paste.objects.filter(flow=flow.key, source=Paste.Source.MAIL, pasted_at__date=today)
@@ -176,12 +181,18 @@ def _page(
         "groups": groups,
         "current": current,
         "left": len(rows),
-        "held": sum(1 for r in rows if r.card.message.state == Message.State.HELD),
-        "median": services.median_seconds_per_message(),
+        "held": held,
+        "dropped_view": dropped,
+        "median": services.median_seconds_per_message(Paste.objects.filter(flow=flow.key)),
+        "pending": len(rows) - held,
         "failed": failed,
         "kinds": flow.kinds,
+        # 목록에서 연 건·주소(`?m=`)로 곧장 연 건은 제목에 초점
         "from_list": not failed
-        and request.GET.get("from") == "list",  # 목록에서 연 건은 제목에 초점
+        and (
+            request.GET.get("from") == "list"
+            or (current is not None and current.card.message.pk == request.GET.get("m"))
+        ),
         "last_paste": last,
         "today_pastes": pasted.filter(pasted_at__date=today).count(),
         "today_mails": mailed.count(),
@@ -270,6 +281,7 @@ def case_page(request: HttpRequest, slug: str, flow: str, message_id: str) -> Ht
         "m": message,
         "no": message.position + 1,
         "name": chosen.title(card),
+        "purged": PURGED,
         "write": write,
         "reply": getattr(write, "reply", None) if write else None,
         **_mail(chosen, message),
@@ -304,6 +316,12 @@ def inbox(request: HttpRequest, slug: str, flow: str = "") -> HttpResponse:
     chosen = _choose(request, flow)
     if chosen is None:
         return _none_enabled(request, status=409 if request.method == "POST" else 200)
+    if request.method == "GET" and (wanted := request.GET.get("m")):
+        done = Message.objects.filter(
+            pk=wanted, paste__flow=chosen.key, state=Message.State.CONFIRMED
+        ).first()
+        if done is not None:  # 확인한 건은 건 읽기로 — 다른 건이 대신 뜨지 않게
+            return HttpResponseRedirect(shell.case_url(done, chosen))
     form = PasteForm(request.POST or None)
     if request.method == "POST" and not FlowSettings.current(chosen.key).enabled:
         return _page(request, PasteForm(), status=409, notice="흐름이 꺼져 있습니다.")

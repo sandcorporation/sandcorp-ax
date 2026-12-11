@@ -124,6 +124,9 @@ class AiAsk:
 
 
 NO_SENDER = "보낸 사람 없음"
+NO_CUSTOMER = "고객 메일 없음"  # 직원이 전달한 문의 건에 고객 메일을 아직 안 넣었을 때
+PURGED_NAME = "지운 건"  # 보관 기한이 지나 원문을 비운 건
+UNNAMED = (NO_SENDER, NO_CUSTOMER, PURGED_NAME)  # 「누구 건」 이름이 아닌 것들
 
 
 class Flow:
@@ -257,6 +260,8 @@ class Flow:
 
     def title(self, card: Card) -> str:
         """확인할 건 줄·쓰기 상태 줄의 제목(누구 건인가)."""
+        if not card.message.text:
+            return PURGED_NAME
         return self.sender(card) or NO_SENDER
 
     def sender(self, card: Card) -> str:
@@ -280,7 +285,7 @@ class Flow:
     def customer(self, card: Card) -> str:
         """누구 건인가(거래처). 모르면 빈 글 — 카드가 「거래처 미정」으로 보인다."""
         title = self.title(card)
-        return "" if title == NO_SENDER else title
+        return "" if title in UNNAMED else title
 
     def flags(self, card: Card) -> list[Flag]:
         draft = card.draft if isinstance(card.draft, Mapping) else {}

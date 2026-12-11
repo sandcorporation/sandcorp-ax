@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
@@ -62,6 +63,9 @@ class ConfigFlow(flows.Flow):
     def __init__(self, spec: Mapping[str, Any]) -> None:
         self.spec = dict(spec)
         self.key = str(spec["key"])
+        # 묶음 코드 앞자리가 업무끼리(주문 흐름의 「B」와도) 겹치지 않게 업무 키 앞 네 글자로 한다
+        code = re.sub(r"[^A-Z0-9]", "", self.key.upper())[:4] or "X"
+        self.batch_prefix = f"{code}X" if code == "B" else code
         self.label = str(spec["name"])
         self.fields = tuple(_field(f) for f in spec.get("fields") or ())
         kind = self.kind_field
@@ -116,8 +120,7 @@ class ConfigFlow(flows.Flow):
         draft = card.message.draft if isinstance(card.message.draft, Mapping) else {}
         if self.replies and draft.get("manual"):
             to, _ = self.reply(card.message)
-            if to:
-                return to
+            return to or flows.NO_CUSTOMER
         return super().title(card)
 
     def sender_fields(self, name: str, mail: str) -> dict[str, str]:
