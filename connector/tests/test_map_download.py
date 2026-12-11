@@ -15,6 +15,7 @@ from sandcorp_kit.core.ops import system_principal
 from accounts.testing import Seat
 from axhelper.excel import FakeExcel, SheetMap
 from axhelper.loop import Helper
+from axhelper.server import ServerError
 from connector import clients, jobs, snapshots
 from connector.fake_helper import LocalServer
 from connector.models import ColumnMap, Job, SheetBinding
@@ -173,5 +174,64 @@ def test_rejected_sheet_does_not_stop_the_others_and_is_retried(
         assert list(job.result["rejected"]) == ["products"]
 
     bind(a.tenant, {"products": PRODUCTS})  # 맞춤이 생기면 다음 바퀴에 들어간다
+    helper.tick()
     assert set(helper.send_snapshots()) == {"customers", "products"}
     assert helper.rejected == {}
+
+
+class _Spy(LocalServer):
+    """사본 요청마다 (시트, 본문을 실었나)를 적는다. `down` 이면 사본에 503."""
+
+    def __init__(self, tenant: Any) -> None:
+        super().__init__(tenant)
+        self.snapshots: list[tuple[str, bool]] = []
+        self.down = False
+
+    def post(self, path: str, data: dict[str, Any], *, compress: bool = False) -> Any:
+        if path.startswith("snapshot/"):
+            self.snapshots.append((path.removeprefix("snapshot/"), "rows" in data))
+            if self.down:
+                raise ServerError(503, b"down")
+        return super().post(path, data, compress=compress)
+
+
+def _round(helper: Helper, server: _Spy) -> list[tuple[str, bool]]:
+    """운영 루프 한 바퀴에 나간 사본 요청."""
+    server.snapshots.clear()
+    helper.tick()
+    helper.send_snapshots()
+    return sorted(server.snapshots)
+
+
+def test_rejected_body_is_not_sent_again_until_the_book_or_the_map_changes(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    a, _ = two_tenants
+    bind(a.tenant, {"customers": CUSTOMERS})  # 품목은 맞춤이 없어 거절된다
+    server, excel = _Spy(a.tenant), _book()
+    helper = Helper(server, excel, {"products": PRODUCTS, "customers": CUSTOMERS})
+    assert _round(helper, server) == [("customers", True), ("products", True)]
+    for _ in range(2):  # 같은 내용이면 거절된 시트는 아무것도 보내지 않는다
+        assert _round(helper, server) == [("customers", False)]
+    assert list(helper.rejected) == ["products"]
+
+    excel.book["품목"][2]["B"] = "유기질비료"  # 내용이 바뀌면 한 번 더
+    assert _round(helper, server) == [("customers", False), ("products", True)]
+    assert _round(helper, server) == [("customers", False)]
+
+    bind(a.tenant, {"products": PRODUCTS})  # 맞춤 판이 오르면 본문을 다시 보낸다
+    assert _round(helper, server) == [("customers", True), ("products", True)]
+    assert helper.rejected == {}
+
+
+def test_body_the_server_could_not_take_is_sent_again(two_tenants: tuple[Seat, Seat]) -> None:
+    a, _ = two_tenants
+    bind(a.tenant, {"customers": CUSTOMERS})
+    server = _Spy(a.tenant)
+    helper = Helper(server, _book(), {"customers": CUSTOMERS})
+    server.down = True
+    for _ in range(2):  # 서버 사정(5xx)은 내용 거절이 아니다
+        assert _round(helper, server) == [("customers", True)]
+    server.down = False
+    assert _round(helper, server) == [("customers", True)]
+    assert _copied_name(a) == "박말순"

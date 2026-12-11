@@ -4,7 +4,9 @@
 설정 파일 값을 종류별로 덮고, 맞춤에 없는 종류는 설정 파일 값을 쓴다. `fill_ids` 는 맞춤에 없어
 설정 파일 값, 설정에 없는 종류면 주문장부(`orders`)만 켠다. 사본은 최신 맞춤으로 읽고, 쓰기
 일감은 일감에 실린 맞춤(`map`, 없으면 설정 파일 값)으로 쓴다. 사본은 시트마다 따로 보내며,
-서버가 거절한 시트는 까닭을 `rejected` 와 로그에 남기고 다음 바퀴에 다시 보낸다.
+서버가 거절한 시트는 까닭을 `rejected` 와 로그에 남긴다. 내용 때문에 거절된 본문(`REFUSED`)은
+엑셀 내용이나 맞춤 판이 바뀌거나 「지금 읽기」를 받기 전까지 그 시트를 보내지 않고, 그 밖의
+실패는 다음 바퀴에 다시 보낸다.
 
 머리 줄 일감(`header`): 모든 탭(또는 일감이 짚은 탭 하나)의 머리 줄을 결과로 보낸다. 줄 번호는
 일감의 것, 없으면 맞춤의 것, 그것도 없으면 `pick_header_row`. 탭 이름·줄 번호·머리 값만 보낸다.
@@ -46,6 +48,7 @@ from axhelper.server import Poster, ServerError
 log = logging.getLogger("axhelper")
 
 POLL_SECONDS = 5
+REFUSED = (400, 413, 422)  # 같은 본문을 다시 보내도 같은 답이 오는 상태
 _B32 = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 
@@ -84,6 +87,7 @@ class Helper:
     excel: ExcelPort
     sheets: dict[str, SheetMap]  # 설정 파일 값: 시트 이름(customers·products·orders) → 읽고 쓰는 법
     sent: dict[str, str] = field(default_factory=dict)  # 시트 → 마지막으로 보낸 해시
+    refused: dict[str, str] = field(default_factory=dict)  # 시트 → 본문째 거절된 해시
     seen: dict[tuple[str, int], Any] = field(default_factory=dict)  # 지난 바퀴의 손 줄 값
     mapped: dict[str, SheetMap] = field(default_factory=dict)  # 서버에서 받은 맞춤
     map_version: int | None = None  # 받은 맞춤의 판(None 은 아직 안 받음)
@@ -100,11 +104,15 @@ class Helper:
         got = self.server.get("map")
         self.mapped = {n: self._sheet_map(n, spec) for n, spec in got["sheets"].items()}
         if got["version"] != self.map_version:
-            self.sent.clear()  # 판이 바뀌면 모든 시트의 본문을 다시 보낸다
+            self._forget_sent()  # 판이 바뀌면 모든 시트의 본문을 다시 보낸다
             self.rejected.clear()
         self.map_version = got["version"]
 
     # ── 사본 ──
+
+    def _forget_sent(self) -> None:
+        self.sent.clear()
+        self.refused.clear()
 
     def _fill_ids(self, sheet: SheetMap, rows: list[Row]) -> list[Row]:
         """id 칸이 빈 줄에 id 를 채운다. 맨 아랫줄과 지난 바퀴 뒤 바뀐 줄은 입력 중일 수 있어
@@ -133,6 +141,8 @@ class Helper:
             if sheet.fill_ids:
                 rows = self._fill_ids(sheet, rows)
             h = digest(rows)
+            if self.refused.get(name) == h:
+                continue
             body: dict[str, Any] = {"digest": h}
             if self.sent.get(name) != h:
                 body["rows"] = [{"row": r.row, "id": r.id, "values": r.values} for r in rows]
@@ -141,12 +151,15 @@ class Helper:
             except ServerError as e:
                 if e.status in (401, 403):  # 자격 문제 — 어느 시트도 못 보낸다
                     raise
-                self.sent.pop(name, None)  # 다음 바퀴에 본문부터 다시
+                self.sent.pop(name, None)  # 다음에 보낼 때는 본문부터
+                if "rows" in body and e.status in REFUSED:
+                    self.refused[name] = h
                 if self.rejected.get(name) != e.reason:  # 같은 까닭은 한 번만 적는다
                     log.warning("시트 %s 사본이 거절됐다 — %s", name, e.reason)
                 self.rejected[name] = e.reason
                 continue
             self.sent[name] = h
+            self.refused.pop(name, None)
             self.rejected.pop(name, None)
         return out
 
@@ -259,7 +272,7 @@ class Helper:
             for job in jobs:
                 done: tuple[str, dict[str, Any]] | None
                 if job["kind"] == "read":
-                    self.sent.clear()  # 「지금 읽기」는 본문을 다시 보낸다
+                    self._forget_sent()  # 「지금 읽기」는 본문을 다시 보낸다
                     done = self._read()
                 elif job["kind"] == "header":
                     done = self._headers(job["payload"])
