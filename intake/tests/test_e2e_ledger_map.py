@@ -39,20 +39,20 @@ def _open(page: Page, live_server: LiveServer, who: Seat) -> None:
 
 def test_candidates_then_confirm(page: Page, live_server: LiveServer, admin: Seat) -> None:
     _open(page, live_server, admin)
-    expect(page.get_by_text("맞춤 없음 · 제안 판 1 확인 전")).to_be_visible()
+    expect(page.get_by_text("맞춤 없음 · 확인하면 판 1")).to_be_visible()
     expect(page.get_by_label("종류")).to_have_value("customers")
     expect(page.get_by_label("머리 줄 번호")).to_have_value("1")
-    phone = page.get_by_role("combobox", name="전화번호 모형 칸")
+    phone = page.get_by_role("combobox", name="전화번호 앱 칸")
     expect(phone).to_have_value("phone")
     expect(page.get_by_text("AI 제안", exact=True)).to_have_count(2)
 
     # Tab 순서 = 표 순서
-    page.get_by_role("combobox", name="거래처코드 모형 칸").focus()
+    page.get_by_role("combobox", name="거래처코드 앱 칸").focus()
     for head in ("상호", "전화번호", "메모"):
         page.keyboard.press("Tab")
-        expect(page.get_by_role("combobox", name=f"{head} 모형 칸")).to_be_focused()
+        expect(page.get_by_role("combobox", name=f"{head} 앱 칸")).to_be_focused()
 
-    page.get_by_role("combobox", name="메모 모형 칸").select_option("address")
+    page.get_by_role("combobox", name="메모 앱 칸").select_option("address")
     expect(page.get_by_text("관리자", exact=True).last).to_be_visible()
     page.get_by_role("button", name="확인").click()
     expect(page.get_by_role("status").filter(has_text="판 1 확인됨")).to_be_visible()
@@ -68,7 +68,7 @@ def test_candidates_then_confirm(page: Page, live_server: LiveServer, admin: Sea
 def test_extra_column_and_role(page: Page, live_server: LiveServer, admin: Seat) -> None:
     page.set_viewport_size({"width": 390, "height": 844})
     _open(page, live_server, admin)
-    field = page.get_by_role("combobox", name="메모 모형 칸")
+    field = page.get_by_role("combobox", name="메모 앱 칸")
     role = page.get_by_role("combobox", name="메모 역할")
     expect(role).to_be_disabled()
     field.select_option("extra")
@@ -98,7 +98,7 @@ def test_narrow_screen_and_reread(page: Page, live_server: LiveServer, admin: Se
     page.set_viewport_size({"width": 390, "height": 844})
     _open(page, live_server, admin)
     row = page.get_by_role("list", name="거래처 칸").get_by_role("listitem").nth(1)
-    head, pick = row.get_by_text("상호").first, row.get_by_role("combobox", name="상호 모형 칸")
+    head, pick = row.get_by_text("상호").first, row.get_by_role("combobox", name="상호 앱 칸")
     expect(pick).to_be_visible()
     head_box, pick_box = head.bounding_box(), pick.bounding_box()
     assert head_box and pick_box and pick_box["y"] >= head_box["y"] + head_box["height"]
@@ -111,9 +111,9 @@ def test_narrow_screen_and_reread(page: Page, live_server: LiveServer, admin: Se
     with with_tenant(admin.tenant):
         assert {"tab": "거래처", "header_row": 2} in [j.payload for j in Job.objects.all()]
 
-    # 종류를 바꾸면 그 종류의 모형 칸으로 바뀌고 고른 것이 비워진다
+    # 종류를 바꾸면 그 종류의 앱 칸으로 바뀌고 고른 것이 비워진다
     page.get_by_label("종류").select_option("products")
-    expect(page.get_by_role("combobox", name="상호 모형 칸")).to_have_value("")
+    expect(page.get_by_role("combobox", name="상호 앱 칸")).to_have_value("")
 
 
 def test_reread_shows_the_new_header_without_reloading(
@@ -123,7 +123,7 @@ def test_reread_shows_the_new_header_without_reloading(
         Helper.objects.create(seen_at=now())
     page.clock.install()  # 되묻는 간격은 시계를 당겨 넘긴다
     _open(page, live_server, admin)
-    page.get_by_role("combobox", name="메모 모형 칸").select_option("address")
+    page.get_by_role("combobox", name="메모 앱 칸").select_option("address")
     page.get_by_role("button", name="머리 줄 다시 읽기").click()
     expect(page.get_by_text("머리 줄 읽기 일감 보냄 · 도우미 대기")).to_be_visible()
     page.evaluate("window.notReloaded = true")
@@ -134,9 +134,9 @@ def test_reread_shows_the_new_header_without_reloading(
     HelperLoop(LocalServer(admin.tenant), excel, {}).tick()
     page.clock.run_for(1000)
 
-    expect(page.get_by_role("combobox", name="가게 이름 모형 칸")).to_be_visible()
+    expect(page.get_by_role("combobox", name="가게 이름 앱 칸")).to_be_visible()
     expect(page.locator("[data-say]")).to_have_text("머리 줄을 읽었습니다")
-    expect(page.get_by_role("combobox", name="메모 모형 칸")).to_have_value("address")
+    expect(page.get_by_role("combobox", name="메모 앱 칸")).to_have_value("address")
     assert page.evaluate("window.notReloaded")
     with with_tenant(admin.tenant):
         assert Job.objects.count() == 1

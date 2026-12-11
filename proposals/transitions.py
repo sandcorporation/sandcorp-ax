@@ -27,6 +27,11 @@ class State(StrEnum):
     def label(self) -> str:
         return _STATE_LABELS[self]
 
+    @property
+    def hint(self) -> str:
+        """뜻이 바로 안 읽히는 단계의 짧은 풀이(툴팁). 나머지는 빈 글."""
+        return _STATE_HINTS.get(self, "")
+
 
 _STATE_LABELS = {
     State.PROPOSED: "제안됨",
@@ -38,6 +43,7 @@ _STATE_LABELS = {
     State.MATCHED: "맞춤 끝",
     State.DISCARDED: "버림",
 }
+_STATE_HINTS = {State.AWAITING_COPY: "엑셀에 쓴 줄이 다음 장부 읽기에 보이기를 기다리는 중"}
 TERMINAL = frozenset({State.APPLIED, State.MATCHED, State.DISCARDED})
 OPEN = tuple(s for s in State if s not in TERMINAL)
 

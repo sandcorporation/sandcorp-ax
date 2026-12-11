@@ -153,6 +153,9 @@ def test_waiting_code_can_be_fixed(two_tenants: tuple[Seat, Seat]) -> None:
     page = _screen(a)
     assert _rows(page) == ["들녘농원 거래처 쓰기, 사본 대기"]
     assert _buttons(page) == ["코드 고치기", "버리기"] and "시한 " in page
+    assert (
+        'title="엑셀에 쓴 줄이 다음 장부 읽기에 보이기를 기다리는 중"' in page
+    )  # 뜻 풀이(#227-35)
 
     with with_tenant(a.tenant):  # 다른 열린 제안이 C200 을 기다린다
         CustomerProposal.objects.create(name_key="다른손님", state="draft", waiting_code="C200")
