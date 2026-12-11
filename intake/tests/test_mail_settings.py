@@ -17,7 +17,7 @@ from intake.mailbox_link import Connection
 from intake.models import FlowDef, FlowSettings
 from intake.tests.slack_fake import FakeSlack
 from mailgate import inbound
-from mailgate.models import FilteredMail, InboundAddress
+from mailgate.models import FilteredMail, ForwardingConfirmation, InboundAddress
 from mailgate.triage import Reason
 
 PAGE = "settings/flow/"
@@ -88,7 +88,8 @@ def test_scenario_2_inquiry_then_on_with_copy(admin: Seat) -> None:
     assert '<h2 id="ml-quote_mail-h" class="sc-panel-title">견적 문의</h2>' in body
     copy = f'data-copy="{addr}" aria-label="받는 주소 복사" aria-describedby="ml-{KEY}-addr-m">'
     assert copy in body
-    assert f'id="ml-{KEY}-addr-m">문의 주소로 온 메일을 이 주소로 자동 전달</p>' in body  # #128
+    assert f'id="ml-{KEY}-addr-m">{mail_settings.FORWARD_HINT}</p>' in body  # #128·#190
+    assert f'id="ml-{KEY}-fwd">{mail_settings.NOT_FORWARDED}</p>' in body
     assert '<span class="sc-badge sc-badge--neutral">꺼짐</span>' in body
     assert "reply@example.test" in body and "500통" in body and "90일" in body
 
@@ -112,9 +113,28 @@ def test_scenario_2_inquiry_then_on_with_copy(admin: Seat) -> None:
     r = _post(admin, "mail_switch", on="1")
     assert r.status_code == 303 and _settings(admin).enabled is True
     body = admin.client.get(admin.url(PAGE)).content.decode()
-    assert '<span class="sc-savebar-text" id="ax-toast-text">견적 문의 켰습니다</span>' in body
+    # 켜기는 막지 않고, 아직 전달이 없으면 함께 말한다(#190)
+    on = f"견적 문의 켰습니다 · {mail_settings.NOT_FORWARDED}"
+    assert f'<span class="sc-savebar-text" id="ax-toast-text">{on}</span>' in body
     assert '<span class="sc-badge sc-badge--success">켜짐</span>' in body
     assert '<dt>Reply-To</dt><dd class="ax-mono">help@example.com</dd>' in body
+
+
+def test_forward_state_shows_last_arrival_at_the_live_address(admin: Seat) -> None:
+    """전달이 걸렸는지 — 지금 받는 주소로 온 전달 확인 메일·걸러낸 메일이 있으면 마지막 때, 옛
+    받는 주소로 온 것은 셈하지 않는다. 그때 켜기 알림은 덧말 없이(#190)."""
+    with with_tenant(admin.tenant):
+        FilteredMail.objects.create(flow=KEY, reason=Reason.ROUTE_CHANGED, sender_hash="x")
+    body = admin.client.get(admin.url(PAGE)).content.decode()
+    assert f'id="ml-{KEY}-fwd">{mail_settings.NOT_FORWARDED}</p>' in body
+    with with_tenant(admin.tenant):
+        ForwardingConfirmation.objects.create(flow=KEY, at=now() + timedelta(minutes=1))
+    body = admin.client.get(admin.url(PAGE)).content.decode()
+    assert f'id="ml-{KEY}-fwd">마지막 전달 <span class="ax-mono">' in body
+    _post(admin, "mail_save", inquiry="help@example.com")
+    _post(admin, "mail_switch", on="1")
+    body = admin.client.get(admin.url(PAGE)).content.decode()
+    assert '<span class="sc-savebar-text" id="ax-toast-text">견적 문의 켰습니다</span>' in body
 
 
 def test_bad_addresses_are_field_errors_and_nothing_saved(admin: Seat) -> None:

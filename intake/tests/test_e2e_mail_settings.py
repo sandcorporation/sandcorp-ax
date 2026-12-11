@@ -102,12 +102,14 @@ def test_keyboard_only_mail_panel_at_390px(
     wide = page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
     assert wide <= 0, f"가로 스크롤 {wide}px"
 
-    forward = "문의 주소로 온 메일을 이 주소로 자동 전달"
-    for box in (
-        page.get_by_role("group", name="받는 주소"),
-        page.get_by_role("button", name="받는 주소 복사"),
-    ):
-        expect(box).to_have_accessible_description(forward)
+    # 어디서 전달을 거는지와 걸렸는지가 받는 주소의 설명으로 읽힌다(#190)
+    forward = mail_settings.FORWARD_HINT
+    expect(page.get_by_role("group", name="받는 주소")).to_have_accessible_description(
+        f"{forward} {mail_settings.NOT_FORWARDED}"
+    )
+    expect(page.get_by_role("button", name="받는 주소 복사")).to_have_accessible_description(
+        forward
+    )
     form = page.get_by_role("form", name="견적 문의 경로·주소")
     expect(form.get_by_role("textbox", name="문의 주소")).to_have_accessible_description(
         "고객이 문의를 보내는 주소"
@@ -191,11 +193,10 @@ def test_keyboard_focus_stays_after_switch_and_save(
 
     page.get_by_role("button", name="켜기").focus()
     page.keyboard.press("Enter")
-    expect(page.locator(".sc-savebar-text")).to_have_text("견적 문의 켰습니다")
+    on = f"견적 문의 켰습니다 · {mail_settings.NOT_FORWARDED}"  # 켜기는 막지 않는다(#190)
+    expect(page.locator(".sc-savebar-text")).to_have_text(on)
     expect(page.get_by_role("button", name="끄기")).to_be_focused()
-    expect(page.get_by_role("button", name="끄기")).to_have_accessible_description(
-        "견적 문의 켰습니다"
-    )
+    expect(page.get_by_role("button", name="끄기")).to_have_accessible_description(on)
 
 
 def test_connection_change_after_save_error_redraws_folder(

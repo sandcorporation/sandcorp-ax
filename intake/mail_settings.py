@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, replace
+from datetime import datetime
 from functools import cached_property
 
 from django.conf import settings as conf
@@ -20,7 +21,7 @@ from sandcorp_kit.mailbox.models import MailConnection
 
 from intake import mailbox_link
 from intake.mailbox_link import Connection, Folder, Folders
-from intake.models import FlowDef, FlowSettings
+from intake.models import FlowDef, FlowSettings, MailHead
 from mailgate import inbound
 from mailgate import service as mail
 from mailgate.models import FilteredMail, ForwardingConfirmation, InboundAddress
@@ -30,6 +31,8 @@ KEEP_DAYS = 90
 NEED_INQUIRY = "켜려면 문의 주소가 있어야 합니다."
 BAD_ADDRESS = "메일 주소 꼴이 아닙니다."
 _SPLIT = re.compile(r"[\s,;]+")
+FORWARD_HINT = "Gmail·Outlook 등 문의 메일함 설정에서 이 주소로 자동 전달을 걸어야 받습니다"
+NOT_FORWARDED = "아직 전달된 메일이 없습니다"
 NO_CONNECTION = "메일 연결이 없습니다"
 GMAIL_SEND_ONLY = "Gmail 연결은 보내기만 됩니다"
 
@@ -114,9 +117,13 @@ class MailPanel:
     inquiry_only: bool = True
     connections: list[Connection] = field(default_factory=list)
     stale_forward: int = 0  # 옛 받는 주소로 온 메일 수(7일)
+    forwarded_at: datetime | None = None  # 지금 받는 주소로 전달이 마지막으로 온 때(`last_forward`)
     errors: dict[str, str] = field(default_factory=dict)
     notice: object = None  # 공급자에서 돌아온 결과(`mailbox_page.Notice`)
     focus_folder: bool = False
+
+    forward_hint = FORWARD_HINT
+    not_forwarded = NOT_FORWARDED
 
     @property
     def error_focus(self) -> str:
@@ -235,6 +242,37 @@ class MailPanel:
             ("하루 상한", f"{DAILY_LIMIT}통", False),
             ("본문 보관", f"{KEEP_DAYS}일", False),
         ]
+
+
+def last_forward(flow_key: str, address: InboundAddress | None) -> datetime | None:
+    """지금 받는 주소로 전달이 걸렸다는 증거 — 그 주소를 발급한 뒤 받은 전달 확인 메일·건이 된
+    전달 메일·걸러낸 메일(옛 받는 주소로 온 것 빼고) 가운데 마지막 때. 없으면 None(#190)."""
+    if address is None:
+        return None
+    since = address.issued_at
+    found = [
+        ForwardingConfirmation.objects.filter(flow=flow_key, at__gte=since)
+        .values_list("at", flat=True)
+        .first(),
+        MailHead.objects.filter(
+            paste__flow=flow_key, route=MailHead.Route.FORWARD, received_at__gte=since
+        )
+        .order_by("-received_at")
+        .values_list("received_at", flat=True)
+        .first(),
+        FilteredMail.objects.filter(flow=flow_key, at__gte=since)
+        .exclude(reason=Reason.ROUTE_CHANGED)
+        .values_list("at", flat=True)
+        .first(),
+    ]
+    return max((t for t in found if t is not None), default=None)
+
+
+def not_forwarded(flow_key: str, settings: FlowSettings) -> bool:
+    """전달 웹훅으로 받는데 지금 받는 주소로 아직 아무것도 오지 않았나 — 켜기 알림에 함께 말한다."""
+    if settings.mail_route == "mailbox":
+        return False
+    return last_forward(flow_key, inbound.active(flow_key)) is None
 
 
 def focus_of(action: str, key: str) -> str:
@@ -375,10 +413,11 @@ def panel(d: FlowDef, settings: FlowSettings, draft: Mapping[str, str] | None = 
         mailbox_id, folder_id = draft.get("mailbox", ""), draft.get("folder", folder_id)
         only = "inquiry_only" in draft
     filtered = inbound.recent_filtered(d.key)
+    address = inbound.active(d.key)
     return MailPanel(
         d,
         settings,
-        inbound.active(d.key),
+        address,
         _rows(filtered),
         inquiry,
         staff,
@@ -389,6 +428,7 @@ def panel(d: FlowDef, settings: FlowSettings, draft: Mapping[str, str] | None = 
         only,
         connections=connections,
         stale_forward=sum(f.reason == Reason.ROUTE_CHANGED for f in filtered),
+        forwarded_at=last_forward(d.key, address),
     )
 
 

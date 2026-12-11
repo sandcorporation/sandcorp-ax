@@ -211,9 +211,12 @@ def _mail_switch(request: HttpRequest, settings: SlackChannels) -> HttpResponse:
         return _mail_invalid(request, settings, d.key, {"inquiry": mail_settings.NEED_INQUIRY})
     mine.enabled = on
     mine.save()
+    text = f"{d.name} {'켰습니다' if on else '껐습니다'}"
+    if on and mail_settings.not_forwarded(d.key, mine):  # 켜기는 막지 않고 함께 말한다(#190)
+        text += f" · {mail_settings.NOT_FORWARDED}"
     shell.notify(
         request,
-        f"{d.name} {'켰습니다' if on else '껐습니다'}",
+        text,
         focus=mail_settings.focus_of("mail_switch", d.key),
     )
     return HttpResponseRedirect(request.path, status=303)
