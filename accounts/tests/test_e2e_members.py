@@ -116,6 +116,10 @@ def test_keyboard_cancel_invite_with_confirm_and_block_at_390px(
 
     people.get_by_role("button", name=f"{staff.user.email} 막기").focus()
     page.keyboard.press("Enter")
+    block = page.get_by_role("dialog", name=f"{staff.user.email} 막기")  # 막기는 확인을 받는다
+    expect(block.get_by_role("button", name="그만두기")).to_be_focused()
+    page.keyboard.press("Tab")
+    page.keyboard.press("Enter")
     row = people.get_by_role("listitem").filter(has_text=staff.user.email)
     expect(row).to_contain_text("막힘")
     _no_side_scroll(page)

@@ -1,8 +1,9 @@
 {% extends "web/plain.html" %}
 {% block title %}{{ d.name }} · {{ tenant.name }} · AX{% endblock %}
 {% block main %}
+<p class="ax-back"><a class="ax-link" href="{% url 'accounts:ops_tenants' %}">테넌트 관리</a></p>
 <div class="sc-page-head"><div><h1 class="sc-page-head-title">업무 정의</h1><p class="sc-page-head-sub">{{ tenant.name }}</p></div></div>
-<p role="status" aria-live="polite" class="sc-field-hint">{{ saved }}</p>
+{% include "intake/_ops_notice.html" %}
 <div class="ax-cols">
 <section class="sc-panel" aria-labelledby="df-h">
 <div class="sc-panel-section"><h2 class="sc-panel-title" id="df-h">{{ d.name }}</h2> {% if settings.enabled %}<span class="sc-badge sc-badge--success">켜짐</span>{% else %}<span class="sc-badge sc-badge--neutral">꺼짐</span>{% endif %}</div>

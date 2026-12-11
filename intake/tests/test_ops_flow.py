@@ -55,3 +55,16 @@ def test_operator_sets_ai_limit_on_the_web(two_tenants: tuple[Seat, Seat]) -> No
     ops = _operator()
     ops.post("/ops/tenants/alpha/flow/", {"enabled": "on", "limit_usd": "3"})
     assert "$3.00" in ops.get("/ops/tenants/alpha/flow/").content.decode()
+
+
+def test_saving_a_flow_leaves_a_notice_with_focus_and_a_way_back(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    """저장 뒤 알림이 초점을 받고(#131-13), 테넌트 관리로 돌아갈 길이 있다(#272-7)."""
+    ops = _operator()
+    r = ops.post("/ops/tenants/alpha/flow/orders/", {"enabled": "on"})
+    assert r.status_code == 303
+    page = ops.get(r["Location"]).content.decode()
+    assert 'role="status" tabindex="-1" data-focus><span>저장했습니다.</span>' in page
+    assert 'href="/ops/tenants/"' in page
+    assert "저장했습니다." not in ops.get(r["Location"]).content.decode()  # 한 번만

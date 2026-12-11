@@ -278,6 +278,27 @@ def _edit(request: HttpRequest, draft: Draft) -> Draft:
     return draft
 
 
+_SPOTS = (
+    ("name", "이름", "d-name"),
+    ("key", "키", "d-key"),
+    ("source", "받는 곳", "f-source"),
+    ("inlets", "허용 받기 경로", "f-inlets"),
+    ("target", "보내는 곳", "f-target"),
+    ("outlets", "허용 보내기 경로", "f-outlets"),
+    ("rows", "칸", "e-rows"),
+)
+
+
+def _error_links(errors: dict[str, str], count: int) -> list[tuple[str, str]]:
+    """오류 요약의 칸 링크 — 틀린 칸 이름과 그 칸의 자리(#131-14). 폼 순서."""
+    found = [(label, spot) for key, label, spot in _SPOTS if key in errors]
+    for i in range(count):
+        for key, label in (("fn", "칸 이름"), ("ft", "종류"), ("fv", "값 목록")):
+            if f"{key}{i}" in errors:
+                found.append((f"{i + 1}번 칸 {label}", f"{key}{i}"))
+    return found
+
+
 def _form(
     request: HttpRequest,
     tenant: Tenant,
@@ -298,6 +319,7 @@ def _form(
     ]
     context = {
         "tenant": tenant,
+        "error_links": _error_links(errors, len(draft.rows)),
         "draft": draft,
         "rows": rows,
         "errors": errors,

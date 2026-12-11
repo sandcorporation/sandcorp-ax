@@ -488,3 +488,5 @@ a.sc-chip.ax-seg-opt{text-decoration:none}
 .ax-tt-inv::before{flex:0 0 100%}
 }
 .ax-tt .ax-status .ax-status-text{display:inline;position:static;width:auto;height:auto;clip-path:none;overflow:visible}
+.ax-back{margin:0 0 var(--space-2)}
+.ax-errs{margin:var(--space-1) 0 0;padding-left:var(--space-4)}

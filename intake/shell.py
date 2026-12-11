@@ -338,6 +338,7 @@ def context(request: HttpRequest, tab: str, title: str = "") -> dict[str, Any]:
         "inbox_url": flow_url("inbox", flow),
         "writes_url": flow_url("writes", flow),
         "can_manage": can(request, "member.manage"),
+        "can_flow": can(request, "flow.manage"),
         "my_tenants": _my_tenants(request),
         "me_name": name,
         "me_role": "관리자" if can(request, "member.manage") else "직원",

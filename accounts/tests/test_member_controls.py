@@ -2,6 +2,8 @@
 
 from datetime import UTC, datetime, timedelta
 
+from django.conf import settings
+from django.core import mail
 from django.test import Client
 from sandcorp_kit.auth.social import SocialProfile
 from sandcorp_kit.core.clock import FixedClock, use_clock
@@ -104,6 +106,7 @@ def _refused(seat_: Seat, url: str, data: dict[str, object], notice: str) -> Non
     assert page["Content-Type"].startswith("text/html")
     body = page.content.decode()
     assert notice in body and "role_protected" not in body
+    assert 'role="alert" tabindex="-1" data-focus><span>' + notice in body  # 거절은 alert 로 읽힌다
 
 
 def test_self_and_owner_cannot_be_blocked(two_tenants: tuple[Seat, Seat]) -> None:
@@ -194,3 +197,21 @@ def test_invited_member_cannot_be_blocked_and_blocked_cannot_accept(
     membership.refresh_from_db()
     assert membership.status == "disabled"
     assert client.get(a.url()).status_code == 403
+
+
+def test_canceled_invites_sink_below_and_the_invite_mail_says_what_and_until_when(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    """취소된 초대는 맨 아래로(#111-10). 초대 메일은 무엇을 하는 곳인지·기한을 적는다(#98-8)."""
+    a, _ = two_tenants
+    with with_tenant(a.tenant):
+        members.invite("aaa@alpha.example.test", Invite.Role.STAFF, a.user)
+        members.cancel_invite("aaa@alpha.example.test", a.user)
+        made = members.invite("zzz@alpha.example.test", Invite.Role.STAFF, a.user)
+        states = [r.state for r in members.roster(a.user.pk)]
+        mail.outbox.clear()
+        members.send_invite(made, "https://ax.example.test/")
+    assert states[-1] == members.CANCELED and members.CANCELED not in states[:-1]
+    body = mail.outbox[0].body
+    assert f"{settings.AX_INVITE_DAYS}일" in body and "zzz@alpha.example.test" in body
+    assert "업무 화면" in body

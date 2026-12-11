@@ -60,6 +60,9 @@ def flow_summary() -> list[tuple[str, str]]:
     ]
 
 
+FLOW_SAVED_KEY = "ax_ops_flow_saved"
+
+
 # 고객사 관리자는 설정 화면(LimitForm), 운영자는 kit #331 전까지 관리 명령 set_ai_limit.
 class LimitForm(forms.Form):
     """설정 화면의 월 AI 한도 바꾸기 — 값은 키트 `set_limit`(스코프 `usage.manage`)이 쓴다."""
@@ -111,9 +114,11 @@ def tenant_flow(request: HttpRequest, slug: str, flow: str = "") -> HttpResponse
             settings.ai_enabled = form.cleaned_data["ai_enabled"]
             settings.ai_skip = list(form.cleaned_data["ai_skip"])
             settings.save()
+            request.session[FLOW_SAVED_KEY] = "저장했습니다."
             return HttpResponseRedirect(request.path, status=303)
         context = {
             "tenant": tenant,
+            "saved": request.session.pop(FLOW_SAVED_KEY, ""),
             "form": form,
             "chosen": chosen,
             "flows": flow_defs.flow_rows(),
