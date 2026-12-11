@@ -11,6 +11,7 @@
 {% for c in ref.customers %}<option value="{{ c.code }}"{% if c.code == d.customer.code %} selected{% endif %}>{{ c|customer_line:ref }}</option>{% endfor %}
 </select>
 {% if d.customer.reason %}<span id="{{ m.id }}-customer-why" class="sc-field-hint">{{ d.customer.reason }}</span>{% endif %}
+{% include "orders/_customer_link.html" %}
 </div>{% endif %}
 </div>
 
@@ -28,6 +29,7 @@
 </div>
 {% if d.customer.reason %}<p id="{{ m.id }}-customer-why" class="ax-hint">{{ d.customer.reason }}</p>{% endif %}
 </fieldset>
+{% include "orders/_customer_link.html" %}
 {% endwith %}{% endif %}
 
 {% with picker=card.extra.picker %}

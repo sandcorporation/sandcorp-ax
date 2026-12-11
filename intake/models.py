@@ -189,6 +189,7 @@ class Handoff(TenantScoped):
     )
 
     HELD = "보류"  # 확인할 건에서 보류한 건의 넘길 곳
+    ACK = "접수 확인"  # 넘길 일 목록에 보이지 않는 넘길 곳
 
     class Meta:
         ordering = ("-at", "-id")

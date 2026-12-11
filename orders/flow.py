@@ -397,11 +397,15 @@ class OrderFlow(flows.Flow):
         return held.values("message_id").order_by().distinct().count()
 
     def card_context(self, request: HttpRequest, card: flows.Card) -> dict[str, Any]:
+        # 링크는 화면에서 고른 값이 아니라 저장된 거래처 코드의 것. 사본에 없는 코드는 이름이 없다.
+        code = card.message.customer_code
+        linked = card.extra["ref"].customer(code) if code else None
+        link = {"customer_link": linked} if linked and shell.can(request, "intake.paste") else {}
         panel: customers.Panel | None = card.extra.get("customer")
         if panel is None:
-            return {}
+            return link
         form: customers.Form = getattr(request, "ax_customer", None) or customers.Form()
-        return {
+        return link | {
             "can_write": shell.can(request, WRITE_SCOPE),
             "has_helper": customers.has_helper(),
             "unmapped": customers.unmapped_fields(),

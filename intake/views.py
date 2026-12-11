@@ -649,7 +649,7 @@ def handoffs(request: HttpRequest, slug: str) -> HttpResponse:
             services.mark_handoff_done(handoff.pk, request.user)
             shell.notify(request, f"{who} 넘겼음으로 표시했습니다.", reopen=handoff.pk)
         return HttpResponseRedirect(request.path, status=303)
-    shown = Handoff.objects.exclude(to="접수 확인").select_related(
+    shown = Handoff.objects.exclude(to=Handoff.ACK).select_related(
         "message", "message__paste", "message__decided_by", "done_by"
     )
     done = shown.exclude(done_at=None).order_by("-done_at")
@@ -665,6 +665,15 @@ class HandoffRow:
     case: str  # 「n번 이름」
     case_url: str
     case_state: str
+
+    @property
+    def name(self) -> str:
+        """거래처 칸 「이름 · 값 · 전화」의 이름 — 거래처 상세 링크는 여기에만 건다."""
+        return self.h.customer.split(" · ")[0]
+
+    @property
+    def rest(self) -> str:
+        return self.h.customer[len(self.name) :]
 
 
 def _handoff_row(h: Handoff) -> HandoffRow:
