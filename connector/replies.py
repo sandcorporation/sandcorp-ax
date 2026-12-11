@@ -23,6 +23,7 @@ from typing import Any, Literal
 from django.conf import settings
 from django.contrib.auth.models import AbstractBaseUser
 from django.db import transaction
+from django.db.models import QuerySet
 from django.db.models.functions import Lower
 from django.utils import timezone
 from sandcorp_kit.core import outbox
@@ -400,13 +401,19 @@ def mark_sent(message_id: str, by: AbstractBaseUser, *, admin: bool = False) -> 
     return write
 
 
+def waiting(connection_id: str) -> QuerySet[ReplyMail]:
+    """그 연결로 나갈 대기 답장(문맥 테넌트) — 끊으면 실패가 되고, 다시 연결되면 나간다.
+    끊기·다시 연결·메일 연결 화면의 수가 모두 이것을 센다."""
+    return ReplyMail.objects.filter(
+        connection_id=connection_id, route="customer", write__status=W.WAITING
+    )
+
+
 def cut(connection_id: str) -> int:
     """연결을 끊었다(문맥 테넌트) — 그 연결로 보낼 대기 답장을 곧바로 실패(「연결 끊음」,
     받지 않음)로. 남은 Outbox 행은 처리기가 지금 판이 대기가 아니라 손대지 않는다. 옮긴 수."""
     moved = 0
-    pks = ReplyMail.objects.filter(
-        connection_id=connection_id, route="customer", write__status=W.WAITING
-    ).values_list("write_id", flat=True)
+    pks = waiting(connection_id).values_list("write_id", flat=True)
     for pk in list(pks):
         with transaction.atomic():
             write = _lock(pk)
@@ -419,9 +426,7 @@ def hasten(connection_id: str) -> int:
     """연결을 다시 했다(문맥 테넌트) — 「연결 끊김」으로 미뤄 둔 그 연결의 대기 답장을 다음
     재시도까지 기다리지 않고 지금 보내게 kit `outbox.hasten` 으로 당긴다(임대 중 행은 그대로).
     당긴 행 수."""
-    pending = ReplyMail.objects.filter(
-        connection_id=connection_id, route="customer", reason=LOST, write__status=W.WAITING
-    ).values_list("write_id", "edition")
+    pending = waiting(connection_id).filter(reason=LOST).values_list("write_id", "edition")
     keys = [_key_of(pk, edition) for pk, edition in pending]
     if not keys:
         return 0

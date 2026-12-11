@@ -436,7 +436,7 @@ def test_broken_card_counts_days_from_since_and_gap_warning_waits_for_reconnect(
     with with_tenant(admin.tenant):
         MailConnection.objects.filter(pk=c.pk).update(reason_at=t - timedelta(hours=1))
     body = admin.client.get(admin.url(PAGE)).content.decode()
-    assert "</span>부터. 받기가 멈췄고" in body and "지남" not in body and "7일치" not in body
+    assert "</span>부터. 받기가 멈췄습니다." in body and "지남" not in body and "7일치" not in body
 
     with with_tenant(admin.tenant):
         MailConnection.objects.filter(pk=c.pk).update(status="connected", reason="", reason_at=None)

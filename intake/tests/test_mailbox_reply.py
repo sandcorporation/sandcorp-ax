@@ -34,6 +34,7 @@ from sandcorp_kit.mailbox.testing import RECORDED, FakeProviders
 from accounts.testing import Seat, seat
 from connector import replies
 from connector.models import Write
+from intake import mailbox_alert, mailbox_page
 from intake.mail_settings import REPLY_TO_HINT
 from intake.models import FlowDef, FlowSettings, MailHead, Message
 from intake.tests.mailbox_kit import ASK, FLOW, HELP, INBOX, PAGE, SALES, go
@@ -325,6 +326,51 @@ def test_scenario_14_disconnect_rejects_waiting_reply_resend_elsewhere_only(
     assert (write.status, write.reply.edition, write.reply.route) == ("waiting", 2, "ours")
     _work()
     assert _write(admin).status == "sent" and FakeSent.objects.count() == 1
+
+
+def test_waiting_replies_counted_on_card_cut_dialog_and_alert(
+    admin: Seat, server: FakeServer
+) -> None:
+    """끊김 카드·끊기 확인 창·다시 연결 메일이 그 연결로 나갈 대기 답장 수를 적고(0통이면 그 문장
+    없음), 1통 이상이면 답장 상태 화면으로 잇는다(#204)."""
+    fakes = server.fakes
+    line, m = _ready(admin, fakes)
+    writes = admin.url(f"w/{KEY}/writes/")
+
+    def counted() -> tuple[str, str]:
+        with with_tenant(admin.tenant):
+            body = mailbox_alert._body(admin.tenant, line, "invalid_grant")
+        return admin.client.get(admin.url(PAGE)).content.decode(), body
+
+    page, body = counted()  # 0통
+    assert "대기 답장" not in page and "대기 답장" not in body
+    assert "되돌릴 수 없습니다" in page and "받기가 멈춥니다." in body
+
+    _confirm(admin, m)  # 1통
+    page, body = counted()
+    one = '대기 답장 <span class="ax-mono">1</span>통'
+    link = f'<a class="ax-link" href="{writes}"><span>{one}</span></a>'
+    assert f"<p>{link}은 보내지 않고 실패로 남깁니다.</p>" in page
+    assert "대기 답장 1통을 보내지 않습니다." in body
+    assert f"답장 상태: https://ax.example.test{writes}" in body
+
+    _put(fakes, message_id="<q2@example.com>")
+    assert _poll(admin).cases == 1
+    with with_tenant(admin.tenant):
+        second = Message.objects.exclude(pk=m.pk).get()
+        MailConnection.objects.filter(pk=line.pk).update(
+            status="needs_reconnect", reason="invalid_grant", reason_at=T0
+        )
+    _confirm(admin, second)  # 여러 통 — 끊긴 동안 확인한 것도 대기
+    page, _ = counted()
+    many = link.replace(">1<", ">2<")
+    assert f"받기가 멈췄습니다. {many}은 다시 연결될 때까지 보내지 않습니다." in page
+    assert f"<p>{many}은 보내지 않고 실패로 남깁니다.</p>" in page
+    with with_tenant(admin.tenant):
+        assert mailbox_page.waiting(line.pk, can_see=False) == mailbox_page.Waiting(2)
+        assert replies.cut(line.pk) == 2  # 끊기가 실패로 옮기는 수와 같다
+    page, _ = counted()
+    assert "대기 답장" not in page
 
 
 def test_cut_resend_needs_connection_when_flow_only_allows_customer(
