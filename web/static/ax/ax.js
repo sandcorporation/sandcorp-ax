@@ -104,23 +104,26 @@ document.addEventListener("click", (event) => {
   if (drawer instanceof HTMLDialogElement) drawer.showModal();
 });
 
-// 복사 단추(data-copy): 값을 클립보드에 넣고 화면 낭독기에 「복사했습니다」.
+// 복사 단추(data-copy): 값을 클립보드에 넣고 화면 낭독기에 「복사했습니다」. 못 넣으면 못 했다고 말한다.
 document.addEventListener("click", async (event) => {
   const button = event.target instanceof Element && event.target.closest("[data-copy]");
   if (!button) return;
+  let copied = true;
   try {
     await navigator.clipboard.writeText(button.dataset.copy);
   } catch {
-    // 클립보드를 못 써도 값은 화면에 있다.
+    copied = false; // 값은 화면에 있다 — 직접 고르게 한다.
   }
+  const said = copied ? "복사했습니다" : "복사하지 못했습니다. 값을 직접 선택해 복사하세요";
   const live = document.querySelector("[data-say]");
   if (live) {
     live.textContent = "";
     requestAnimationFrame(() => {
-      live.textContent = "복사했습니다";
+      live.textContent = said;
     });
   }
-  button.textContent = "복사함";
+  button.textContent = copied ? "복사함" : "복사 실패";
+  button.title = copied ? "" : said;
 });
 
 // 받기 경로를 바꾸면 그 경로에만 쓰는 칸(data-route — 연결 메일함의 폴더)을 바로 보이거나 숨긴다.
@@ -334,10 +337,14 @@ document.addEventListener("click", (event) => {
   }
 });
 
-// 서랍 바깥(어두운 면)을 누르면 닫힌다.
+// 서랍 바깥(어두운 면)을 누르면 닫힌다. 서랍 안쪽 빈 여백도 대상이 서랍 자신이라 좌표로 가른다.
 document.addEventListener("click", (event) => {
   const drawer = event.target;
-  if (drawer instanceof HTMLDialogElement && drawer.classList.contains("ax-drawer")) drawer.close();
+  if (!(drawer instanceof HTMLDialogElement) || !drawer.classList.contains("ax-drawer")) return;
+  const box = drawer.getBoundingClientRect();
+  const inside =
+    event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom;
+  if (!inside) drawer.close();
 });
 
 // 오류 화면의 「이전 화면」: 돌아갈 곳이 있을 때만 보인다.

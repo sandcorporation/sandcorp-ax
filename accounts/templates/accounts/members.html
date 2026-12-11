@@ -1,7 +1,7 @@
 {% extends "web/app.html" %}
 {% load ax %}
 {% block main %}
-<div class="sc-page-head"><div><h1 class="sc-page-head-title">설정</h1></div></div>
+<div class="sc-page-head"><div><h1 class="sc-page-head-title">직원·AI 한도</h1></div></div>
 {% include "accounts/_settings_tabs.html" with here="members" %}
 {% include "accounts/_mail_notice.html" %}
 {% if notice %}<div class="sc-alert ax-alert" role="status" tabindex="-1"{% if notice_focus %} data-focus{% endif %}><span>{{ notice }}</span></div>{% endif %}

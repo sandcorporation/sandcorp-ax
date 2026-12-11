@@ -117,7 +117,8 @@ def test_scenario_1_connect_outlook_and_gmail(admin: Seat, fakes: FakeProviders)
     assert "연결된 메일 계정이 없습니다" in body
     assert ">Outlook 연결</button>" in body and ">Gmail 연결</button>" in body
     # 연결 전에 Outlook 은 보내기부터라는 것을 알린다(#158)
-    assert "Outlook 연결은 보내기부터 잇고, 받기는 연결 뒤 [받기 권한 더하기]로 더합니다." in body
+    assert "Outlook 은 먼저 보내기만 연결됩니다." in body
+    assert "연결한 뒤 [받기 권한 더하기]를 누르세요." in body
 
     body = connect(admin, fakes)
     assert said(f"연결됨: {HELP.mail}") in body and 'role="status"' in body

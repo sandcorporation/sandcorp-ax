@@ -41,6 +41,12 @@ class NavItem:
     current: bool = False
     mark: str = ""  # 메뉴 옆 경고 표시(예: Slack 알림 멈춤 `slack`, 메일 연결 끊김 `mail`)
     icon: str = ""  # 비우면 `key` 의 아이콘
+    unit: str = "건"  # 수 뒤에 붙는 말 — 숫자만으로는 무엇의 수인지 모른다(#131-11)
+
+    @property
+    def count_name(self) -> str:
+        """수의 이름(「쓰기 상태 2건 대기」) — 툴팁·낭독에 쓴다."""
+        return f"{self.label} {self.count}{self.unit}"
 
     @property
     def mark_text(self) -> str:
@@ -249,6 +255,7 @@ def _nav(
                         flow.writes_label,
                         flow_url("writes", flow),
                         _writes_count(request, flow),
+                        unit="건 대기",
                     ),
                     NavItem("handoffs", "넘길 일", url("intake:handoffs")),
                 ],
@@ -267,7 +274,7 @@ def _nav(
             groups.append(NavGroup(flow.label, own))
     admin = []
     if can(request, "member.manage"):
-        admin.append(NavItem("settings", "설정", url("accounts:members")))
+        admin.append(NavItem("settings", "직원·AI 한도", url("accounts:members")))
     if can(request, "flow.manage"):
         admin.append(
             NavItem(

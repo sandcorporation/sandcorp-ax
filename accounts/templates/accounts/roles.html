@@ -1,7 +1,7 @@
 {% extends "web/app.html" %}
 {% load ax %}
 {% block main %}
-<div class="sc-page-head"><div><h1 class="sc-page-head-title">설정</h1><p class="sc-page-head-sub">관리 역할</p></div></div>
+<div class="sc-page-head"><div><h1 class="sc-page-head-title">직원·AI 한도</h1><p class="sc-page-head-sub">관리 역할</p></div></div>
 {% include "accounts/_settings_tabs.html" with here="roles" %}
 {% if error %}<div class="sc-alert sc-alert--error ax-alert" role="alert" tabindex="-1" data-focus><span>{{ error }}</span></div>{% endif %}
 <section class="sc-panel" aria-labelledby="r-h">

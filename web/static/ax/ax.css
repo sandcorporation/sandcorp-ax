@@ -186,6 +186,7 @@ a.ax-row{text-decoration:none}
 }
 @media (max-width:1180px){.ax-flow{display:none}.ax-nav{align-items:center}}
 @media (min-width:1181px){.ax-menu-open{display:none}}
+@media (max-width:720px){.ax-menu-open{display:none}}
 
 /* 찾기: 검색 칸 + 단추, 결과 수, 좁은 화면에서 줄이 카드로 접히는 표(첫 두 칸은 한 줄, 나머지는 칸 이름을 달고 아래) */
 .ax-search{display:flex;flex-wrap:wrap;gap:var(--space-2);align-items:flex-end}
@@ -310,7 +311,8 @@ a.sc-chip.ax-seg-opt{text-decoration:none}
 .ax-status{display:inline-flex;align-items:center;gap:6px;padding:var(--space-1) 10px;border:1px solid var(--color-line);border-radius:var(--radius);background:var(--color-canvas);color:var(--color-text);font-size:var(--text-xs);white-space:nowrap}
 .ax-status-dot{width:8px;height:8px;border-radius:50%;background:var(--color-success)}
 .ax-status--off .ax-status-dot{background:var(--color-danger)}
-.ax-drawer .ax-link{gap:10px}
+.ax-drawer .ax-link{gap:10px;padding:0 var(--space-2);border-radius:var(--radius);color:var(--color-text);font-weight:500;text-decoration:none}
+.ax-drawer .ax-link[aria-current]{background:var(--color-accent-tint);color:var(--color-ink);font-weight:600;box-shadow:inset 3px 0 0 var(--color-accent)}
 .ax-drawer .ax-link .ax-ic{color:var(--color-muted)}
 .ax-drawer-foot{justify-content:space-between;align-items:center}
 .ax-drawer-foot .ax-pop-who{padding:0}
@@ -369,7 +371,7 @@ a.sc-chip.ax-seg-opt{text-decoration:none}
 .ax-stat--danger .ax-stat-value{color:var(--color-danger)}
 
 /* 첫 화면(accounts/home.html): 왼쪽 브랜드 면 + 오른쪽 로그인 상자. 390px 은 로그인 상자가 먼저 */
-.ax-home{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);min-height:100vh;background:var(--color-paper)}
+.ax-home{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);min-height:100vh;background:var(--color-paper)}
 .ax-home-art{display:flex;flex-direction:column;justify-content:space-between;gap:var(--space-5);padding:var(--space-7);background:var(--color-brand-ink);color:var(--color-brand-sand)}
 .ax-wordmark{display:flex;align-items:center;gap:var(--space-2);font-size:var(--text-xl);font-weight:800;letter-spacing:.02em;color:var(--color-brand-sand)}
 .ax-wordmark-mark{display:block;width:28px;height:28px;border-radius:var(--radius);background:var(--color-brand-dune-near)}

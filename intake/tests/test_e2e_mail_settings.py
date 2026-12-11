@@ -172,6 +172,12 @@ def test_keyboard_only_mail_panel_at_390px(
     page.get_by_role("button", name="받는 주소 복사").focus()
     page.keyboard.press("Enter")
     expect(page.locator("[data-say]")).to_have_text("복사했습니다")
+    page.evaluate(
+        "Object.defineProperty(navigator.clipboard, 'writeText', "
+        "{value: () => Promise.reject(new Error('막힘'))})"
+    )  # 클립보드를 막으면 복사 실패라고 말한다(#131-4)
+    page.keyboard.press("Enter")
+    expect(page.locator("[data-say]")).to_contain_text("복사하지 못했습니다")
     # 다시 발급은 위험 구역(구획 맨 아래)에 있다 — 복사 바로 다음 Tab 이 아니다
     danger = page.get_by_role("region", name="받는 주소 다시 발급")
     reissue = danger.get_by_role("button", name="다시 발급")

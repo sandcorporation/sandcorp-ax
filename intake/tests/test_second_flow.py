@@ -79,7 +79,7 @@ def _frame(a: Seat, b: Seat, who: str, what: str, *, parsed: bool, tab: str) -> 
         assert f'name="{who}" value="한빛상사"' in inbox
     assert f'<textarea id="{m.id}-{what}" name="{what}"' in inbox  # 긴 칸은 여러 줄
     nav = inbox[inbox.index('aria-label="주요 메뉴"') : inbox.index("</nav>")]
-    for label in ("확인할 건", "쓰기 상태", "넘길 일", "설정"):  # 틀의 자리
+    for label in ("확인할 건", "쓰기 상태", "넘길 일", "직원·AI 한도"):  # 틀의 자리
         assert f'<span class="sc-sidenav-label">{label}</span>' in nav
     assert "배차표" not in inbox and "단가 확인 필요" not in inbox  # 출력물·확인 필요 보기 없음
     assert "견적 요청 접수 흐름" in inbox
