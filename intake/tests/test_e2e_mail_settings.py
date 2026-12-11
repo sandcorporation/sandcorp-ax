@@ -134,15 +134,13 @@ def test_keyboard_only_mail_panel_at_390px(
         "한 줄에 하나 · 이 주소에서 전달한 메일은 고객 칸 없이 건이 됨"
     )
     folder = form.get_by_role("combobox", name="폴더")
-    expect(folder).to_be_hidden()  # 전달 웹훅으로 받는 동안
-    form.get_by_role("radio", name="전달 웹훅").focus()
+    expect(folder).to_be_hidden()  # 자동 전달으로 받는 동안
+    form.get_by_role("radio", name="자동 전달").focus()
     page.keyboard.press("ArrowDown")
     expect(form.get_by_role("radio", name="연결 메일함")).to_be_focused()
     expect(form.get_by_role("radio", name="연결 메일함")).to_be_checked()
     expect(folder).to_be_visible()  # 고른 자리에서 바로 — 저장 실패를 거치지 않는다(#157)
-    page.keyboard.press("Tab")
-    expect(form.get_by_role("radio", name="우리 발송 주소")).to_be_focused()
-    page.keyboard.press("Tab")
+    page.keyboard.press("Tab")  # 보내기 길이 하나뿐이면 라디오가 아니다(#131-45)
     connection = form.get_by_role("combobox", name="연결")
     expect(connection).to_be_focused()
     expect(connection).to_have_accessible_description("보내기 · 받기")  # 하나뿐인 연결을 골라 둠
@@ -151,7 +149,7 @@ def test_keyboard_only_mail_panel_at_390px(
     page.keyboard.press("ArrowDown")
     page.keyboard.press("Tab")
     expect(
-        form.get_by_role("checkbox", name="To·Cc·Delivered-To 에 문의 주소가 있는 메일만")
+        form.get_by_role("checkbox", name="받는 사람 칸에 문의 주소가 있는 메일만")
     ).to_be_focused()
     page.keyboard.press("Tab")
     expect(form.get_by_role("textbox", name="문의 주소")).to_be_focused()
@@ -345,13 +343,12 @@ def test_route_picked_on_screen_survives_adding_read(
     page.set_viewport_size({"width": 390, "height": 844})
     page.goto(who.url("settings/flow/"))
     form = page.get_by_role("form", name="견적 문의 경로·주소")
-    form.get_by_role("radio", name="전달 웹훅").focus()
+    form.get_by_role("radio", name="자동 전달").focus()
     page.keyboard.press("ArrowDown")
     expect(form.get_by_role("radio", name="연결 메일함")).to_be_checked()
     expect(form.get_by_role("combobox", name="연결")).to_have_accessible_description("보내기")
     read = form.get_by_role("button", name="받기 권한 더하기")
     expect(read).to_be_visible()
-    page.keyboard.press("Tab")
     page.keyboard.press("Tab")
     page.keyboard.press("Tab")
     expect(read).to_be_focused()
@@ -407,11 +404,11 @@ def test_inlet_block_follows_connection_with_gmail_first(
     expect(inlet).to_be_enabled()
     expect(inlet).to_have_accessible_name("연결 메일함")
 
-    form.get_by_role("radio", name="전달 웹훅").focus()
+    form.get_by_role("radio", name="자동 전달").focus()
     page.keyboard.press("ArrowDown")
     expect(inlet).to_be_focused()
     expect(inlet).to_be_checked()
-    for _ in range(3):
+    for _ in range(2):
         page.keyboard.press("Tab")
     expect(form.get_by_role("button", name="받기 권한 더하기")).to_be_focused()
     wide = page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
@@ -448,12 +445,12 @@ def test_routes_read_their_meaning_and_blocked_ones_link_to_mail_connection(
     page.goto(unlinked.url("settings/flow/"))
     form = page.get_by_role("form", name="견적 문의 경로·주소")
     hints = mail_settings.ROUTE_HINTS
-    forward = form.get_by_role("radio", name="전달 웹훅")
+    forward = form.get_by_role("radio", name="자동 전달")
     expect(forward).to_be_checked()
     expect(forward).to_have_accessible_description(hints["forward"])
-    ours = form.get_by_role("radio", name="우리 발송 주소")
+    ours = form.get_by_role("radio", name="서비스 발송 주소")
     expect(ours).to_have_accessible_description(hints["ours"])
-    for name, route in (("연결 메일함", "mailbox"), ("고객사 메일 계정", "customer")):
+    for name, route in (("연결 메일함", "mailbox"), ("연결한 메일 계정", "customer")):
         radio = form.get_by_role("radio", name=name)
         expect(radio).to_be_disabled()
         expect(radio).to_have_accessible_name(f"{name} {mail_settings.NO_CONNECTION}")

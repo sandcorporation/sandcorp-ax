@@ -93,9 +93,13 @@ def test_scenario_16_admin_sees_only_allowed_routes(db: None, fakes: FakeProvide
     assert ops.post("/ops/tenants/alpha/defs/new/", _def()).status_code == 303
 
     panel = _panel(admin)
-    assert 'name="mail_route" value="forward" checked' in panel
+    assert (
+        'type="hidden" name="mail_route" value="forward"' in panel
+    )  # 고를 길이 하나면 라디오가 아니다
     assert 'value="mailbox"' not in panel and "연결 메일함" not in panel
-    assert 'name="reply_route" value="ours" checked' in panel and 'value="customer"' not in panel
+    assert (
+        'type="hidden" name="reply_route" value="ours"' in panel and 'value="customer"' not in panel
+    )
     r = _save_routes(admin, mail_route="mailbox")  # 허용되지 않은 길
     assert r.status_code == 400
     assert 'aria-describedby="ml-quote_mail-mail_route-m" aria-invalid="true"' in r.content.decode()
@@ -122,7 +126,7 @@ def test_mailbox_routes_skip_the_mail_service_check(
 
     r = ops.post("/ops/tenants/alpha/defs/new/", _def())
     assert r.status_code == 400
-    assert "전달 웹훅: 연결 안 됨" in r.content.decode()
+    assert "자동 전달: 연결 안 됨" in r.content.decode()
 
     r = ops.post("/ops/tenants/alpha/defs/new/", _def(inlets=["mailbox"], outlets=["customer"]))
     assert r.status_code == 303
@@ -144,7 +148,7 @@ def test_scenario_16_route_in_use_cannot_be_removed(db: None, fakes: FakeProvide
     assert r.status_code == 400 and "고칠 칸 2개" in page
     assert 'aria-describedby="e-inlets"' in page and "「연결 메일함」 길은 관리자 설정이" in page
     assert (
-        'aria-describedby="e-outlets"' in page and "「우리 발송 주소」 길은 관리자 설정이" in page
+        'aria-describedby="e-outlets"' in page and "「서비스 발송 주소」 길은 관리자 설정이" in page
     )
 
     # 받는 곳·보내는 곳을 붙여넣기·엑셀로 바꿔도 쓰는 길은 못 뺀다

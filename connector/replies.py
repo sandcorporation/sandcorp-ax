@@ -188,7 +188,7 @@ def _due() -> tuple[datetime, str]:
 
 def outlet(flow_key: str) -> dict[str, str]:
     """판을 만들 때의 보내는 곳 — 관리자가 고른 `reply_route`(#102)와 그 연결·계정 주소.
-    안 고른 옛 업무는 우리 발송 주소."""
+    안 고른 옛 업무는 서비스 발송 주소."""
     mine = FlowSettings.current(flow_key)
     if mine.reply_route != "customer":
         return {"route": "ours", "connection_id": "", "account": ""}

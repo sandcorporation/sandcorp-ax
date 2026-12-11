@@ -162,7 +162,9 @@ def test_mark_sent_focuses_row_with_result_as_description(
     expect(row).to_be_focused()
     # 결과 알림 뒤로 그 줄의 확인한 때·나간 때가 이어 읽힌다(#196)
     expect(row).to_have_accessible_description(
-        re.compile(rf"{re.escape(CUSTOMER)} 직접 보냄으로 표시했습니다\. 확인 {AT} .+ · 나감 {AT}$")
+        re.compile(
+            rf"{re.escape(CUSTOMER)} 직접 보냄으로 표시했습니다\. 확인 {AT} .+ · 직접 보냄 {AT}$"
+        )
     )
 
 

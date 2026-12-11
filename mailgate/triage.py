@@ -48,7 +48,7 @@ class Reason(StrEnum):
     DAILY_LIMIT = "daily_limit"
     HOURLY_LIMIT = "hourly_limit"
     RETIRED = "retired"  # 다시 발급으로 무효가 된 받는 주소(받는 주소 단계, triage 밖)
-    ROUTE_CHANGED = "route_changed"  # 받기를 메일함으로 바꾼 뒤 옛 받는 주소로 온 메일(triage 밖)
+    ROUTE_CHANGED = "route_changed"  # 받기를 메일함으로 바꾼 뒤 옛 주소로 온 메일(triage 밖)
 
     @property
     def label(self) -> str:
@@ -57,7 +57,7 @@ class Reason(StrEnum):
 
 _LABELS = {
     Reason.OFF: "꺼짐",
-    Reason.LOOP: "루프",
+    Reason.LOOP: "되돌아온 우리 메일",
     Reason.SPAM: "스팸",
     Reason.AUTO_SUBMITTED: "자동 메일",
     Reason.PRECEDENCE: "대량 메일",
@@ -67,7 +67,7 @@ _LABELS = {
     Reason.NOT_FORWARDED: "전달 경로 아님",
     Reason.DAILY_LIMIT: "하루 상한",
     Reason.HOURLY_LIMIT: "시간당 상한",
-    Reason.RETIRED: "옛 받는 주소",
+    Reason.RETIRED: "무효가 된 받는 주소",
     Reason.ROUTE_CHANGED: "받는 곳 바뀜",
 }
 

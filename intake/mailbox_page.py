@@ -210,7 +210,7 @@ def _read(request: HttpRequest) -> HttpResponse:
 @dataclass(frozen=True)
 class Effect:
     """연결을 끊으면 그 연결을 쓰는 업무 하나에 생기는 일. 받는 곳·보내는 곳은 그 연결을 썼을
-    때만 — 돌아갈 길의 이름(업무 정의가 허용하면 전달 웹훅·우리 발송 주소), 없으면 `NOWHERE`."""
+    때만 — 돌아갈 길의 이름(업무 정의가 허용하면 자동 전달·서비스 발송 주소), 없으면 `NOWHERE`."""
 
     name: str
     on: bool  # 켜져 있어 끈다

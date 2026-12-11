@@ -36,6 +36,7 @@ from intake.config_flow import ConfigFlow
 from intake.models import FlowSettings, Handoff, LedgerEntry, MailHead, Message, Paste
 from intake.slack_card import PURGED
 from intake.slack_cases import person
+from mailgate.reply import CUT_REASON
 
 
 class PasteForm(forms.Form):
@@ -496,7 +497,7 @@ class WriteRow:
         return (
             reply is not None
             and self.write.status == Write.Status.FAILED
-            and (reply.reason == replies.CUT_REASON)
+            and (reply.reason == CUT_REASON)
         )
 
     @property
@@ -583,9 +584,9 @@ def _reply_reason(write: Write) -> str:
     if write.status in (Write.Status.FAILED, Write.Status.BOUNCED, Write.Status.COMPLAINED):
         if not reply.reason:
             return "메일 서비스가 보내지 못했습니다."
-        if reply.reason == replies.CUT_REASON:
+        if reply.reason == CUT_REASON:
             return "보내는 곳 메일함 연결이 끊겨 보내지 못했습니다."
-        head = CODE_HEAD.get(write.status) or (
+        head = CODE_HEAD.get(Write.Status(write.status)) or (
             "메일 서비스가 받지 않았습니다" if reply.rejected else "보내지 못했습니다"
         )
         return f"{head}: {reply.reason}"

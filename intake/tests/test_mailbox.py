@@ -337,7 +337,7 @@ def test_mailbox_route_folder_shows_up_front_and_survives_route_round_trip(
     connect(admin, fakes)
     with_read(admin, fakes)
     help_id = line(admin).pk
-    _mail_flow(admin)  # 전달 웹훅 · 연결 고르지 않음
+    _mail_flow(admin)  # 자동 전달 · 연결 고르지 않음
     body = admin.client.get(admin.url(FLOW)).content.decode()
     assert f'<option value="{help_id}" selected>{HELP.mail} · Outlook</option>' in body
     assert '<div class="mb-inlet" data-route="mailbox">' in body
@@ -492,7 +492,7 @@ def test_scenario_14_disconnect_turns_flows_off_and_routes_back(
     # 확인 창: 꺼질 업무·새 문의 멈춤·받는 곳·보내는 곳이 돌아갈 곳을 쉬운 말로(#171)
     assert (
         "<p>문의 응대 업무를 끕니다. 다시 켤 때까지 새 문의를 받지 않습니다. "
-        "받는 곳은 「전달 웹훅」으로 돌아갑니다. 보내는 곳은 「우리 발송 주소」로 돌아갑니다.</p>"
+        "받는 곳은 「자동 전달」로 돌아갑니다. 보내는 곳은 「서비스 발송 주소」로 돌아갑니다.</p>"
         in body
     )
     assert "토큰" not in body and "허용되면" not in body
@@ -510,8 +510,8 @@ def test_scenario_14_disconnect_turns_flows_off_and_routes_back(
     body = admin.client.get(admin.url(PAGE)).content.decode()
     assert (
         f"연결을 끊었습니다: {HELP.mail}. 문의 응대 업무를 껐습니다. "
-        "다시 켤 때까지 새 문의를 받지 않습니다. 받는 곳을 「전달 웹훅」으로 되돌렸습니다. "
-        "보내는 곳을 「우리 발송 주소」로 되돌렸습니다." in body
+        "다시 켤 때까지 새 문의를 받지 않습니다. 받는 곳을 「자동 전달」로 되돌렸습니다. "
+        "보내는 곳을 「서비스 발송 주소」로 되돌렸습니다." in body
     )
     assert HELP.mail not in body.split("연결을 끊었습니다")[0]
 
@@ -558,11 +558,11 @@ E = mailbox_page.Effect
     ("effects", "ask", "said"),
     [
         ([], [], []),
-        ([E("문의 응대", True, "전달 웹훅", None)],
+        ([E("문의 응대", True, "자동 전달", None)],
          ["문의 응대 업무를 끕니다. 다시 켤 때까지 새 문의를 받지 않습니다. "
-          "받는 곳은 「전달 웹훅」으로 돌아갑니다."],
+          "받는 곳은 「자동 전달」로 돌아갑니다."],
          ["문의 응대 업무를 껐습니다. 다시 켤 때까지 새 문의를 받지 않습니다. "
-          "받는 곳을 「전달 웹훅」으로 되돌렸습니다."]),
+          "받는 곳을 「자동 전달」로 되돌렸습니다."]),
         ([E("견적 문의", False, None, mailbox_page.NOWHERE)],
          ["견적 문의: 보내는 곳을 되돌릴 길이 없어 흐름 설정에서 다시 골라야 합니다."],
          ["견적 문의: 보내는 곳을 되돌릴 길이 없어 흐름 설정에서 다시 골라야 합니다."]),

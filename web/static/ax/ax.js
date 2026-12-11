@@ -148,6 +148,12 @@ document.addEventListener("change", (event) => {
   const scope = document.getElementById(select.getAttribute("aria-describedby"));
   const data = box && JSON.parse(box.querySelector('script[type="application/json"]').textContent);
   const view = data && data[select.value];
+  if (scope && scope.classList.contains("sc-field-error")) {
+    // 앞 저장의 오류 글은 연결을 바꾸면 그 칸에서 사라진다.
+    scope.className = "sc-field-hint";
+    scope.removeAttribute("role");
+    select.removeAttribute("aria-invalid");
+  }
   if (scope && scope.classList.contains("sc-field-hint") && data) scope.textContent = view ? view.scope : "";
   if (!view) return;
   const route = select.form.querySelector('input[name="mail_route"][value="mailbox"]');

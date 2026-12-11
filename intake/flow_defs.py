@@ -394,6 +394,6 @@ def show_def(request: HttpRequest, slug: str, key: str) -> HttpResponse:
 
 
 def _shown(base: str, allowed: list[str], labels: Mapping[Any, str]) -> str:
-    """「메일 · 전달 웹훅, 연결 메일함」 꼴. 허용 경로가 없으면 이름만."""
+    """「메일 · 자동 전달, 연결 메일함」 꼴. 허용 경로가 없으면 이름만."""
     names = ", ".join(labels.get(k, k) for k in allowed)
     return f"{base} · {names}" if names else base

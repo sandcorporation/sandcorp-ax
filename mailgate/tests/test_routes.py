@@ -31,12 +31,12 @@ def _mailboxes() -> Iterator[None]:
 
 def test_route_lists_come_from_the_adapter() -> None:
     assert [(r.kind, r.label, r.connected) for r in inlets()] == [
-        ("forward", "전달 웹훅", True),
+        ("forward", "자동 전달", True),
         ("mailbox", "연결 메일함", False),
     ]
     assert [(r.kind, r.label, r.connected) for r in outlets()] == [
-        ("ours", "우리 발송 주소", True),
-        ("customer", "고객사 메일 계정", False),
+        ("ours", "서비스 발송 주소", True),
+        ("customer", "연결한 메일 계정", False),
     ]
 
 
