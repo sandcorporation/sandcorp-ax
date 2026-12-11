@@ -149,6 +149,9 @@ ROLES = {
 AX_HELPER_ISSUER = env.text("HELPER_TOKEN_ISSUER")
 # 검토 환경 전용: 엑셀 파일에 바로 쓰는 가짜 도우미 명령(`fake_helper`). 운영에서는 비운다.
 AX_FAKE_HELPER = env.flag("FAKE_HELPER")
+if AX_FAKE_HELPER and not env.flag("KIT_ALLOW_FAKE"):
+    # 가짜 어댑터와 같은 문턱 — 검토 환경 표시(KIT_ALLOW_FAKE) 없이는 운영 설정이 뜨지 않는다.
+    raise RuntimeError("FAKE_HELPER 는 KIT_ALLOW_FAKE 가 켜진 검토 환경에서만 켠다")
 _HELPER_ISSUERS = (
     [
         {
