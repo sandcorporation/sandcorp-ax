@@ -60,7 +60,7 @@
 <span class="ax-dt-meta ax-mono">{{ m.paste.pasted_at|date:"n/j H:i" }}</span>
 </div>
 <div class="sc-panel-section ax-dt-body">
-{% if mail %}<dl class="ax-kv" aria-label="받은 메일"><dt>보낸 이</dt><dd><span class="ax-mono" style="overflow-wrap: anywhere">{% if mail.sender_name %}{{ mail.sender_name }} &lt;{{ mail.sender }}&gt;{% else %}{{ mail.sender }}{% endif %}</span>{% if mail.manual %} <span class="sc-badge sc-badge--neutral">수동 전달</span>{% endif %}</dd><dt>제목</dt><dd style="overflow-wrap: anywhere">{{ mail.subject|default:"—" }}</dd><dt>받은 시각</dt><dd class="ax-mono">{{ mail.received_at|date:"n/j H:i" }}</dd>{% if previous_url %}<dt>앞 건</dt><dd><a href="{{ previous_url }}">바로 앞 건 보기</a></dd>{% endif %}</dl>{% endif %}
+{% include "intake/_mail_head.html" %}
 {% if alerts %}<ul aria-label="경고" class="ax-alerts">
 {% for a in alerts %}<li class="sc-alert ax-alert {% if a.tone == 'danger' %}sc-alert--error{% elif a.tone == 'warning' %}ax-alert--warning{% endif %}">{% include "web/_icon.html" with name="warn" %}<span><strong>{{ a.title }}</strong> {{ a.body }}</span></li>{% endfor %}
 </ul>{% endif %}

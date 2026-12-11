@@ -7,6 +7,7 @@ urlpatterns: list[URLPattern] = [
     path("", views.inbox, name="inbox"),
     path("w/<str:flow>/", views.inbox, name="flow_inbox"),
     path("w/<str:flow>/writes/", views.writes_page, name="flow_writes"),
+    path("w/<str:flow>/c/<str:message_id>/", views.case_page, name="flow_case"),
     path("m/<str:message_id>/", views.decide, name="decide"),
     path("writes/", views.writes_page, name="writes"),
     path("handoffs/", views.handoffs, name="handoffs"),

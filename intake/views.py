@@ -234,6 +234,34 @@ def _mail(flow: flows.Flow, message: Message) -> dict[str, object]:
     return {"mail": head, "previous_url": previous}
 
 
+@member_page("intake.paste")
+def case_page(request: HttpRequest, slug: str, flow: str, message_id: str) -> HttpResponse:
+    """확인한 건 읽기 — 고객 문의 원문과 우리가 보낸 답장(있으면). 고치기 없음.
+    확인하지 않은 건은 확인할 건의 그 건으로 보낸다(`shell.case_url`)."""
+    chosen = _choose(request, flow)
+    assert chosen is not None
+    message = get_object_or_404(
+        Message.objects.select_related("paste"), pk=message_id, paste__flow=chosen.key
+    )
+    if message.state != Message.State.CONFIRMED:
+        return HttpResponseRedirect(shell.case_url(message, chosen))
+    card = flows.Card(message, message.draft)
+    write = (
+        Write.objects.filter(message=message, target=Write.Target.MAIL_REPLY)
+        .select_related("reply")
+        .first()
+    )
+    context = shell.context(request, "inbox", "건 보기") | {
+        "m": message,
+        "no": message.position + 1,
+        "name": chosen.title(card),
+        "write": write,
+        "reply": getattr(write, "reply", None) if write else None,
+        **_mail(chosen, message),
+    }
+    return render(request, "intake/case.html", context)
+
+
 NONE_ENABLED = "켜진 업무가 없습니다"
 
 
