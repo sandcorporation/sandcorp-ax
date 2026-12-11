@@ -395,6 +395,7 @@ class OrderFlow(flows.Flow):
         return {
             "can_write": shell.can(request, WRITE_SCOPE),
             "has_helper": customers.has_helper(),
+            "unmapped": customers.unmapped_fields(),
             "cf": form,
             "fields": {
                 "name": panel.name,

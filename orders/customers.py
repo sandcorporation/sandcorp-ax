@@ -20,7 +20,7 @@ from django.utils import timezone
 from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import current_tenant
 
-from connector import snapshots, writes
+from connector import mapping, snapshots, writes
 from connector.models import Helper
 from intake import services as intake_services
 from intake.card_hooks import card_changed
@@ -251,6 +251,12 @@ def has_helper() -> bool:
 # ── 확인 카드 ────────────────────────────────────────────────────────────────────────────
 
 FIELDS = ("name", "code", "phone", "address")  # 등록 초안의 거래처 칸
+
+
+def unmapped_fields() -> frozenset[str]:
+    """확인된 거래처 맞춤에 열이 없어 도우미가 쓰지 않는 칸. 맞춤이 확인되기 전에는 없다."""
+    mapped = mapping.confirmed_fields(proposals.SHEET)
+    return frozenset() if mapped is None else frozenset({"phone", "address"}) - mapped
 
 
 @dataclass(frozen=True)
