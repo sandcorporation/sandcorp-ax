@@ -83,7 +83,8 @@ def test_detail_shows_fields_orders_cases_and_handoffs(two_tenants: tuple[Seat, 
     assert "남의 주문" not in body and ">3포</td>" in body and ">4/20</td>" in body
     assert f'href="{a.url("w/orders/")}?m={m.pk}&from=list"' in body
     assert ">보류</span>" in body
-    assert f'href="{a.url("handoffs/")}#h-{handoff.pk}"' in body and ">안 넘김</span>" in body
+    assert f'href="{a.url("handoffs/")}?h={handoff.pk}#h-{handoff.pk}"' in body
+    assert ">안 넘김</span>" in body
     assert 'method="post"' not in body
 
 

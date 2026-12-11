@@ -24,7 +24,7 @@
 </div></section>
 <section class="sc-panel" aria-labelledby="c-handoffs"><div class="sc-panel-section"><h2 id="c-handoffs" class="sc-panel-title">넘길 일</h2>
 {% if handoffs %}<ul class="sc-list" aria-labelledby="c-handoffs">{% url 'intake:handoffs' slug=tenant.slug as handoffs_url %}{% for h in handoffs %}
-<li><div class="ax-grow"><a class="ax-link" href="{{ handoffs_url }}#h-{{ h.pk }}"><span><span class="ax-mono">{{ h.at|date:"n/j H:i" }}</span> · {{ h.reason }}</span></a><div class="sc-list-meta">원문 「{{ h.text|truncatechars:80 }}」</div></div><span class="sc-badge sc-badge--info"><strong>{{ h.to }}</strong></span><span class="sc-badge {% if h.done_at %}sc-badge--success{% else %}sc-badge--neutral{% endif %}">{% if h.done_at %}넘겼음{% else %}안 넘김{% endif %}</span></li>{% endfor %}
+<li><div class="ax-grow"><a class="ax-link" href="{{ handoffs_url }}?h={{ h.pk }}#h-{{ h.pk }}"><span><span class="ax-mono">{{ h.at|date:"n/j H:i" }}</span> · {{ h.reason }}</span></a><div class="sc-list-meta">원문 「{{ h.text|truncatechars:80 }}」</div></div><span class="sc-badge sc-badge--info"><strong>{{ h.to }}</strong></span><span class="sc-badge {% if h.done_at %}sc-badge--success{% else %}sc-badge--neutral{% endif %}">{% if h.done_at %}넘겼음{% else %}안 넘김{% endif %}</span></li>{% endfor %}
 </ul>
 {% else %}<p class="ax-muted">넘길 일이 없습니다</p>{% endif %}
 </div></section>

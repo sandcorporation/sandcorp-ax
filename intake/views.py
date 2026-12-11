@@ -652,8 +652,14 @@ def handoffs(request: HttpRequest, slug: str) -> HttpResponse:
     shown = Handoff.objects.exclude(to=Handoff.ACK).select_related(
         "message", "message__paste", "message__decided_by", "done_by"
     )
-    done = shown.exclude(done_at=None).order_by("-done_at")
-    items = [_handoff_row(h) for h in [*shown.filter(done_at=None)[:100], *done[:50]]]
+    todo = list(shown.filter(done_at=None)[:100])
+    done = list(shown.exclude(done_at=None).order_by("-done_at")[:50])
+    # 링크(`?h=`)가 가리키는 줄은 한도 밖이어도 그 묶음 끝에 그린다.
+    linked = request.GET.get("h", "")
+    if linked.isdecimal() and int(linked) not in {h.pk for h in [*todo, *done]}:
+        for h in shown.filter(pk=int(linked)):
+            (done if h.done_at else todo).append(h)
+    items = [_handoff_row(h) for h in [*todo, *done]]
     return render(
         request, "intake/handoffs.html", shell.context(request, "handoffs") | {"items": items}
     )

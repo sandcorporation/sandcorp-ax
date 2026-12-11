@@ -208,6 +208,7 @@ a.ax-row{text-decoration:none}
 .ax-root .sc-icon-btn{min-width:2.75rem}
 .ax-root .sc-icon-btn,.ax-root .sc-btn--sm,.ax-root .sc-chip,.ax-opt,.ax-check,.ax-root .sc-sidenav-item,.ax-row,.ax-root summary{min-height:2.75rem}
 .ax-root a:not(.sc-btn):not(.ax-row):not(.sc-sidenav-item){display:inline-flex;align-items:center;min-height:2.75rem}
+.ax-root .sc-list-title a{min-width:2.75rem}
 .ax-root input[type=checkbox],.ax-root input[type=radio]{width:1.5rem;height:1.5rem}
 .ax-root label:has(> input[type=checkbox]),.ax-root label:has(> input[type=radio]){display:flex;align-items:center;min-height:2.75rem}
 .ax-root .sc-input,.ax-root .sc-select{font-size:16px;min-height:2.75rem}
