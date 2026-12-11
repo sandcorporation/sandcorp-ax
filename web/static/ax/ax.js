@@ -139,8 +139,9 @@ document.addEventListener("DOMContentLoaded", () => {
   for (const box of document.querySelectorAll("[data-route]")) if (box.closest("form")) showRouteFields(box.closest("form"));
 });
 
-// 연결 칸을 바꾸면 그 연결의 범위 글·폴더 칸(후보·받기 권한 단추)을 바로 다시 그린다.
-// 연결마다의 칸은 화면이 `.mb-inlet` 안 JSON 으로 싣는다 — 저장 오류 뒤에도 새로고침 없이 고른다.
+// 연결 칸을 바꾸면 그 연결의 범위 글·폴더 칸(후보·받기 권한 단추)과 받기 경로 「연결 메일함」의
+// 꺼짐·까닭 글(`block`)을 바로 다시 그린다. 연결마다의 칸은 화면이 `.mb-inlet` 안 JSON 으로
+// 싣는다 — 저장 오류 뒤에도 새로고침 없이 고른다. 이미 골라 둔 경로는 끄지 않는다(서버와 같은 법).
 document.addEventListener("change", (event) => {
   const select = event.target;
   if (!(select instanceof HTMLSelectElement) || select.name !== "mailbox" || !select.form) return;
@@ -150,6 +151,13 @@ document.addEventListener("change", (event) => {
   const view = data && data[select.value];
   if (scope && scope.classList.contains("sc-field-hint") && data) scope.textContent = view ? view.scope : "";
   if (!view) return;
+  const route = select.form.querySelector('input[name="mail_route"][value="mailbox"]');
+  const why = route && route.closest("label").querySelector("[data-inlet-block]");
+  if (route && !route.checked) {
+    route.disabled = Boolean(view.block);
+    why.textContent = view.block;
+    why.hidden = !view.block;
+  }
   box.querySelector('[data-inlet="read"]').hidden = !view.needs_read;
   box.querySelector('[data-inlet="pick"]').hidden = view.needs_read;
   const folder = box.querySelector('select[name="folder"]');

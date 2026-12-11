@@ -12,7 +12,8 @@ from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat, seat
-from intake import slack_link
+from intake import mail_settings, slack_link
+from intake.mailbox_link import Connection
 from intake.models import FlowDef, FlowSettings
 from intake.tests.slack_fake import FakeSlack
 from mailgate import inbound
@@ -21,6 +22,31 @@ from mailgate.triage import Reason
 
 PAGE = "settings/flow/"
 KEY = "quote_mail"
+
+
+def _c(cid: str, provider: str, *, read: bool = False, state: str = "connected") -> Connection:
+    return Connection(cid, provider, f"{cid}@example.com", state, read, "u", True)  # type: ignore[arg-type]
+
+
+def test_preselect_puts_receivable_outlook_first_even_without_read() -> None:
+    """Gmail 이 먼저 있어도 받기 경로로 쓸 수 있는 Outlook 을 골라 둔다 — 받기 권한이 없어도
+    그 자리에서 [받기 권한 더하기]로 간다. 받기 되는 Outlook 이 있으면 그것(#188)."""
+    gmail, fresh, read = _c("g", "google"), _c("o", "microsoft"), _c("r", "microsoft", read=True)
+    assert mail_settings._preselect([gmail, fresh]) == "o"
+    assert mail_settings._preselect([gmail, fresh, read]) == "r"
+    assert mail_settings._preselect([_c("b", "microsoft", state="needs_reconnect"), gmail]) == "g"
+    assert mail_settings._preselect([]) == ""
+
+
+def test_receive_block_follows_the_connection() -> None:
+    """받기 경로 「연결 메일함」의 꺼짐 까닭 — 서버와 스크립트(연결마다 `block`)가 같이 쓴다
+    (#188)."""
+    gmail, outlook = _c("g", "google"), _c("o", "microsoft")
+    both = [gmail, outlook]
+    assert mail_settings.receive_block(gmail, both) == mail_settings.GMAIL_SEND_ONLY
+    assert mail_settings.receive_block(outlook, both) == ""
+    assert mail_settings.receive_block(None, both) == ""
+    assert mail_settings.receive_block(None, []) == mail_settings.NO_CONNECTION
 
 
 @pytest.fixture(autouse=True)

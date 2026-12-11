@@ -5,13 +5,15 @@
 저장·켜기 뒤엔 누른 단추에 남고 결과 알림이 그 단추의 설명으로 읽힌다(#130·#172).
 저장 오류 뒤 연결을 바꿔도 폴더 칸이 따라온다(#168).
 메일 연결에서 돌아온 결과 알림도 초점 받은 제목·폴더 칸의 설명으로 읽힌다(#179).
-화면에서 고른 받기 경로는 받기 권한을 더하고 돌아와도 남는다(#187)."""
+화면에서 고른 받기 경로는 받기 권한을 더하고 돌아와도 남는다(#187). 받기 경로 「연결 메일함」의
+꺼짐·까닭 글은 고른 연결을 따르고, Gmail 이 먼저 있어도 Outlook 을 골라 둔다(#188)."""
 
 from __future__ import annotations
 
 import re
 from collections.abc import Generator
 from dataclasses import asdict
+from datetime import timedelta
 from urllib.parse import urlsplit
 
 import pytest
@@ -22,7 +24,7 @@ from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.mailbox.testing import FakeProviders
 
 from accounts.testing import Seat, seat
-from intake import mailbox_link, mailbox_page, slack_link
+from intake import mail_settings, mailbox_link, mailbox_page, slack_link
 from intake.mailbox_link import Outcome
 from intake.models import FlowDef, FlowSettings
 from intake.tests import mailbox_kit as kit
@@ -308,5 +310,47 @@ def test_route_picked_on_screen_survives_adding_read(
         )
         page.keyboard.press("ArrowDown")
         expect(spot).to_have_value(INBOX)
+    wide = page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
+    assert wide <= 0, f"가로 스크롤 {wide}px"
+
+
+def test_inlet_block_follows_connection_with_gmail_first(
+    page: Page, live_server: LiveServer, send_only: tuple[Seat, FakeProviders]
+) -> None:
+    """Gmail(보내기만)이 먼저, Outlook 이 보내기만으로 연결돼 있으면 Outlook 을 골라 두고 「연결
+    메일함」을 고를 수 있다. 연결을 바꾸면 꺼짐·까닭 글이 따라 바뀐다(#188)."""
+    who, _ = send_only
+    gmail = stored(who, CS.mail, "google")
+    with with_tenant(who.tenant):
+        first = line(who).connected_at - timedelta(days=1)
+        type(gmail).objects.filter(pk=gmail.pk).update(connected_at=first)
+    page.context.add_cookies(
+        [{"name": "sessionid", "value": who.client.cookies["sessionid"].value,
+          "url": live_server.url}]
+    )  # fmt: skip
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(who.url("settings/flow/"))
+    form = page.get_by_role("form", name="견적 문의 경로·주소")
+    connection = form.get_by_role("combobox", name="연결")
+    inlet = form.get_by_role("radio", name="연결 메일함")
+    expect(connection).to_have_value(line(who).pk)
+    expect(inlet).to_be_enabled()
+    expect(inlet).to_have_accessible_name("연결 메일함")
+
+    connection.focus()
+    connection.select_option(gmail.pk)  # 키보드 화살표와 같은 change
+    expect(inlet).to_be_disabled()
+    expect(inlet).to_have_accessible_name(f"연결 메일함 {mail_settings.GMAIL_SEND_ONLY}")
+    connection.select_option(line(who).pk)
+    expect(inlet).to_be_enabled()
+    expect(inlet).to_have_accessible_name("연결 메일함")
+
+    form.get_by_role("radio", name="전달 웹훅").focus()
+    page.keyboard.press("ArrowDown")
+    expect(inlet).to_be_focused()
+    expect(inlet).to_be_checked()
+    for _ in range(3):
+        page.keyboard.press("Tab")
+    expect(form.get_by_role("button", name="받기 권한 더하기")).to_be_focused()
     wide = page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
     assert wide <= 0, f"가로 스크롤 {wide}px"
