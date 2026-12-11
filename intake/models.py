@@ -146,6 +146,8 @@ class LedgerEntry(TenantScoped):
         GROUPED = "grouped", "출력 묶음 정함"
         PRINTED = "printed", "출력"
         DRIVER = "driver", "기사 정함"
+        PROPOSAL_MADE = "proposal_made", "거래처 제안"
+        PROPOSAL_MOVED = "proposal_moved", "거래처 제안 처리"
 
     at = models.DateTimeField(default=now)
     action = models.CharField(max_length=32, choices=Action.choices)
