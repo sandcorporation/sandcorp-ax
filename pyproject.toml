@@ -84,7 +84,7 @@ ignore = ["RUF001", "RUF002", "RUF003"]
 python_version = "3.14"
 strict = true
 plugins = ["mypy_django_plugin.main"]
-files = ["config", "web", "accounts", "intake", "orders", "connector", "slack", "axhelper", "conftest.py", "manage.py"]
+files = ["config", "web", "accounts", "intake", "orders", "connector", "slack", "axhelper", "proposals", "conftest.py", "manage.py"]
 explicit_package_bases = true
 
 [tool.django-stubs]

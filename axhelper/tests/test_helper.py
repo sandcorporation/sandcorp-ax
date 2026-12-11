@@ -21,7 +21,7 @@ from axhelper.loop import Helper, digest
 from axhelper.server import Server, ServerError
 from connector import clients, jobs
 from connector.models import Job, Snapshot
-from connector.testing import HELPER_IDP
+from connector.testing import HELPER_IDP, bind
 from orders import reference
 
 T0 = datetime(2026, 4, 14, 0, 0, tzinfo=UTC)
@@ -83,14 +83,15 @@ def test_read_job_sends_snapshot_then_hash_only(
 ) -> None:
     a, b = two_tenants
     clients.register(a.tenant, "pc-alpha", principal=system_principal("test", "cli"))
+    bind(a.tenant, {"customers": CUSTOMERS})
     calls: list[tuple[str, dict[str, str]]] = []
     helper = _helper(idp, "pc-alpha", _book(), calls)
 
     helper.send_snapshots()
     helper.send_snapshots()  # 바뀐 게 없다 → 해시만
-    assert [p for p, _ in calls] == ["/helper/snapshot/customers"] * 2
-    assert calls[0][1]["Content-Encoding"] == "gzip"
-    assert calls[0][1]["X-Helper-Version"] == "0.1.0"
+    assert [p for p, _ in calls] == ["/helper/map", *["/helper/snapshot/customers"] * 2]
+    assert calls[1][1]["Content-Encoding"] == "gzip"
+    assert calls[1][1]["X-Helper-Version"] == "0.1.0"
     with with_tenant(a.tenant):
         assert [c.name for c in reference.current().customers] == ["박말순", "선우길"]
         snap = Snapshot.objects.get()

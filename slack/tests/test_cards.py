@@ -172,7 +172,7 @@ def test_mail_case_card_links_to_its_flow_inbox_and_shows_flow_and_subject(a: Se
 
 def test_blank_field_card_offers_fill_on_web(a: Seat) -> None:
     with with_tenant(a.tenant):
-        FlowSettings.objects.create(ai_enabled=False)
+        FlowSettings.objects.create(flow="orders", ai_enabled=False)
     _paste(a, "점적 4롤")  # 보낸 사람 없음 → 거래처 빈 칸
     _work()
     (card,) = _posted()

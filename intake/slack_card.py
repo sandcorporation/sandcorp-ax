@@ -2,7 +2,8 @@
 
 - `case_card`: 확인 필요·보류·확인됨·버림 건 카드. 빈 칸이 있으면 [확인] 대신 [웹에서 채우기].
   첫 줄 아래 업무 이름(메일 건은 메일 제목도) 줄. 배송일이 있는 흐름은 품목 아래 배송일 줄
-  (없으면 「배송일 미정」).
+  (없으면 「배송일 미정」). 새 거래처 제안에 묶인 건은 상태 줄 위에 거래처 부분(요약과
+  [같음]·[장부에 쓰기])이 붙는다.
 - `press`: 상태 × 단추 전이표 — 누른 단추에 할 일, 본인에게 보일 말, 뒤 카드.
 - `purged_card`: 보관 기한이 지나 내용을 지운 건 — 고객·본문 조각·단추 없이 한 줄.
 - `write_card`·`limit_card`: 엑셀 쓰기 실패·불일치, AI 한도 알림.
@@ -22,7 +23,7 @@ from typing import Any, Literal
 
 from django.utils import timezone
 
-Button = Literal["confirm", "hold", "fill", "open"]
+Button = Literal["confirm", "hold", "fill", "open", "same", "write"]
 Effect = Literal["confirm", "hold", "fill", "already"]
 
 LABELS: dict[str, str] = {
@@ -30,6 +31,8 @@ LABELS: dict[str, str] = {
     "hold": "보류",
     "fill": "웹에서 채우기",
     "open": "웹에서 열기",
+    "same": "같음",
+    "write": "장부에 쓰기",
 }
 LINK_BUTTONS = ("fill", "open")  # 웹으로 가는 단추(url)
 STATES = {"pending": "확인 필요", "held": "보류", "confirmed": "확인됨", "skipped": "버림"}
@@ -38,6 +41,16 @@ NO_DELIVERY = "배송일 미정"
 SHOWN_ITEMS = 3
 FILL_ON_WEB = "웹에서 채우세요"
 CASE_PREFIX = "ax"  # 건 카드의 kit 카드 종류 접두사
+
+
+@dataclass(frozen=True)
+class CustomerPart:
+    """카드의 거래처 부분: 제안(`head`)과 한 줄 설명, 덧붙는 줄, 거래처 단추 하나."""
+
+    head: str = ""
+    detail: str = ""
+    notes: Sequence[str] = ()
+    button: Literal["same", "write"] | None = None
 
 
 @dataclass(frozen=True)
@@ -57,6 +70,7 @@ class Case:
     delivery: str | None = None  # 배송일 표기, 빈 글은 미정. None 은 배송일 없는 흐름(줄 없음)
     flow: str = ""  # 업무 이름 — 한 채널에 여러 업무 건이 올라온다
     subject: str = ""  # 메일로 받은 건의 메일 제목
+    proposal: CustomerPart | None = None  # 거래처 부분(없으면 줄·단추 없음)
 
     @property
     def special(self) -> bool:
@@ -104,6 +118,15 @@ def _status(case: Case) -> str:
 
 
 def _buttons(case: Case) -> tuple[Button, ...]:
+    """거래처 단추가 있으면 맨 앞에 — 거래처를 정하기 전의 [웹에서 채우기]는 뺀다."""
+    own = _case_buttons(case)
+    part = case.proposal
+    if part is None or part.button is None:
+        return own
+    return (part.button, *(tuple(b for b in own if b != "fill") or ("open",)))
+
+
+def _case_buttons(case: Case) -> tuple[Button, ...]:
     first: Button = "fill" if case.missing else "confirm"
     if case.state == "pending":
         return (first, "hold", "open")
@@ -128,6 +151,15 @@ def _delivery(day: str) -> str:
     return f"배송일 {escape(day)}" if day else NO_DELIVERY
 
 
+def _customer(part: CustomerPart | None) -> list[str]:
+    if part is None:
+        return []
+    head = [f"거래처: *{escape(part.head)}*"] if part.head else []
+    if head and part.detail:
+        head = [f"{head[0]} — {escape(part.detail)}"]
+    return [*head, *(escape(n) for n in part.notes)]
+
+
 def _card(case: Case, status: str, buttons: tuple[Button, ...]) -> Shape:
     items = [escape(i) for i in case.items[:SHOWN_ITEMS]]
     if (rest := len(case.items) - SHOWN_ITEMS) > 0:
@@ -140,6 +172,7 @@ def _card(case: Case, status: str, buttons: tuple[Button, ...]) -> Shape:
         *kind,
         *items,
         *delivery,
+        *_customer(case.proposal),
         escape(status),
         f"받은 시각 {_time(case.received_at)}",
     )
@@ -218,7 +251,7 @@ def status_line(card: Shape) -> str:
 def blocks(
     card: Shape, *, case_id: str, web_url: str, prefix: str = CASE_PREFIX
 ) -> list[dict[str, Any]]:
-    """카드 → Slack 블록. 확인·보류 단추 값은 건 id, 웹 단추는 `web_url` 로 간다.
+    """카드 → Slack 블록. 확인·보류·거래처 단추 값은 건 id, 웹 단추는 `web_url` 로 간다.
 
     `action_id` 는 kit 꼴 `<카드 종류 접두사>:<단추>` — 접두사로 kit 가 처리기를 찾는다."""
     out: list[dict[str, Any]] = [

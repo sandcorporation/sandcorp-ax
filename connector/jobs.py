@@ -26,10 +26,14 @@ from sandcorp_kit.core.transitions import (
 )
 from sandcorp_kit.jobs.registry import JobContext, periodic
 
+from connector import mapping
+from connector.common_model import KINDS
 from connector.models import Job
 
 LEASE = timedelta(minutes=2)
 BATCH = 20
+# 새 줄을 더하지 않는 장부 시트: 공용 모형 가운데 새 줄은 주문장부와 거래처만이다.
+NO_NEW_ROWS = frozenset(KINDS) - {"orders", "customers"}
 S = Job.Status
 
 MACHINE = StateMachine(
@@ -70,8 +74,23 @@ class NotOwner(Conflict):
     code = "not_owner"
 
 
+def _adds_rows(payload: dict[str, Any]) -> bool:
+    if payload.get("update_only"):
+        return False
+    return any(not line.get("update_only") for line in payload.get("lines", []))
+
+
 def create(kind: str, payload: dict[str, Any] | None = None) -> Job:
-    job = Job(kind=kind, payload=payload or {})
+    """새 대기 일감. 쓰기 일감은 지금 맞춤(`map`)을 싣는다 — 그 뒤 맞춤이 바뀌어도 도우미는
+    만들 때의 것으로 쓴다. 확인된 맞춤이 없는 시트면 싣지 않는다(도우미 설정 파일 값).
+
+    `NO_NEW_ROWS` 시트에 새 줄이 생길 수 있는 쓰기(`update_only` 가 아닌 줄)는 `InvalidArgs`."""
+    payload = dict(payload or {})
+    if kind == Job.Kind.WRITE and payload.get("sheet") in NO_NEW_ROWS and _adds_rows(payload):
+        raise InvalidArgs(f"{KINDS[payload['sheet']]} 시트에는 새 줄을 쓰지 않는다")
+    if kind == Job.Kind.WRITE and (found := mapping.sheets().get(payload.get("sheet", ""))):
+        payload["map"] = found
+    job = Job(kind=kind, payload=payload)
     MACHINE.check_initial(Job.Status.OPEN, job)
     job.save(force_insert=True)
     return job

@@ -2,6 +2,7 @@
 {% block main %}
 <section class="ax-view" aria-labelledby="w-h">
 <div class="sc-page-head"><div><h1 id="w-h" class="sc-page-head-title">{{ flow_def.writes_label }}</h1><p class="sc-page-head-sub">{{ sheet }}</p></div></div>
+{% include "intake/_writes_tabs.html" %}
 {% if notice %}<div role="alert" tabindex="-1" autofocus class="sc-alert sc-alert--error ax-alert">{% include "web/_icon.html" with name="warn" %}<span>{{ notice }}</span></div>{% endif %}
 <dl class="sc-stat">
 {% for label, tone, n in stats %}<div class="sc-stat-item"><dt class="sc-stat-label">{{ label }}</dt><dd class="sc-stat-value{% if n and tone == 'danger' or n and tone == 'mis' %} sc-tone-danger{% elif n and tone == 'warning' %} sc-tone-warning{% endif %}">{{ n }}</dd></div>{% endfor %}

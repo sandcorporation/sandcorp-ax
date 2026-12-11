@@ -66,14 +66,18 @@ def test_old_mail_and_reply_lose_body_and_address_state_and_ledger_stay(
 
     # 90일이 아직 안 됐다 — 본문·주소는 그대로(걸러낸 첫 줄만 7일이 지나 지운다).
     out = _run(a, T0 + 89 * DAY)
-    assert out == {"pastes": 0, "heads": 0, "replies": 0, "filtered": 1, "confirmations": 0}
+    assert out == {
+        "pastes": 0, "heads": 0, "replies": 0, "filtered": 1, "confirmations": 0, "proposals": 0
+    }  # fmt: skip
     with with_tenant(a.tenant):
         reply = ReplyMail.objects.get()
         assert (reply.to, reply.text) == (CUSTOMER, reply.text) and reply.text
         assert MailHead.objects.filter(sender=CUSTOMER).count() == 2
 
     out = _run(a, T0 + 91 * DAY)
-    assert out == {"pastes": 1, "heads": 1, "replies": 1, "filtered": 0, "confirmations": 1}
+    assert out == {
+        "pastes": 1, "heads": 1, "replies": 1, "filtered": 0, "confirmations": 1, "proposals": 0
+    }  # fmt: skip
     with with_tenant(a.tenant):
         old, new = Message.objects.order_by("paste__pasted_at")
         assert (old.text, old.paste.text, old.ai) == ("", "", {})
@@ -105,7 +109,7 @@ def test_old_mail_and_reply_lose_body_and_address_state_and_ledger_stay(
 
     # 다시 돌아도 같은 결과, 비운 건의 화면도 열린다.
     assert _run(a, T0 + 92 * DAY) == {
-        "pastes": 0, "heads": 0, "replies": 0, "filtered": 0, "confirmations": 0
+        "pastes": 0, "heads": 0, "replies": 0, "filtered": 0, "confirmations": 0, "proposals": 0
     }  # fmt: skip
     with use_clock(FixedClock(T0 + 92 * DAY)):
         assert a.client.get(a.url(f"w/{KEY}/writes/")).status_code == 200

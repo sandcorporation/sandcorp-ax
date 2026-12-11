@@ -8,9 +8,10 @@ class IntakeConfig(AppConfig):
     def ready(self) -> None:
         from sandcorp_kit.core import outbox
 
-        from intake import ai, config_flow, report  # noqa: F401 — 문서 렌더러 적재(키트 등록부가 닫히기 전)
+        from intake import ai, config_flow, map_ai, report  # noqa: F401 — 문서 렌더러 적재(키트 등록부가 닫히기 전)
 
         outbox.register(ai.TOPIC, ai.SuggestHandler())
+        outbox.register(map_ai.TOPIC, map_ai.SuggestHandler())
 
         from sandcorp_kit.mailbox.models import MailConnection
         from sandcorp_kit.mailbox.signals import connection_invalidated

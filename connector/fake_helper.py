@@ -17,7 +17,16 @@ from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.core.errors import Conflict, InvalidArgs, NotFound
 from sandcorp_kit.core.models import Tenant
 
-from axhelper.excel import ReadOnly, Row, SaveFailed, SheetMap, col_index, rows_of
+from axhelper.excel import (
+    MAX_COLUMNS,
+    ReadOnly,
+    Row,
+    SaveFailed,
+    SheetMap,
+    col_index,
+    header_values,
+    rows_of,
+)
 from axhelper.server import ServerError
 from connector import api
 
@@ -51,6 +60,17 @@ class XlsxFile:
             n: {c: ws.cell(n, col_index(c)).value for c in cols} for n in range(1, ws.max_row + 1)
         }
         return rows_of(sheet, lines)
+
+    def tabs(self) -> list[str]:
+        return list(self._book.sheetnames)
+
+    def header(self, tab: str, row: int) -> list[str]:
+        ws = self._book[tab]
+        last = min(int(ws.max_column), MAX_COLUMNS)
+        # `ws.cell` 은 없는 줄을 만들어 `max_row` 를 늘린다 — 있는 줄만 읽는다
+        if row > ws.max_row:
+            return []
+        return header_values([ws.cell(row, n).value for n in range(1, last + 1)])
 
     def ready(self) -> None:
         if not os.access(self.path, os.W_OK):
@@ -93,6 +113,12 @@ class LocalServer:
         if m := _SNAPSHOT.match(path):
             return api.do_snapshot(m["sheet"], data)
         raise NotFound(path)
+
+    def get(self, path: str) -> Any:
+        if path != "map":
+            raise ServerError(404, path.encode())
+        with with_tenant(self.tenant):
+            return json.loads(json.dumps(api.do_map()))
 
     def post(self, path: str, data: dict[str, Any], *, compress: bool = False) -> Any:
         body = json.loads(json.dumps(data, ensure_ascii=False, default=str))

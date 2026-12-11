@@ -10,6 +10,7 @@ from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat, assert_closed, assert_isolated
 from connector import snapshots
+from connector.testing import bind_all
 from intake.models import Message
 from orders import reference, services
 from orders.models import UnitMemory
@@ -34,6 +35,7 @@ SHEET_ROW = {
 
 
 def _load(seat: Seat) -> None:
+    bind_all(seat.tenant, "orders")
     with with_tenant(seat.tenant):
         reference.replace(json.loads(DATA.read_text()))
 

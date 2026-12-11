@@ -17,7 +17,7 @@ from sandcorp_kit.core.ops import system_principal
 from accounts.testing import Seat
 from connector import clients, jobs, snapshots
 from connector.models import Job, SnapshotRow
-from connector.testing import HELPER_IDP
+from connector.testing import HELPER_IDP, bind_all
 from orders import reference
 
 T0 = datetime(2026, 4, 14, 0, 0, tzinfo=UTC)
@@ -57,6 +57,7 @@ def test_one_credential_one_tenant_decided_by_server(
 ) -> None:
     a, b = two_tenants
     _register(a, "pc-alpha")
+    bind_all(a.tenant, "customers")
     with pytest.raises(clients.OtherTenant):
         _register(b, "pc-alpha")
     with use_clock(FixedClock(T0)):

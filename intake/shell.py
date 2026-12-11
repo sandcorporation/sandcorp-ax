@@ -29,7 +29,7 @@ from intake.money import monthly_limit
 
 HELPER_STALE = timedelta(minutes=2)  # 도우미는 5초마다 온다 — 2분 안 오면 꺼짐
 NOTICE_KEY = "ax_notice"
-ADMIN_TABS = ("settings", "flow_settings", "mailbox", "report")
+ADMIN_TABS = ("settings", "flow_settings", "mailbox", "ledger_map", "report")
 
 
 @dataclass(frozen=True)
@@ -72,6 +72,39 @@ def notify(
     """다음 화면에 한 번 띄울 알림. `undo` 는 되살릴 건 id, `reopen` 은 처리함을 되돌릴 넘길 일 id,
     `focus` 면 다음 화면이 초점을 옮긴다(글이면 옮길 자리 이름 — 화면이 `data-focus` 를 단다)."""
     request.session[NOTICE_KEY] = {"text": text, "undo": undo, "focus": focus, "reopen": reopen}
+
+
+@dataclass(frozen=True)
+class WritesTab:
+    label: str
+    href: str
+    count: int
+    current: bool
+
+
+def writes_tabs(request: HttpRequest, flow: flows.Flow, *, extra: bool = False) -> list[WritesTab]:
+    """쓰기 상태 화면의 갈래: 업무의 장부와, 권한이 있으면 업무가 따로 쓰는 장부(`extra`).
+    갈래가 하나면 빈 목록."""
+    side = flow.extra_writes
+    if side is None or not can(request, flow.extra_writes_scope):
+        return []
+    side_url = reverse(side.url, kwargs={"slug": current_tenant().slug})
+    return [
+        WritesTab(flow.noun, flow_url("writes", flow), _open_writes(flow), not extra),
+        WritesTab(side.label, side_url, flow.extra_writes_count(), extra),
+    ]
+
+
+def _open_writes(flow: flows.Flow) -> int:
+    return Write.objects.filter(status__in=writes.OPEN, message__paste__flow=flow.key).count()
+
+
+def _writes_count(request: HttpRequest, flow: flows.Flow) -> int:
+    """메뉴의 쓰기 상태 수: 끝나지 않은 쓰기, 쓰기를 미룬 건, 권한이 있으면 따로 쓰는 장부의 것."""
+    count = _open_writes(flow) + flow.held_count()
+    if flow.extra_writes and can(request, flow.extra_writes_scope):
+        count += flow.extra_writes_count()
+    return count
 
 
 def helper_state() -> HelperState:
@@ -200,9 +233,7 @@ def _nav(
                         "writes",
                         flow.writes_label,
                         flow_url("writes", flow),
-                        Write.objects.filter(
-                            status__in=writes.OPEN, message__paste__flow=flow.key
-                        ).count(),
+                        _writes_count(request, flow),
                     ),
                     NavItem("handoffs", "넘길 일", url("intake:handoffs")),
                 ],
@@ -231,6 +262,9 @@ def _nav(
         )
         admin.append(
             NavItem("mailbox", "메일 연결", url("intake:mailbox"), mark="mail" if cut else "")
+        )
+        admin.append(
+            NavItem("ledger_map", "장부 칸 맞추기", url("intake:ledger_map"), icon="writes")
         )
     if can(request, "member.manage"):
         admin.append(NavItem("report", "보고서", url("intake:report")))

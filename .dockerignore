@@ -11,5 +11,6 @@
 !slack
 !axhelper
 !mailgate
+!proposals
 **/__pycache__
 **/tests

@@ -160,7 +160,14 @@ def suggest(paste: Paste, principal: Principal) -> int:
 def ready(paste: Paste) -> None:
     """AI 후보 채움이 끝났다(또는 물을 것이 없다) — 확인할 건을 카드에 넣을 자리."""
     with transaction.atomic():
-        cases_ready(paste.messages.filter(state__in=Message.OPEN).order_by("position"))
+        messages = list(
+            paste.messages.select_related("paste")
+            .filter(state__in=Message.OPEN)
+            .order_by("position")
+        )
+        for message in messages:
+            flows.of(message).on_ready(message)
+        cases_ready(messages)
 
 
 def queue(paste: Paste, principal: Principal) -> Outbox | None:
@@ -180,7 +187,7 @@ def queue(paste: Paste, principal: Principal) -> Outbox | None:
     return outbox.enqueue(TOPIC, payload, idempotency_key=paste.pk, max_attempts=ATTEMPTS)
 
 
-def _principal(data: dict[str, Any]) -> Principal:
+def principal_from(data: dict[str, Any]) -> Principal:
     return Principal(**{**data, "scopes": frozenset(data.get("scopes", []))})
 
 
@@ -190,7 +197,7 @@ class SuggestHandler:
     def send(self, row: Outbox) -> None:
         paste = Paste.objects.filter(pk=row.payload["paste"]).first()
         if paste is not None:
-            suggest(paste, _principal(row.payload["principal"]))
+            suggest(paste, principal_from(row.payload["principal"]))
             ready(paste)
 
     def lookup(self, row: Outbox) -> outbox.Seen:

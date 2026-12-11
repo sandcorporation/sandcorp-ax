@@ -14,7 +14,7 @@ from axhelper.excel import FakeExcel, SheetMap
 from axhelper.loop import Helper
 from connector.fake_helper import LocalServer
 from connector.models import Job, Write
-from connector.testing import job_of
+from connector.testing import bind, job_of
 from intake.models import LedgerEntry, Message
 from orders import reference
 from orders.models import OrderLine
@@ -60,6 +60,7 @@ def _say(seat: Seat, line: str, at: timedelta) -> Message:
 
 
 def _setup(seat: Seat) -> None:
+    bind(seat.tenant, {"orders": ORDERS})
     with with_tenant(seat.tenant):
         reference.replace(json.loads(DATA.read_text()))
 
@@ -192,6 +193,9 @@ def test_helper_does_not_write_an_id_found_twice() -> None:
     excel = FakeExcel({"주문장부": {1: HEADER, 2: dict(row), 3: dict(row)}})
 
     class Server:
+        def get(self, path: str) -> Any:
+            return {}
+
         def post(self, path: str, data: dict[str, Any], *, compress: bool = False) -> Any:
             return {}
 
@@ -271,7 +275,7 @@ def _vanished(a: Seat, line: str) -> FakeExcel:
     """사본에 있는 주문 줄을 사람이 엑셀에서 지운 뒤 변경·취소를 확인했다."""
     _setup(a)
     excel, helper = _hand_edited(a)
-    del excel.tabs["주문장부"][2]
+    del excel.book["주문장부"][2]
     _say(a, line, timedelta(minutes=1))
     with use_clock(FixedClock(T0 + timedelta(minutes=2))):
         assert helper.tick() == 1
@@ -283,7 +287,7 @@ def test_change_of_row_gone_from_excel_is_missing_not_appended(
 ) -> None:
     a, _ = two_tenants
     excel = _vanished(a, "[박말순] [오전 9:00] 석회고토 세포로 바꿔줘요")
-    assert list(excel.tabs["주문장부"]) == [1]  # 반쪽 줄을 덧붙이지 않는다
+    assert list(excel.book["주문장부"]) == [1]  # 반쪽 줄을 덧붙이지 않는다
     with with_tenant(a.tenant):
         write = Write.objects.get()
         assert write.status == "mismatch"
@@ -297,7 +301,7 @@ def test_cancel_of_row_gone_from_excel_is_missing_not_appended(
 ) -> None:
     a, _ = two_tenants
     excel = _vanished(a, "[박말순] [오전 9:00] 석회고토 취소해주세요")
-    assert list(excel.tabs["주문장부"]) == [1]
+    assert list(excel.book["주문장부"]) == [1]
     with with_tenant(a.tenant):
         assert job_of(Write.objects.get()).result == {"missing": ["XL1"]}
 
@@ -313,7 +317,7 @@ def test_change_of_written_row_gone_from_excel_and_copy_is_missing(
     _say(a, "[박말순] [오전 7:00] 석회고토 다섯포", timedelta())
     with use_clock(FixedClock(T0 + timedelta(minutes=1))):
         assert helper.tick() == 1
-    del excel.tabs["주문장부"][2]
+    del excel.book["주문장부"][2]
     with use_clock(FixedClock(T0 + timedelta(minutes=2))):
         helper.send_snapshots()
     change = _say(a, "[박말순] [오전 9:00] 석회고토 세포로 바꿔줘요", timedelta(minutes=3))
@@ -323,7 +327,7 @@ def test_change_of_written_row_gone_from_excel_and_copy_is_missing(
         assert job_of(write).payload["lines"][0]["update_only"] is True
     with use_clock(FixedClock(T0 + timedelta(minutes=4))):
         assert helper.tick() == 1
-    assert list(excel.tabs["주문장부"]) == [1]
+    assert list(excel.book["주문장부"]) == [1]
     with with_tenant(a.tenant):
         write.refresh_from_db()
         assert write.status == "mismatch"

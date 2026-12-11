@@ -439,9 +439,14 @@ def _digit_tail(name: str) -> str:
     return ""
 
 
+PHONE = re.compile(r"(?<![\d-])0\d{1,2}[- .]?\d{3,4}[- .]?\d{4}(?![\d-])")
+
+
 def find_qtys(text: str, ref: Reference | None = None) -> list[Qty]:
     out = []
-    for m in _QTY.finditer(_mask_names(ref, text)):
+    # 전화번호의 숫자는 수량이 아니다(#229). 길이는 그대로 둔다.
+    masked = PHONE.sub(lambda m: "#" * len(m[0]), _mask_names(ref, text))
+    for m in _QTY.finditer(masked):
         if m[1] is not None:
             value, unit_raw = int(m[1].replace(",", "")), m[2]
         elif m[3] is not None:
@@ -982,7 +987,9 @@ def make_line(ref: Reference, raw: str, item_text: str, q: Qty | None) -> Line:
 
 def build_lines(ref: Reference, text: str) -> list[Line]:
     lines = []
-    segs = [s.strip() for s in re.split(r"[\n,.;·]|그리고", _no_photo(text))]
+    # 점으로 적은 전화번호가 문장 나누기에 쪼개지지 않게 먼저 붙임표로 바꾼다.
+    body = PHONE.sub(lambda m: m[0].replace(".", "-"), _no_photo(text))
+    segs = [s.strip() for s in re.split(r"[\n,.;·]|그리고", body)]
     for seg in filter(None, segs):
         qs = find_qtys(seg, ref)
         if not qs:
