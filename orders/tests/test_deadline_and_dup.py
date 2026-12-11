@@ -54,6 +54,44 @@ def test_화면_품목_줄에도_기한_말이_없다(two_tenants: tuple[Seat, S
     assert raws and all("금요일" not in x for x in names + raws)
 
 
+@pytest.mark.parametrize(
+    ("due", "note"),
+    [
+        ("12월 20일까지", "12월 20일까지"),
+        ("20일까지", "20일까지"),
+        ("오후 3시까지", "오후 3시까지"),
+        ("3시 전에", "3시 전에"),
+    ],
+)
+def test_숫자_든_기한_말은_수량이_아니라_줄이_쪼개지지_않고_비고로_간다(
+    due: str, note: str
+) -> None:
+    draft = P.parse(P.Reference(), f"{due} 품목 A 40개 부탁드립니다", today="2026-12-12")
+    (line,) = draft.lines
+    assert (line.item, line.raw, line.qty, line.unit) == (
+        "품목 A",
+        "품목 A 40개 부탁드립니다",
+        40,
+        "개",
+    )
+    assert note in draft.note
+
+
+def test_화면에서도_숫자_든_기한_말로_줄이_쪼개지지_않는다(two_tenants: tuple[Seat, Seat]) -> None:
+    a, _ = two_tenants
+    with use_clock(FixedClock(T0)):
+        text = "12월 20일까지 품목 A 40개, 오후 3시까지 품목 B 12개 부탁드립니다."
+        assert a.client.post(a.url(), {"text": text}).status_code == 303
+    with with_tenant(a.tenant):
+        (message,) = Message.objects.all()
+        url = shell.case_url(message)
+    html = a.client.get(url).content.decode()
+    names = re.findall(r'name="code-\d+"[^>]*>\s*<option value="">([^<]*)</option>', html)
+    qtys = re.findall(r'name="qty-\d+"[^>]*value="([^"]*)"', html)
+    assert names == ["품목 A · 단가표에 없음", "품목 B · 단가표에 없음"] and qtys == ["40", "12"]
+    assert all("까지" not in x for x in re.findall(r"원문 「([^」]*)」", html))
+
+
 def _fail(a: Seat, text: str, **extra: str) -> str:
     box._load(a)
     a.client.post(a.url(), {"text": f"[방순임] [오전 9:00] {text}"})
