@@ -265,7 +265,7 @@ def test_both_rows_with_the_same_excel_id_are_on_the_board(
         reference.replace(json.loads(DATA.read_text()))
         snapshots.receive("orders", "h", rows)
         lines = dispatch.board(date.fromisoformat(SHIP)).lines
-    assert [(x.row["item"], x.row["twin"], x.round) for x in lines] == [
+    assert [(x.row["item"], x.row["duplicated"], x.round) for x in lines] == [
         ("석회고토 20kg", True, "오전"),
         ("원예용 상토 50L", True, "오전"),
     ]
@@ -321,3 +321,21 @@ def test_dated_marks_only_relative_words() -> None:
     assert parser.dated("오늘 오후, 모레 꼭", "2026-04-30") == "오늘(4/30) 오후, 모레(5/2) 꼭"
     assert parser.dated("내일(4/15)", "2026-04-14") == "내일(4/15)"  # 이미 붙은 날짜
     assert parser.dated("내일", "") == "내일" and parser.dated("화요일", "2026-04-14") == "화요일"
+
+
+def test_printout_shows_twin_value_and_old_village(two_tenants: tuple[Seat, Seat]) -> None:
+    """지난 출력의 줄에는 `village` 가 있고 그때의 `twin` 은 겹친 줄 표시다."""
+    a, _ = two_tenants
+    rows = [
+        {"customer": "박말순", "village": "솔내읍", "twin": True},
+        {"customer": "선우길", "twin": "새터", "duplicated": False},
+        {"customer": "반영순", "twin": "", "duplicated": False},
+    ]
+    with with_tenant(a.tenant):
+        p = Printout.objects.create(
+            flow=dispatch.FLOW, day=date.fromisoformat(SHIP), group="오전", at=T0, rows=rows
+        )
+    page = a.client.get(a.url(f"dispatch/{p.pk}/")).content.decode()
+    assert "<strong>박말순</strong> · 솔내읍</td>" in page
+    assert "<strong>선우길</strong> · 새터</td>" in page
+    assert "<strong>반영순</strong></td>" in page

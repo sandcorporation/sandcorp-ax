@@ -154,7 +154,12 @@ def test_confirm_raises_the_version_the_helper_downloads() -> None:
         sources = dict(ColumnMap.objects.values_list("column", "source"))
     assert (sources["B"], sources["D"]) == ("ai", "admin")
     assert "판 1 확인됨" in admin.client.get(admin.url(URL)).content.decode()
+    # 아무것도 바꾸지 않은 확인은 판 그대로
     assert post(admin, col_0_C="", col_0_D="phone").status_code == 302
+    with with_tenant(admin.tenant):
+        assert mapping.version() == 1
+    assert "판 1 그대로 확인됨" in admin.client.get(admin.url(URL)).content.decode()
+    assert post(admin, col_0_C="phone", col_0_D="").status_code == 302
     with with_tenant(admin.tenant):
         assert mapping.version() == 2
 
@@ -322,3 +327,152 @@ def test_confirmed_map_is_shown_before_any_header_is_read() -> None:
     page = admin.client.get(admin.url(URL)).content.decode()
     assert page.count('aria-label="거래처 칸"') == 1
     assert 'aria-label="상호 모형 칸"' in page and 'value="confirm"' in page
+
+
+def extra_columns() -> dict[str, tuple[str, str]]:
+    """확인된 거래처 맞춤의 열 → (모형 칸, 역할)."""
+    maps = ColumnMap.objects.filter(kind="customers").exclude(model_field="")
+    return {m.column: (m.model_field, m.role) for m in maps}
+
+
+def test_extra_column_takes_the_header_as_its_name() -> None:
+    admin = seat("alpha", role="admin")
+    read(admin, values=["거래처코드", "상호", " 마을 ", "메모"])
+
+    assert post(admin, col_0_C="extra", col_0_D="").status_code == 302
+    with with_tenant(admin.tenant):
+        assert do_map()["sheets"]["customers"]["columns"] == {"name": "B", "extra:마을": "C"}
+        assert mapping.version() == 1
+        assert mapping.customer_roles() == {}
+
+
+def test_changing_only_the_role_keeps_the_version() -> None:
+    admin = seat("alpha", role="admin")
+    read(admin)
+    assert post(admin, col_0_C="extra", col_0_D="extra").status_code == 302
+
+    assert post(admin, col_0_C="extra", col_0_D="extra", role_0_D="twin").status_code == 302
+    with with_tenant(admin.tenant):
+        assert mapping.version() == 1
+        assert mapping.customer_roles() == {"twin": "메모"}
+    page = admin.client.get(admin.url(URL))
+    rows = page.context["sections"][0].rows
+    assert [(r.field, r.role) for r in rows[2:]] == [("extra", ""), ("extra", "twin")]
+
+
+def test_confirmed_extra_column_keeps_its_name_until_unmapped() -> None:
+    admin = seat("alpha", role="admin")
+    read(admin)
+    assert post(admin, col_0_C="", col_0_D="extra").status_code == 302
+    with with_tenant(admin.tenant):
+        ColumnMap.objects.filter(column="D").update(migrated_from="village")
+    read(admin, values=[*HEAD[:3], "마을명"])
+
+    assert post(admin, col_0_C="", col_0_D="extra", role_0_D="owner").status_code == 302
+    with with_tenant(admin.tenant):
+        assert extra_columns()["D"] == ("extra:메모", "owner")
+        assert ColumnMap.objects.get(column="D").migrated_from == "village"
+        assert mapping.version() == 1
+
+    assert post(admin, col_0_C="", col_0_D="").status_code == 302
+    assert post(admin, col_0_C="", col_0_D="extra").status_code == 302
+    with with_tenant(admin.tenant):
+        assert extra_columns()["D"] == ("extra:마을명", "")
+        assert ColumnMap.objects.get(column="D").migrated_from == ""
+        assert mapping.version() == 3
+
+
+def test_dropping_a_confirmed_sheet_raises_the_version() -> None:
+    admin = seat("alpha", role="admin")
+    bind(admin.tenant, {"customers": SheetMap(tab="거래처", id_col="A", columns={"name": "B"})})
+    bind(admin.tenant, {"products": SheetMap(tab="품목", id_col="A", columns={"name": "B"})})
+    with with_tenant(admin.tenant):
+        before = mapping.version()
+        user = admin.user
+        choice = mapping.Choice("거래처", "customers", 1, "A", (mapping.Column("B", "", "name"),))
+        assert mapping.confirm([choice], {"거래처"}, user) == before
+        assert mapping.confirm([choice], {"거래처", "품목"}, user) == before + 1
+
+
+@pytest.mark.parametrize(
+    ("head", "changes", "message", "focus"),
+    [
+        (
+            ["거래처코드", "상호", "마을", " 마을 "],
+            {"col_0_C": "extra", "col_0_D": "extra"},
+            "추가 칸 이름 「마을」이 둘입니다",
+            ("C", "field"),
+        ),
+        (
+            ["거래처코드", "상호", "가" * 59, "메모"],
+            {"col_0_C": "extra"},
+            "추가 칸 이름은 58자까지입니다",
+            ("C", "field"),
+        ),
+        (
+            HEAD,
+            {"col_0_C": "extra", "col_0_D": "extra", "role_0_C": "twin", "role_0_D": "twin"},
+            "동명 구분은 한 칸만 고를 수 있습니다",
+            ("D", "role"),
+        ),
+        (
+            HEAD,
+            {"col_0_C": "extra", "col_0_D": "extra", "role_0_C": "owner", "role_0_D": "owner"},
+            "넘길 담당자는 한 칸만 고를 수 있습니다",
+            ("D", "role"),
+        ),
+        (HEAD, {"role_0_C": "twin"}, "역할은 추가 칸에만 고를 수 있습니다", ("C", "role")),
+        (
+            HEAD,
+            {"col_0_C": "extra", "role_0_C": "boss"},
+            "역할은 추가 칸에만 고를 수 있습니다",
+            ("C", "role"),
+        ),
+    ],
+)
+def test_confirm_refuses_bad_extra_columns(
+    head: list[str], changes: dict[str, str], message: str, focus: tuple[str, str]
+) -> None:
+    admin = seat("alpha", role="admin")
+    read(admin, values=head)
+    response = post(admin, **changes)
+    assert response.status_code == 200
+    assert any(message in e for e in response.context["errors"])
+    rows = response.context["sections"][0].rows
+    assert [(r.column, r.focus) for r in rows if r.focus] == [focus]
+    html = response.content.decode()
+    assert 'aria-describedby="lm-errors"' in html
+    assert html.count(" data-focus") == 1
+    with with_tenant(admin.tenant):
+        assert not SheetBinding.objects.filter(version__gt=0).exists()
+
+
+def test_a_name_of_58_letters_is_accepted() -> None:
+    admin = seat("alpha", role="admin")
+    read(admin, values=["거래처코드", "상호", "가" * 58, "메모"])
+    assert post(admin, col_0_C="extra").status_code == 302
+    with with_tenant(admin.tenant):
+        assert extra_columns()["C"] == ("extra:" + "가" * 58, "")
+
+
+def test_only_the_customer_sheet_takes_extra_columns() -> None:
+    admin = seat("alpha", role="admin")
+    read(admin)
+    response = post(admin, kind_0="products", col_0_C="unit", col_0_D="extra")
+    assert response.status_code == 302
+    with with_tenant(admin.tenant):
+        assert mapping.sheets()["products"]["columns"] == {"name": "B", "unit": "C"}
+
+
+def test_saved_view_shows_extra_columns_and_roles() -> None:
+    admin = seat("alpha", role="admin")
+    bind(
+        admin.tenant,
+        {"customers": SheetMap(tab="거래처", id_col="A", columns={"name": "B", "village": "C"})},
+    )
+    with with_tenant(admin.tenant):
+        ColumnMap.objects.filter(column="C").update(role="twin")
+    page = admin.client.get(admin.url(URL)).content.decode()
+    table = page[page.index('aria-label="거래처 칸"') :].split("</ul>")[0]
+    assert "추가 칸 · 마을" in table
+    assert "동명 구분" in table

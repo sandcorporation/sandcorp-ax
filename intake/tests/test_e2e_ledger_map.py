@@ -65,11 +65,33 @@ def test_candidates_then_confirm(page: Page, live_server: LiveServer, admin: Sea
         }
 
 
+def test_extra_column_and_role(page: Page, live_server: LiveServer, admin: Seat) -> None:
+    page.set_viewport_size({"width": 390, "height": 844})
+    _open(page, live_server, admin)
+    field = page.get_by_role("combobox", name="메모 모형 칸")
+    role = page.get_by_role("combobox", name="메모 역할")
+    expect(role).to_be_disabled()
+    field.select_option("extra")
+    expect(page.get_by_text("이름 「메모」")).to_be_visible()
+    field.focus()
+    page.keyboard.press("Tab")
+    expect(role).to_be_focused()
+    field_box, role_box = field.bounding_box(), role.bounding_box()
+    assert field_box and role_box and role_box["y"] >= field_box["y"] + field_box["height"]
+    page.get_by_role("button", name="확인").click()
+    expect(page.get_by_role("status").filter(has_text="판 1 확인됨")).to_be_visible()
+
+    role.select_option("twin")
+    page.get_by_role("button", name="확인").click()
+    expect(page.get_by_role("status").filter(has_text="판 1 그대로 확인됨")).to_be_visible()
+    expect(role).to_have_value("twin")
+
+
 def test_narrow_screen_and_reread(page: Page, live_server: LiveServer, admin: Seat) -> None:
     page.set_viewport_size({"width": 390, "height": 844})
     _open(page, live_server, admin)
     row = page.get_by_role("list", name="거래처 칸").get_by_role("listitem").nth(1)
-    head, pick = row.get_by_text("상호"), row.get_by_role("combobox")
+    head, pick = row.get_by_text("상호").first, row.get_by_role("combobox", name="상호 모형 칸")
     expect(pick).to_be_visible()
     head_box, pick_box = head.bounding_box(), pick.bounding_box()
     assert head_box and pick_box and pick_box["y"] >= head_box["y"] + head_box["height"]

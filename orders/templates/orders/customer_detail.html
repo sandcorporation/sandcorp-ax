@@ -1,0 +1,32 @@
+{% extends "web/app.html" %}
+{% block main %}
+<section class="ax-view" aria-labelledby="c-h">
+<div class="sc-page-head"><div><h1 id="c-h" class="sc-page-head-title">{% if customer %}{{ customer.name }}{% else %}사본에 없는 거래처{% endif %} <span class="ax-mono">{{ code }}</span></h1></div></div>
+{% if customer %}<section class="sc-panel" aria-labelledby="c-fields"><div class="sc-panel-section"><h2 id="c-fields" class="sc-panel-title">칸</h2>
+<dl class="ax-kv">{% for label, value, role in fields %}<dt>{{ label }}</dt><dd>{{ value|default:"—" }}{% if role %} <span class="sc-badge sc-badge--info">{{ role }}</span>{% endif %}</dd>{% endfor %}</dl>
+</div></section>
+<section class="sc-panel" aria-labelledby="c-orders"><div class="sc-panel-section"><h2 id="c-orders" class="sc-panel-title">최근 주문</h2>
+{% if orders %}<div class="sc-table-scroll">
+<table class="sc-table ax-cards" aria-labelledby="c-orders">
+<thead><tr><th scope="col">받은 날</th><th scope="col">수량</th><th scope="col">품목</th><th scope="col">배송일</th><th scope="col">회차</th></tr></thead>
+<tbody>
+{% for o in orders %}<tr><td class="ax-mono">{{ o.received }}</td><td class="ax-mono">{{ o.qty }}</td><td class="ax-cards-wide" data-label="품목"><span class="ax-cards-value">{{ o.item }}</span></td><td class="ax-cards-wide ax-mono" data-label="배송일">{{ o.delivery }}</td><td class="ax-cards-wide ax-mono" data-label="회차">{{ o.round }}</td></tr>
+{% endfor %}</tbody>
+</table>
+</div>
+{% else %}<p class="ax-muted">주문이 없습니다</p>{% endif %}
+</div></section>{% endif %}
+<section class="sc-panel" aria-labelledby="c-cases"><div class="sc-panel-section"><h2 id="c-cases" class="sc-panel-title">최근 건</h2>
+{% if cases %}<ul class="sc-list" aria-labelledby="c-cases">{% for c in cases %}
+<li><div class="ax-grow"><a class="ax-link" href="{{ c.url }}"><span><span class="ax-mono">{{ c.m.paste.pasted_at|date:"n/j H:i" }}</span>{% if c.kind %} · {{ c.kind }}{% endif %}</span></a><div class="sc-list-meta">{{ c.summary|truncatechars:80 }}</div></div><span class="sc-badge {% if c.m.state == 'confirmed' %}sc-badge--success{% elif c.m.state == 'held' %}sc-badge--warning{% else %}sc-badge--neutral{% endif %}">{{ c.m.get_state_display }}</span></li>{% endfor %}
+</ul>
+{% else %}<p class="ax-muted">건이 없습니다</p>{% endif %}
+</div></section>
+<section class="sc-panel" aria-labelledby="c-handoffs"><div class="sc-panel-section"><h2 id="c-handoffs" class="sc-panel-title">넘길 일</h2>
+{% if handoffs %}<ul class="sc-list" aria-labelledby="c-handoffs">{% url 'intake:handoffs' slug=tenant.slug as handoffs_url %}{% for h in handoffs %}
+<li><div class="ax-grow"><a class="ax-link" href="{{ handoffs_url }}?h={{ h.pk }}#h-{{ h.pk }}"><span><span class="ax-mono">{{ h.at|date:"n/j H:i" }}</span> · {{ h.reason }}</span></a><div class="sc-list-meta">원문 「{{ h.text|truncatechars:80 }}」</div></div><span class="sc-badge sc-badge--info"><strong>{{ h.to }}</strong></span><span class="sc-badge {% if h.done_at %}sc-badge--success{% else %}sc-badge--neutral{% endif %}">{% if h.done_at %}넘겼음{% else %}안 넘김{% endif %}</span></li>{% endfor %}
+</ul>
+{% else %}<p class="ax-muted">넘길 일이 없습니다</p>{% endif %}
+</div></section>
+</section>
+{% endblock %}

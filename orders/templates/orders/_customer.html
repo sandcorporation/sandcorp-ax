@@ -12,7 +12,7 @@
 {% if c.proposal.candidates|length > 1 %}
 <fieldset class="ax-box"{% if cf.errors.candidate %} aria-invalid="true" aria-describedby="cust-candidate-e"{% endif %}>
 <legend class="sc-field-label">후보 · 근거</legend>
-{% for x in c.proposal.candidates %}<label class="ax-opt" for="cust-cand-{{ forloop.counter0 }}"><input type="radio" id="cust-cand-{{ forloop.counter0 }}" name="candidate" value="{{ x.code }}" aria-describedby="cust-cand-{{ forloop.counter0 }}-why"{% if forloop.first and cf.focus == "candidate" %} autofocus{% endif %}><span style="min-width: 0"><span class="ax-opt-l">{{ x.name }}{% if x.village %} · {{ x.village }}{% endif %} · {{ x.code }}</span><span id="cust-cand-{{ forloop.counter0 }}-why" class="ax-opt-n">{{ x.reasons|join:" · " }}</span></span></label>
+{% for x in c.proposal.candidates %}<label class="ax-opt" for="cust-cand-{{ forloop.counter0 }}"><input type="radio" id="cust-cand-{{ forloop.counter0 }}" name="candidate" value="{{ x.code }}" aria-describedby="cust-cand-{{ forloop.counter0 }}-why"{% if forloop.first and cf.focus == "candidate" %} autofocus{% endif %}><span style="min-width: 0"><span class="ax-opt-l">{{ x.name }}{% with twin=ref|twin_value:x.code %}{% if twin %} · {{ twin }}{% endif %}{% endwith %} · {{ x.code }}</span><span id="cust-cand-{{ forloop.counter0 }}-why" class="ax-opt-n">{{ x.reasons|join:" · " }}</span></span></label>
 {% endfor %}
 {% if cf.errors.candidate %}<p id="cust-candidate-e" role="alert" class="sc-field-error">{{ cf.errors.candidate }}</p>{% endif %}
 </fieldset>
@@ -26,7 +26,7 @@
 <summary class="sc-btn sc-btn--secondary sc-btn--sm">다른 거래처</summary>
 <div class="sc-field">
 <label class="sc-field-label" for="cust-other">다른 거래처</label>
-<select id="cust-other" name="other" class="sc-select"{% if cf.errors.other %} aria-invalid="true" aria-describedby="cust-other-e" autofocus{% endif %}><option value="">—</option>{% for x in ref.customers %}<option value="{{ x.code }}">{{ x.name }} · {{ x.village }} · {{ x.phone }}</option>{% endfor %}</select>
+<select id="cust-other" name="other" class="sc-select"{% if cf.errors.other %} aria-invalid="true" aria-describedby="cust-other-e" autofocus{% endif %}><option value="">—</option>{% for x in ref.customers %}<option value="{{ x.code }}">{{ x|customer_line:ref }}</option>{% endfor %}</select>
 {% if cf.errors.other %}<p id="cust-other-e" role="alert" class="sc-field-error">{{ cf.errors.other }}</p>{% endif %}
 <button type="submit" name="step" value="other" class="sc-btn sc-btn--sm">이 거래처로 맞추기</button>
 </div>
@@ -59,7 +59,7 @@
 <summary class="sc-btn sc-btn--secondary sc-btn--sm">같음으로 바꾸기</summary>
 <div class="sc-field">
 <label class="sc-field-label" for="cust-same">같은 거래처</label>
-<select id="cust-same" name="same_code" class="sc-select"{% if cf.errors.same_code %} aria-invalid="true" aria-describedby="cust-same-e" autofocus{% endif %}><option value="">—</option>{% for x in ref.customers %}<option value="{{ x.code }}">{{ x.name }} · {{ x.village }} · {{ x.phone }}</option>{% endfor %}</select>
+<select id="cust-same" name="same_code" class="sc-select"{% if cf.errors.same_code %} aria-invalid="true" aria-describedby="cust-same-e" autofocus{% endif %}><option value="">—</option>{% for x in ref.customers %}<option value="{{ x.code }}">{{ x|customer_line:ref }}</option>{% endfor %}</select>
 {% if cf.errors.same_code %}<p id="cust-same-e" role="alert" class="sc-field-error">{{ cf.errors.same_code }}</p>{% endif %}
 <button type="submit" name="step" value="sameas" class="sc-btn sc-btn--sm">같음으로 맞추기</button>
 </div>

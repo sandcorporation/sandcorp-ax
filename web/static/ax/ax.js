@@ -226,6 +226,22 @@ function ledgerSource(select) {
   badge.textContent = "관리자";
   badge.hidden = !select.value;
   select.removeAttribute("aria-invalid");
+  select.removeAttribute("aria-describedby");
+  ledgerExtra(select);
+}
+
+// 역할과 추가 칸 이름은 「추가 칸」을 고른 줄에만. 다른 칸으로 바꾸면 역할을 비운다.
+function ledgerExtra(select) {
+  const row = select.closest("li");
+  const extra = select.value === "extra";
+  const role = row.querySelector("[data-role]");
+  role.disabled = !extra;
+  if (!extra) {
+    role.value = "";
+    role.removeAttribute("aria-invalid");
+    role.removeAttribute("aria-describedby");
+  }
+  row.querySelector("[data-extra-name]").hidden = !extra;
 }
 
 document.addEventListener("change", async (event) => {
@@ -239,11 +255,15 @@ document.addEventListener("change", async (event) => {
       select.replaceChildren(new Option("맞추지 않음", ""), ...fields.map(([name, label]) => new Option(label, name)));
       ledgerSource(select);
     }
+    for (const cell of sheet.querySelectorAll("[data-role-cell]")) cell.hidden = input.value !== "customers";
     sheet.querySelector("[data-rows]").hidden = !input.value;
     sheet.querySelector("[data-row]").disabled = !input.value;
     sheet.querySelector("[data-id]").disabled = !input.value;
   } else if (input.hasAttribute("data-field")) {
     ledgerSource(input);
+  } else if (input.hasAttribute("data-role")) {
+    input.removeAttribute("aria-invalid");
+    input.removeAttribute("aria-describedby");
   } else if (input.hasAttribute("data-row") && input.value && input.value !== input.dataset.row) {
     const body = new FormData(form);
     body.set("action", "reread");

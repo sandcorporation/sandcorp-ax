@@ -1,0 +1,1 @@
+{% if customer_link %}<p class="ax-hint"><a class="ax-link" href="{% url 'orders:customer_detail' slug=tenant.slug code=customer_link.code %}" aria-label="{{ customer_link.name }} {{ customer_link.code }} 거래처 보기">{{ customer_link.name }} 거래처 보기</a></p>{% endif %}

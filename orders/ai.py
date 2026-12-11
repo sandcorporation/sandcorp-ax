@@ -190,7 +190,7 @@ def shortlist(ref: parser.Reference, draft: parser.Draft, wanted: list[str]) -> 
     if "customer" in wanted:
         query = _grams(f"{draft.sender} {draft.text}")
         scored = (
-            (_score((c.name, c.base, c.contact, c.village), query), c.code) for c in ref.customers
+            (_score((c.name, c.base, c.contact, ref.twin(c)), query), c.code) for c in ref.customers
         )
         known = [code for code in draft.customer.candidates if ref.customer(code)]
         customers = list(dict.fromkeys([*known, *_top(scored, CUSTOMER_LIMIT)]))[:CUSTOMER_LIMIT]

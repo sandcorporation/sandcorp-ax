@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from datetime import datetime
 from statistics import median
-from typing import Any
+from typing import Any, cast
 
 from django.contrib.auth.models import AbstractBaseUser
 from django.db import transaction
+from django.db.models import CharField
 from django.http import QueryDict
 from django.utils import timezone
 from sandcorp_kit.core.clock import now
@@ -40,9 +42,8 @@ def receive_paste(
     )
     made = flow.drafts(text, timezone.localdate(paste.pasted_at).isoformat())
     for i, (original, draft) in enumerate(made):
-        Message.objects.create(
-            paste=paste, position=i, text=original, draft={**draft, **(extra or {})}
-        )
+        message = Message(paste=paste, position=i, text=original, draft={**draft, **(extra or {})})
+        flows.save_draft(message)
     LedgerEntry.objects.create(
         at=paste.pasted_at,
         action=LedgerEntry.Action.PASTED,
@@ -70,13 +71,12 @@ def confirm(
         now(),
         by.pk,
     )
-    message.save()
+    flows.save_draft(message)
     _close_held(message, by)
     for h in result.handoffs:
-        Handoff.objects.create(
-            message=message, at=message.decided_at, to=h.to, customer=h.customer,
-            text=h.text, reason=h.reason,
-        )  # fmt: skip
+        # `customer` 는 표시 줄 「이름 · …」이라 앞이 이름이다.
+        name = "" if result.new_customer else h.customer.split(" · ")[0]
+        _hand_off(message, h, name=name, at=message.decided_at)
     LedgerEntry.objects.create(
         at=message.decided_at,
         action=LedgerEntry.Action.CONFIRMED,
@@ -108,7 +108,7 @@ def _step(
     decided = to in (Message.State.CONFIRMED, Message.State.SKIPPED)
     message.state = to
     message.decided_at, message.decided_by_id = (now(), by.pk) if decided else (None, None)
-    message.save()
+    message.save(update_fields=["state", "decided_at", "decided_by"])
     LedgerEntry.objects.create(
         action=action, actor_id=by.pk, paste_id=message.paste_id, message=message
     )
@@ -161,13 +161,32 @@ def hold(message_id: str, by: AbstractBaseUser) -> None:
     message = Message.objects.select_related("paste").get(pk=message_id)
     flow = flows.of(message)
     title = flow.title(flows.Card(message, message.draft))  # 목록 줄 제목과 같은 규칙
+    note = flows.HandoffNote(
+        Handoff.HELD,
+        "" if title == flows.NO_SENDER else title,
+        flow.headline(message),
+        "확인 전에 보류",
+    )
+    # 제목은 거래처 후보일 수 있어 이름은 보낸 사람으로만 잇는다.
+    _hand_off(message, note, name=str(message.draft.get("sender") or ""), at=now())
+
+
+def _hand_off(message: Message, note: flows.HandoffNote, *, name: str, at: datetime) -> None:
+    """넘길 일을 만드는 한 곳. 거래처 코드는 건 코드가 먼저고, 없으면 `name` 이 사본의 한 곳일 때
+    그 코드. 넘길 곳·거래처 이름은 칸 길이로 자른다(추가 칸 값은 길이 제한이 없다)."""
     Handoff.objects.create(
         message=message,
-        to=Handoff.HELD,
-        customer="" if title == flows.NO_SENDER else title,
-        text=flow.headline(message),
-        reason="확인 전에 보류",
+        at=at,
+        to=note.to[: _length("to")],
+        customer=note.customer[: _length("customer")],
+        customer_code=message.customer_code or (flows.customer_named(name) if name else ""),
+        text=note.text,
+        reason=note.reason,
     )
+
+
+def _length(name: str) -> int:
+    return cast("CharField[str, str]", Handoff._meta.get_field(name)).max_length or 0
 
 
 @transaction.atomic

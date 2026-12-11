@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Any
@@ -19,7 +19,7 @@ from connector import snapshots, writes
 from intake import flows, shell
 from intake.models import Message
 from orders import ai, customers, dispatch, ledger_writes, parser, reference, services
-from orders.models import OrderLine
+from orders.models import Customer, OrderLine
 from proposals.models import CustomerProposal, ProposalMessage
 from proposals.services import WRITE_SCOPE
 
@@ -234,6 +234,7 @@ class OrderFlow(flows.Flow):
     kind_tones = {"change": "warning", "cancel": "warning"}  # noqa: RUF012
     output = flows.Slot("orders:dispatch", "배차표")
     review = flows.Slot("orders:prices", "단가 확인 필요")
+    directory = flows.Slot("orders:customers", "거래처")
     extra_writes = flows.Slot("orders:customer_writes", "거래처")
     extra_writes_scope = WRITE_SCOPE
     card_actions_template = "orders/_card_actions.html"
@@ -361,8 +362,16 @@ class OrderFlow(flows.Flow):
             else:
                 message.ai.pop("lines")
         message.draft = parser.draft_to_dict(draft)
-        message.save(update_fields=["draft", "ai"])
+        flows.save_draft(message, ["ai"])
         return True
+
+    def customer_code(self, draft: Mapping[str, Any]) -> str:
+        picked = draft.get("customer") or {}
+        return str(picked.get("code") or "")[:32]  # 폼이 보낸 값이라 칸 길이를 넘을 수 있다
+
+    def customer_named(self, name: str) -> str:
+        codes = list(Customer.objects.filter(name=name).values_list("code", flat=True)[:2])
+        return codes[0] if len(codes) == 1 else ""
 
     def on_ready(self, message: Message) -> None:
         customers.consider(message)
@@ -388,11 +397,15 @@ class OrderFlow(flows.Flow):
         return held.values("message_id").order_by().distinct().count()
 
     def card_context(self, request: HttpRequest, card: flows.Card) -> dict[str, Any]:
+        # 링크는 화면에서 고른 값이 아니라 저장된 거래처 코드의 것. 사본에 없는 코드는 이름이 없다.
+        code = card.message.customer_code
+        linked = card.extra["ref"].customer(code) if code else None
+        link = {"customer_link": linked} if linked and shell.can(request, "intake.paste") else {}
         panel: customers.Panel | None = card.extra.get("customer")
         if panel is None:
-            return {}
+            return link
         form: customers.Form = getattr(request, "ax_customer", None) or customers.Form()
-        return {
+        return link | {
             "can_write": shell.can(request, WRITE_SCOPE),
             "has_helper": customers.has_helper(),
             "unmapped": customers.unmapped_fields(),

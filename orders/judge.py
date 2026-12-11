@@ -45,7 +45,6 @@ class Confirmed:
 class Candidate(TypedDict):
     code: str
     name: str
-    village: str
     reasons: list[str]
 
 
@@ -133,9 +132,7 @@ def judge(
     for code, why in reasons.items():
         found = ref.customer(code)
         assert found is not None
-        candidates.append(
-            {"code": code, "name": found.name, "village": found.village, "reasons": why}
-        )
+        candidates.append({"code": code, "name": found.name, "reasons": why})
     if candidates:
         return Verdict(candidates, [])
     new = []

@@ -1,5 +1,7 @@
 """넘길 일: 보류한 건이 오고, 처리함 표시를 한다(#31)."""
 
+from datetime import timedelta
+
 from sandcorp_kit.core.clock import FixedClock, use_clock
 from sandcorp_kit.core.context import with_tenant
 
@@ -95,3 +97,28 @@ def test_marked_done_can_be_undone(two_tenants: tuple[Seat, Seat]) -> None:
     a.client.get(a.url("handoffs/"))  # 알림은 한 번만
     page = a.client.get(a.url("handoffs/")).content.decode()
     assert page.count(reopen % held.pk) == 1  # 처리한 건 목록에서도
+
+
+def test_linked_handoff_is_listed_even_past_the_limit(two_tenants: tuple[Seat, Seat]) -> None:
+    """거래처 상세의 링크(`?h=`)가 가리키는 줄은 최근 50건 밖이어도 그린다(#239)."""
+    a, b = two_tenants
+    _load(a)
+    with use_clock(FixedClock(T0)):
+        a.client.post(a.url(), {"text": BATCH})
+        first, _, _ = _messages(a)
+    with with_tenant(a.tenant):
+        old, *_ = [
+            Handoff.objects.create(
+                message=first, to=Handoff.HELD, text="상토", reason="보류",
+                done_at=T0 + timedelta(minutes=i),
+            )
+            for i in range(51)
+        ]  # fmt: skip
+    row = f'id="h-{old.pk}"'
+    assert row not in a.client.get(a.url("handoffs/")).content.decode()
+    page = a.client.get(a.url(f"handoffs/?h={old.pk}")).content.decode()
+    assert page.count(row) == 1 and page.count('<li id="h-') == 51
+
+    other = b.client.get(b.url(f"handoffs/?h={old.pk}"))
+    assert other.status_code == 200 and row not in other.content.decode()
+    assert a.client.get(a.url("handoffs/?h=x")).status_code == 200
