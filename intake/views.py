@@ -757,7 +757,7 @@ class HandoffRow:
     case_url: str
     case_state: str
     erased: bool = False  # 보관 기한이 지나 건 내용을 지웠다(#131-19)
-    by: str = ""  # 올린 사람 — 확인한 사람, 보류는 원장 보류 줄의 사람(#163-6)
+    by: str = ""  # 올린 사람 — 확인한 사람, 보류 넘길 일은 원장 보류 줄의 사람(#163-6)
 
     @property
     def name(self) -> str:
@@ -776,14 +776,16 @@ def _handoff_row(h: Handoff) -> HandoffRow:
     flow = flows.of(m)
     url = shell.case_url(m, flow, from_list=True) if m.state in Message.OPEN else ""
     by = m.decided_by
-    if by is None:
+    if by is None or h.to == Handoff.HELD:
         held = (
             LedgerEntry.objects.filter(message=m, action=LedgerEntry.Action.HELD)
             .select_related("actor")
             .order_by("-at", "-pk")
             .first()
         )
-        by = held.actor if held else None
+        # 보류 넘길 일의 「올린 사람」은 보류한 사람 — 그 뒤 다른 사람이 정했어도
+        if held:
+            by = held.actor
     return HandoffRow(
         h,
         flows.label_of(m),

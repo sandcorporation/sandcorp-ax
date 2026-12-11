@@ -24,10 +24,6 @@ class NotARound(ValueError):
     pass
 
 
-class NotOnBoard(LookupError):
-    """그날 배차표에 없는 줄(다른 날·다른 테넌트 줄 id)."""
-
-
 class NothingToLoad(ValueError):
     """그 회차에 실을 주문(취소 아닌 줄)이 없다 — 출력하지 않는다."""
 

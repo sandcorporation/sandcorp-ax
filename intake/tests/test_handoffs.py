@@ -2,11 +2,12 @@
 
 from datetime import timedelta
 
+from django.contrib.auth.models import User
 from sandcorp_kit.core.clock import FixedClock, use_clock
 from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat
-from intake.models import Handoff
+from intake.models import Handoff, Message
 from orders.tests.test_confirm_box import BATCH, T0, _form, _load, _messages
 
 
@@ -122,3 +123,21 @@ def test_linked_handoff_is_listed_even_past_the_limit(two_tenants: tuple[Seat, S
     other = b.client.get(b.url(f"handoffs/?h={old.pk}"))
     assert other.status_code == 200 and row not in other.content.decode()
     assert a.client.get(a.url("handoffs/?h=x")).status_code == 200
+
+
+def test_held_handoff_names_whoever_held_it_even_if_another_decided(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    from intake import views
+
+    a, _ = two_tenants
+    _load(a)
+    with use_clock(FixedClock(T0)):
+        a.client.post(a.url(), {"text": BATCH})
+        first, *_ = _messages(a)
+        a.client.post(a.url(f"m/{first.id}/"), {"action": "hold"})
+    other = User.objects.create(username="kim@example.test", email="kim@example.test")
+    with with_tenant(a.tenant):
+        Message.objects.filter(pk=first.pk).update(decided_by=other)
+        held = Handoff.objects.select_related("message").get(message=first, to=Handoff.HELD)
+        assert views._handoff_row(held).by == "owner"  # 보류한 사람(주인 메일 앞부분)
