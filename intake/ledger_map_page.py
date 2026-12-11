@@ -314,13 +314,8 @@ def _check(request: HttpRequest, posted: list[tuple[int, Section]]) -> list[str]
     return errors
 
 
-def _confirm(request: HttpRequest) -> HttpResponse:
-    posted = _apply(request.POST, sections())
-    errors = _check(request, posted)
-    if errors:
-        _focus_first(posted)
-        return _render(request, [s for _, s in posted], errors=errors)
-    choices = [
+def _choices(sections_: list[Section]) -> list[mapping.Choice]:
+    return [
         mapping.Choice(
             tab=s.header.tab,
             kind=s.kind,
@@ -336,15 +331,26 @@ def _confirm(request: HttpRequest) -> HttpResponse:
                 for r in s.rows
             ),
         )
-        for _, s in posted
+        for s in sections_
         if s.kind
     ]
+
+
+def _confirm(request: HttpRequest) -> HttpResponse:
+    posted = _apply(request.POST, sections())
+    errors = _check(request, posted)
+    if errors:
+        _focus_first(posted)
+        return _render(request, [s for _, s in posted], errors=errors)
+    choices = _choices([s for _, s in posted])
     assert isinstance(request.user, User)  # member_page 가 로그인을 지킨다
     before = mapping.version()
     version = mapping.confirm(choices, {s.header.tab for _, s in posted}, request.user)
     request.session.pop(_draft_key(), None)
-    kept = " 그대로" if version == before else ""
-    shell.notify(request, f"판 {version}{kept} 확인됨")
+    if version == before:
+        shell.notify(request, f"판 {version} 그대로 확인됨 · 역할 저장됨")
+    else:
+        shell.notify(request, f"판 {version} 확인됨")
     return _back()
 
 
@@ -519,7 +525,8 @@ def _render(
                 for kind, fields in FIELDS.items()
             },
             "version_line": _version_line(),
-            "next_version": mapping.version() + 1,
+            "next_version": mapping.next_version(_choices(shown), {s.header.tab for s in shown}),
+            "this_version": mapping.version(),
             "reading": _reading() if reading is None else reading,
             "read_failed": _read_failed(),
             "ai": map_ai.status(),

@@ -81,10 +81,17 @@ def test_extra_column_and_role(page: Page, live_server: LiveServer, admin: Seat)
     page.get_by_role("button", name="확인").click()
     expect(page.get_by_role("status").filter(has_text="판 1 확인됨")).to_be_visible()
 
+    hint = page.locator("[data-version]")
+    expect(hint).to_have_text("1")
     role.select_option("twin")
+    expect(hint).to_have_text("1")
     page.get_by_role("button", name="확인").click()
-    expect(page.get_by_role("status").filter(has_text="판 1 그대로 확인됨")).to_be_visible()
+    expect(
+        page.get_by_role("status").filter(has_text="판 1 그대로 확인됨 · 역할 저장됨")
+    ).to_be_visible()
     expect(role).to_have_value("twin")
+    field.select_option("")
+    expect(page.locator("[data-version]")).to_have_text("2")
 
 
 def test_narrow_screen_and_reread(page: Page, live_server: LiveServer, admin: Seat) -> None:

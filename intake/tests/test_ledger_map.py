@@ -360,6 +360,37 @@ def test_changing_only_the_role_keeps_the_version() -> None:
     assert [(r.field, r.role) for r in rows[2:]] == [("extra", ""), ("extra", "twin")]
 
 
+def test_version_hint_and_notice_follow_what_is_real() -> None:
+    admin = seat("alpha", role="admin")
+    read(admin)
+    assert post(admin, col_0_C="extra", col_0_D="extra").status_code == 302
+    page = admin.client.get(admin.url(URL))
+    # 확인된 것과 같게 읽으면 확인해도 판이 그대로다
+    assert page.context["next_version"] == page.context["this_version"] == 1
+    assert post(admin, col_0_C="extra", col_0_D="extra", role_0_D="twin").status_code == 302
+    assert "판 1 그대로 확인됨 · 역할 저장됨" in admin.client.get(admin.url(URL)).content.decode()
+    # 칸을 바꾸면 다음 판
+    with with_tenant(admin.tenant):
+        moved = mapping.Choice("거래처", "customers", 1, "A", (mapping.Column("B", "", "name"),))
+        assert mapping.next_version([moved], {"거래처"}) == 2
+
+
+def test_saved_view_shows_the_role_label_only_on_rows_with_a_role() -> None:
+    admin = seat("alpha", role="admin")
+    bind(
+        admin.tenant,
+        {"customers": SheetMap(tab="거래처", id_col="A", columns={"name": "B", "village": "C"})},
+    )
+    page = admin.client.get(admin.url(URL)).content.decode()
+    table = page[page.index('aria-label="거래처 칸"') :].split("</ul>")[0]
+    assert '<span class="sc-field-label">역할</span>' not in table
+    with with_tenant(admin.tenant):
+        ColumnMap.objects.filter(column="C").update(role="twin")
+    page = admin.client.get(admin.url(URL)).content.decode()
+    table = page[page.index('aria-label="거래처 칸"') :].split("</ul>")[0]
+    assert table.count('<span class="sc-field-label">역할</span>') == 1
+
+
 def test_confirmed_extra_column_keeps_its_name_until_unmapped() -> None:
     admin = seat("alpha", role="admin")
     read(admin)

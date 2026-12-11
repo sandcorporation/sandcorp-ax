@@ -244,6 +244,21 @@ def _reads_the_same(choice: Choice) -> bool:
     }
 
 
+def _dropped(choices: list[Choice], shown: set[str]) -> bool:
+    """이번에 고르지 않아 지워질 확인된 맞춤이 있는가."""
+    kinds = {c.kind for c in choices}
+    gone = SheetBinding.objects.filter(kind__in=set(KINDS) - kinds, tab__in=shown)
+    return gone.filter(version__gt=0).exists()
+
+
+def next_version(choices: list[Choice], shown: set[str]) -> int:
+    """지금 확인하면 확인 뒤에 쓰일 판 — 도우미가 읽는 것이 바뀌면 다음 판, 아니면 지금 판."""
+    current = version()
+    if _dropped(choices, shown) or any(not _reads_the_same(c) for c in choices):
+        return current + 1
+    return current
+
+
 @transaction.atomic
 def confirm(choices: list[Choice], shown: set[str], user: User) -> int:
     """고른 것을 확인된 맞춤으로 둔다. 확인 뒤의 판을 돌려준다.
@@ -257,7 +272,7 @@ def confirm(choices: list[Choice], shown: set[str], user: User) -> int:
     kinds = {c.kind for c in choices}
     gone = SheetBinding.objects.filter(kind__in=set(KINDS) - kinds, tab__in=shown)
     # 확인된 맞춤이 사라지면 남은 것의 판을 올려야 도우미가 다시 받는다.
-    dropped = gone.filter(version__gt=0).exists()
+    dropped = _dropped(choices, shown)
     ColumnMap.objects.filter(kind__in=list(gone.values_list("kind", flat=True))).delete()
     gone.delete()
     for choice in choices:
