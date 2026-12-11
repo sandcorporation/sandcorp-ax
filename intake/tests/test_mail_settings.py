@@ -49,6 +49,18 @@ def test_receive_block_follows_the_connection() -> None:
     assert mail_settings.receive_block(None, []) == mail_settings.NO_CONNECTION
 
 
+def test_route_block_is_one_rule_for_both_directions() -> None:
+    """받기 `mailbox`·보내기 `customer` 의 꺼짐 까닭은 한 규칙(#191): 연결이 없으면 둘 다,
+    Gmail 은 받기만 막는다. 메일 서비스 길은 막지 않는다."""
+    gmail = _c("g", "google")
+    for route in ("mailbox", "customer"):
+        assert mail_settings.route_block(route, None, []) == mail_settings.NO_CONNECTION
+    assert mail_settings.route_block("customer", gmail, [gmail]) == ""
+    assert mail_settings.route_block("mailbox", gmail, [gmail]) == mail_settings.GMAIL_SEND_ONLY
+    assert mail_settings.route_block("forward", None, []) == ""
+    assert mail_settings.route_block("ours", None, []) == ""
+
+
 @pytest.fixture(autouse=True)
 def _slack() -> Generator[None]:
     old = slack_link.use(FakeSlack())
@@ -197,3 +209,28 @@ def test_staff_cannot_open_and_other_tenant_sees_nothing(admin: Seat) -> None:
     assert _post(other, "mail_reissue").status_code == 404
     assert _post(other, "mail_switch", on="0").status_code == 404
     assert _address(admin) == old
+
+
+def test_routes_say_what_they_mean_and_where_to_connect(admin: Seat) -> None:
+    """경로마다 뜻 한 줄, 허용됐지만 메일 연결이 없어 꺼진 메일함 길은 까닭과 「메일 연결」
+    링크(#191). 허용 안 된 길은 그리지 않는다."""
+    with with_tenant(admin.tenant):
+        FlowDef.objects.filter(key=KEY).update(inlets=["forward"], outlets=["ours"])
+    body = admin.client.get(admin.url(PAGE)).content.decode()
+    for route in ("forward", "ours"):
+        assert mail_settings.ROUTE_HINTS[route] in body
+    assert (
+        "연결 메일함" not in body
+        and admin.url("settings/mailbox/") not in body.split("받기 경로")[1]
+    )
+
+    with with_tenant(admin.tenant):
+        FlowDef.objects.filter(key=KEY).update(
+            inlets=["forward", "mailbox"], outlets=["ours", "customer"]
+        )
+    body = admin.client.get(admin.url(PAGE)).content.decode()
+    assert 'name="mail_route" value="mailbox" disabled' in body
+    assert 'name="reply_route" value="customer" disabled' in body
+    assert f'<small class="ax-muted">{mail_settings.NO_CONNECTION}</small>' in body
+    hint = f'id="ml-{KEY}-mail_route-m"><a href="{admin.url("settings/mailbox/")}">메일 연결</a>'
+    assert hint in body and "연결 없이 지금 길로 받고 보냅니다" in body

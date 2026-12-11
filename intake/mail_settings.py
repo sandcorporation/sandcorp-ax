@@ -48,6 +48,17 @@ class FilteredRow:
 class RouteChoice:
     value: str
     label: str
+    hint: str = ""  # 이 길이 무엇을 뜻하나(`ROUTE_HINTS`)
+
+
+ROUTE_HINTS = {
+    "forward": "문의 메일함의 자동 전달로 받습니다",
+    "mailbox": "연결한 메일함의 폴더에서 바로 가져옵니다",
+    "ours": "우리 발송 주소에서 나가고, 고객 회신은 문의 주소로 갑니다",
+    "customer": "연결한 고객사 메일 계정에서 나갑니다",
+}
+MAILBOX_ROUTES = frozenset({"mailbox", "customer"})
+"""메일 연결(키트 `mailbox`)로만 쓰는 길 — 받기 `mailbox`·보내기 `customer`."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,12 +100,20 @@ def inlet_view(saved: FlowSettings, c: Connection | None) -> InletView:
     return InletView(scope, False, mailbox_link.folders(c.id), "연결을 먼저 고르세요", FOLDER_HINT)
 
 
-def receive_block(c: Connection | None, connections: list[Connection]) -> str:
-    """그 연결(골라 두지 않음은 None)로는 받기 `mailbox` 를 고를 수 없는 까닭 — 라디오의 꺼짐·
-    까닭 글은 서버(첫 화면)와 스크립트(연결 칸을 바꿀 때) 모두 이것을 따른다(#188)."""
+def route_block(route: str, c: Connection | None, connections: list[Connection]) -> str:
+    """그 연결(골라 두지 않음은 None)로는 메일 길 `route` 를 고를 수 없는 까닭 — 받기·보내기
+    라디오의 꺼짐·까닭 글은 모두 이 한 규칙에서 나온다(#188·#191). 메일 연결이 없으면 메일함 길은
+    다 꺼지고, Gmail 연결은 보내기만 된다."""
+    if route not in MAILBOX_ROUTES:
+        return ""
     if not connections:
         return NO_CONNECTION
-    return GMAIL_SEND_ONLY if c and c.provider == "google" else ""
+    return GMAIL_SEND_ONLY if route == "mailbox" and c and c.provider == "google" else ""
+
+
+def receive_block(c: Connection | None, connections: list[Connection]) -> str:
+    """받기 `mailbox` 의 까닭(`route_block`) — 서버(첫 화면)와 스크립트(연결 칸 바꿀 때)가 쓴다."""
+    return route_block("mailbox", c, connections)
 
 
 # 메일 칸 폼 이름을 화면에 그리는 순서로(오류 초점은 이 중 첫 칸).
@@ -178,7 +197,17 @@ class MailPanel:
 
     @property
     def outlet_block(self) -> str:
-        return "" if self.reply_route == "customer" or self.connections else NO_CONNECTION
+        """보내기 `customer` 를 고를 수 없는 까닭(이미 골라 둔 것은 막지 않는다)."""
+        if self.reply_route == "customer":
+            return ""
+        return route_block("customer", self.chosen, self.connections)
+
+    @property
+    def needs_connection(self) -> bool:
+        """허용된 메일함 길이 메일 연결이 없어 꺼졌나 — 「메일 연결」로 가는 링크를 단다."""
+        blocks = [self.inlet_block for c in self.inlets if c.value == "mailbox"]
+        blocks += [self.outlet_block for c in self.outlets if c.value == "customer"]
+        return NO_CONNECTION in blocks
 
     @cached_property
     def inlet_views(self) -> dict[str, InletView]:
@@ -297,9 +326,9 @@ def _rows(found: list[FilteredMail]) -> list[FilteredRow]:
 
 def allowed(d: FlowDef) -> tuple[list[RouteChoice], list[RouteChoice]]:
     """(허용 받기 경로, 허용 보내기 경로). 보내기는 메일로 답하는 업무만."""
-    ins = [RouteChoice(k, mail.INLET_LABELS.get(k, k)) for k in d.inlets]
+    ins = [RouteChoice(k, mail.INLET_LABELS.get(k, k), ROUTE_HINTS.get(k, "")) for k in d.inlets]
     outs = (
-        [RouteChoice(k, mail.OUTLET_LABELS.get(k, k)) for k in d.outlets]
+        [RouteChoice(k, mail.OUTLET_LABELS.get(k, k), ROUTE_HINTS.get(k, "")) for k in d.outlets]
         if d.target == FlowDef.Target.MAIL_REPLY
         else []
     )
