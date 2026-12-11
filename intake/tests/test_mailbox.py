@@ -523,6 +523,34 @@ def test_scenario_14_disconnect_turns_flows_off_and_routes_back(
     assert r.status_code == 404  # 끊은 줄은 다시 연결하지 않는다 — 새로 연결
 
 
+def test_disconnect_spares_flows_that_left_the_mailbox_route(
+    admin: Seat, fakes: FakeProviders
+) -> None:
+    """메일함 길을 떠나 저장해도 연결 id·폴더는 남는다(#157). 그 업무는 연결을 쓰지 않으니 확인 창·
+    알림에 없고 끊어도 켜진 채다 — 남은 값만 비운다(#207)."""
+    connect(admin, fakes)
+    help_id = line(admin).pk
+    left = {"mailbox_id": help_id, "mailbox_folder_id": ASK, "mailbox_folder_name": "문의"}
+    _mail_flow(admin, mail_route="mailbox", reply_route="customer", **left)
+    _mail_flow(admin, "quote", "견적 문의", mailbox_id=help_id, reply_route="customer")
+    post = {"action": "mail_save", "flow": "ask", "inquiry": HELP.mail, "staff": "",
+            "mail_route": "forward", "reply_route": "ours", "mailbox": help_id}  # fmt: skip
+    assert admin.client.post(admin.url(FLOW), post).status_code == 303
+
+    body = admin.client.get(admin.url(PAGE)).content.decode()
+    assert "<p>견적 문의 업무를 끕니다." in body and "문의 응대 업무를" not in body
+
+    r = admin.client.post(admin.url(PAGE), {"action": "disconnect", "id": help_id})
+    assert r.status_code == 303
+    s = _settings(admin)
+    assert (s.enabled, s.mail_route, s.reply_route) == (True, "forward", "ours")
+    assert (s.mailbox_id, s.mailbox_folder_id, s.mailbox_folder_name) == ("", "", "")
+    q = _settings(admin, "quote")
+    assert (q.enabled, q.reply_route, q.mailbox_id) == (False, "ours", "")
+    body = admin.client.get(admin.url(PAGE)).content.decode()
+    assert "견적 문의 업무를 껐습니다." in body and "문의 응대 업무를" not in body
+
+
 E = mailbox_page.Effect
 
 

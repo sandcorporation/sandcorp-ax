@@ -30,9 +30,9 @@ def admin(transactional_db: None) -> Generator[Seat]:
 def staff(transactional_db: None) -> Generator[Seat]:
     with providers():
         who = seat("alpha", role="staff")
-        stored(who, HELP.mail, status="needs_reconnect", reason="invalid_grant")
+        line = stored(who, HELP.mail, status="needs_reconnect", reason="invalid_grant")
         with with_tenant(who.tenant):
-            FlowSettings.objects.create(flow="quote", enabled=True)
+            FlowSettings.objects.create(flow="quote", mailbox_id=line.pk, mail_route="mailbox")
         yield who
 
 

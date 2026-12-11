@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
+from django.db.models import QuerySet
 from django.http import HttpRequest
 from django.urls import reverse
 from sandcorp_kit.ai.usage import MONTHLY_COST_RULE
@@ -154,10 +155,21 @@ def slack_stopped() -> bool:
     return slack_link.link().connection().state == "revoked"
 
 
+def _cut_connections() -> QuerySet[MailConnection]:
+    """다시 연결을 기다리는(끊김) 메일함. 사용자가 끊은 연결은 아니다."""
+    return MailConnection.objects.filter(status=MailConnection.Status.NEEDS_RECONNECT)
+
+
 def mail_cut() -> bool:
-    """연결한 메일함이 다시 연결을 기다린다(끊김) — 그동안 메일함 길로 받고 보내지 못한다.
-    사용자가 끊은 연결은 아니다(#198, 명세 #101 「끊김 표시」)."""
-    return MailConnection.objects.filter(status=MailConnection.Status.NEEDS_RECONNECT).exists()
+    """연결한 메일함이 끊겼다 — 그동안 메일함 길로 받고 보내지 못한다(#198, 명세 #101
+    「끊김 표시」)."""
+    return _cut_connections().exists()
+
+
+def mail_cut_stops_work() -> bool:
+    """켜진 업무가 끊긴 연결을 실제로 쓴다(#208)."""
+    ids = _cut_connections().values_list("pk", flat=True)
+    return FlowSettings.using_mailbox(ids).filter(enabled=True).exists()
 
 
 def _nav(
@@ -260,13 +272,12 @@ def context(request: HttpRequest, tab: str, title: str = "") -> dict[str, Any]:
             if stopped and can(request, "flow.manage")
             else ""
         ),
-        # 메일 연결 끊김: 고칠 수 있는 관리자는 띠와 링크, 직원은 메일을 켠 테넌트에만 한 줄
+        # 메일 연결 끊김: 고칠 수 있는 관리자는 띠와 링크, 직원은 그 연결로 일이 멈출 때만 한 줄
         "mail_fix_url": (
             reverse("intake:mailbox", kwargs={"slug": current_tenant().slug})
             if cut and can(request, "flow.manage")
             else ""
         ),
-        "mail_cut": cut
-        and (can(request, "flow.manage") or FlowSettings.objects.filter(enabled=True).exists()),
+        "mail_cut": cut and (can(request, "flow.manage") or mail_cut_stops_work()),
         "toast": request.session.pop(NOTICE_KEY, None),
     }

@@ -6,8 +6,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 from django.conf import settings
 from django.db import models
+from django.db.models import QuerySet
 from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.ids import new_ulid
 from sandcorp_kit.core.models import TenantScoped
@@ -262,6 +265,16 @@ class FlowSettings(TenantScoped):
     def current(cls, flow_key: str) -> FlowSettings:
         """문맥 테넌트의 그 업무 설정. 줄이 없으면 저장하지 않은 기본값."""
         return cls.objects.filter(flow=flow_key).first() or cls(flow=flow_key)
+
+    @classmethod
+    def using_mailbox(cls, connection_ids: Iterable[str]) -> QuerySet[FlowSettings]:
+        """문맥 테넌트에서 그 메일 연결을 실제로 쓰는 업무 설정 — 받기 `mailbox` 또는 보내기
+        `customer`. 그 길을 떠나도 `mailbox_id`·폴더는 남으니(#157) `mailbox_id` 만으로 고르지
+        않는다."""
+        return cls.objects.filter(
+            models.Q(mail_route="mailbox") | models.Q(reply_route="customer"),
+            mailbox_id__in=connection_ids,
+        )
 
 
 class FlowDef(TenantScoped):
