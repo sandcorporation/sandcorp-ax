@@ -261,6 +261,20 @@ def test_fixing_to_a_code_already_in_the_copy_applies_at_once(
     assert _fresh(a, second).draft["customer"]["code"] == "C101"
 
 
+def test_fixing_to_a_code_with_two_rows_in_the_copy_stops(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    a, _ = two_tenants
+    first, _second = _drafted(a)
+    assert _step(a, first, "later", **NEW_ROW).status_code == 303
+    _copy(a, "C101", "C101")
+    assert _now_at(a) == ("awaiting_copy", "")
+
+    assert _act(a, ledger_writes.fix_code, "C101") is None
+    assert _now_at(a) == ("stopped", TWO_ROWS)
+    assert _writes(a, first) == 0
+
+
 def test_new_rows_go_only_to_the_order_ledger_and_customers(
     two_tenants: tuple[Seat, Seat],
 ) -> None:
