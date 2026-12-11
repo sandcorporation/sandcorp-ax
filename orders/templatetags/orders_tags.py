@@ -10,7 +10,18 @@ register = template.Library()
 
 @register.filter
 def customer_label(ref: parser.Reference, code: str | None) -> str:
-    return parser.customer_label(ref.customer(code))
+    return parser.customer_label(ref, ref.customer(code))
+
+
+@register.filter
+def customer_line(c: parser.Customer, ref: parser.Reference) -> str:
+    """거래처를 이미 손에 든 목록용(코드로 다시 찾지 않는다)."""
+    return parser.customer_label(ref, c)
+
+
+@register.filter
+def twin_value(ref: parser.Reference, code: str | None) -> str:
+    return ref.twin(ref.customer(code))
 
 
 @register.filter

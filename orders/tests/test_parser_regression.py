@@ -249,7 +249,7 @@ def test_동명_거래처는_비우고_마을로_고름() -> None:
     d = parse("점적 4롤", "김영수", "2026-04-14 10:00", st.ledger)
     assert d.customer.code is None
     assert d.customer.candidates == ["C011", "C012"]
-    labels = [P.customer_label(ref().customer(c)) for c in d.customer.candidates]
+    labels = [P.customer_label(ref(), ref().customer(c)) for c in d.customer.candidates]
     assert any("두물면" in x for x in labels) and any("청계면" in x for x in labels)
     assert [m["field"] for m in validate(d)] == ["customer"]
     with pytest.raises(P.MissingFields):
@@ -331,10 +331,10 @@ def test_배차표는_배송일별_취소_제외_단가_칸_없음() -> None:
     rows = P.dispatch_rows(ref(), st.ledger, "2026-04-15")
     assert len(rows) == 1
     assert [k for k in rows[0] if k != "id"] == [
-        "date", "driver", "seq", "customer", "village", "phone", "item", "qty", "note", "alert",
-        "cancelled", "twin",
+        "date", "driver", "seq", "customer", "twin", "phone", "item", "qty", "note", "alert",
+        "cancelled", "duplicated",
     ]  # fmt: skip
-    assert rows[0]["village"] == "솔내읍"
+    assert rows[0]["twin"] == "솔내읍"
 
 
 # ── 단위 불일치 ─────────────────────────────────────────────────────────────────────────

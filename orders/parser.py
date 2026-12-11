@@ -53,11 +53,14 @@ def _num(value: object) -> float:
 class Customer:
     code: str
     name: str
-    kind: str
-    village: str
-    contact: str
-    phone: str
-    sales: str
+    contact: str = ""
+    phone: str = ""
+    extra: tuple[tuple[str, str], ...] = ()  # 고객사가 정한 추가 칸 (이름, 값)
+    address: str = ""
+
+    def value(self, key: str) -> str:
+        """추가 칸 값. 칸이 없으면 빈 글."""
+        return next((value for name, value in self.extra if name == key), "")
 
     @property
     def base(self) -> str:
@@ -105,6 +108,16 @@ class Reference:
     customers: tuple[Customer, ...] = ()
     products: tuple[Product, ...] = ()
     vague: tuple[Vague, ...] = ()
+    twin_key: str = ""  # 동명 구분 역할의 추가 칸 이름. 지정이 없으면 빈 글
+    owner_key: str = ""  # 넘길 담당자 역할의 추가 칸 이름
+
+    def twin(self, c: Customer | None) -> str:
+        """그 거래처의 동명 구분 값."""
+        return c.value(self.twin_key) if c and self.twin_key else ""
+
+    def owner(self, c: Customer | None) -> str:
+        """그 거래처의 넘길 담당자."""
+        return c.value(self.owner_key) if c and self.owner_key else ""
 
     def customer(self, code: str | None) -> Customer | None:
         return next((c for c in self.customers if c.code == code), None)
@@ -283,8 +296,9 @@ def norm(value: str | None) -> str:
     return re.sub(r"\s+", "", value or "").lower()
 
 
-def customer_label(c: Customer | None) -> str:
-    return f"{c.name} · {c.village} · {c.phone}" if c else ""
+def customer_label(ref: Reference, c: Customer | None) -> str:
+    """거래처 표시 줄 「이름 · 동명 구분 값 · 전화」. 빈 것은 뺀다."""
+    return " · ".join(filter(None, (c.name, ref.twin(c), c.phone))) if c else ""
 
 
 def product_label(p: Product | None) -> str:
@@ -340,10 +354,13 @@ def resolve_customer(ref: Reference, name: str) -> CustomerPick:
     warn = ""
     if len({h.phone for h in hits}) < len(hits):
         warn = "후보끼리 전화번호가 같음 — 거래처 중복 등록 의심"
-    elif len({h.village for h in hits}) < len(hits):
-        warn = "후보끼리 마을이 같음 — 전화번호로 구분"
+    else:
+        twins = [value for h in hits if (value := ref.twin(h))]  # 빈 값은 같음으로 세지 않는다
+        if len(set(twins)) < len(twins):
+            warn = f"후보끼리 {ref.twin_key}이 같음 — 전화번호로 구분"
+    how = f"{ref.twin_key}·전화" if ref.twin_key else "전화"
     return CustomerPick(
-        None, [h.code for h in hits], f"「{name}」 동명 {len(hits)}곳 — 마을·전화로 고르세요", warn
+        None, [h.code for h in hits], f"「{name}」 동명 {len(hits)}곳 — {how}로 고르세요", warn
     )
 
 
@@ -1101,10 +1118,10 @@ def parse(
         if re.search(r"계산서|잔액|외상|입금|결제|명세서", no_photo):
             draft.handoffs.append(Handoff("경리", "계산서·잔액 문의"))
         if "단가" in no_photo:
-            c = ref.customer(draft.customer.code)
+            owner = ref.owner(ref.customer(draft.customer.code))
             draft.handoffs.append(
                 Handoff(
-                    f"담당영업({c.sales})" if c else "담당영업",
+                    f"담당영업({owner})" if owner else "담당영업",
                     "단가 문의 — 접수에서 확정하지 않음",
                 )
             )
@@ -1211,7 +1228,7 @@ def confirm(ref: Reference, draft: Draft, state: State, *, by: str = "한") -> C
     seq = state.seq
     today = draft.date
     cust = ref.customer(draft.customer.code)
-    who = customer_label(cust) if cust else draft.sender
+    who = customer_label(ref, cust) if cust else draft.sender
     done: list[str] = []
     added: list[Row] = []
     changed: list[Row] = []
@@ -1324,14 +1341,14 @@ class DispatchRow(TypedDict):
     driver: str
     seq: str
     customer: str
-    village: str
+    twin: str  # 동명 구분 값
     phone: str
     item: str
     qty: str
     note: str
     alert: str
     cancelled: bool
-    twin: bool  # 엑셀에 같은 id 두 줄
+    duplicated: bool  # 엑셀에 같은 id 두 줄
 
 
 def dispatch_rows(ref: Reference, ledger: Sequence[Row], day: str) -> list[DispatchRow]:
@@ -1348,14 +1365,14 @@ def dispatch_rows(ref: Reference, ledger: Sequence[Row], day: str) -> list[Dispa
                 "driver": r.driver or "",
                 "seq": r.seq or "",
                 "customer": c.name if c else r.customer_name,
-                "village": c.village if c else "",
+                "twin": ref.twin(c),
                 "phone": c.phone if c else "",
                 "item": row_item_label(ref, r),
                 "qty": f"{_n(r.qty)}{r.unit or ''}",
                 "note": dated(" / ".join(x for x in (r.note, r.check) if x), r.received_at),
                 "alert": r.alert or "",
                 "cancelled": r.status == CANCELLED,
-                "twin": r.mismatch,
+                "duplicated": r.mismatch,
             }
         )
 
@@ -1381,9 +1398,38 @@ def needs_price(row: Row) -> bool:
 
 # ── 자료 읽기(JSON 꼴) ───────────────────────────────────────────────────────────────────
 
+EXTRA_PREFIX = "extra:"
+"""거래처 사본 줄에서 추가 칸을 가리키는 키 앞머리."""
+OLD_COLUMNS = {"kind": "구분", "village": "마을", "sales": "담당영업"}
+"""옛 거래처 고정 칸 → 그 값을 받는 추가 칸 이름."""
+
+
+def _customer(row: Mapping[str, Any]) -> Customer:
+    pairs: list[tuple[str, object]] = [
+        *(row.get("extra") or {}).items(),
+        *(
+            (key.removeprefix(EXTRA_PREFIX), value)
+            for key, value in row.items()
+            if key.startswith(EXTRA_PREFIX)
+        ),
+        *((name, row.get(old)) for old, name in OLD_COLUMNS.items()),
+    ]
+    extra: dict[str, str] = {}
+    for name, value in pairs:
+        if value:
+            extra.setdefault(str(name), str(value))
+    return Customer(
+        extra=tuple(extra.items()),
+        **{k: str(row.get(k) or "") for k in ("code", "name", "contact", "phone", "address")},
+    )
+
 
 def reference_from_dict(data: Mapping[str, Any]) -> Reference:
-    """`{"customers": [...], "products": [...], "vague": [...]}` → Reference."""
+    """`{"customers": [...], "products": [...], "vague": [...], "roles": {...}}` → Reference.
+
+    거래처 줄의 추가 칸은 `"extra": {이름: 값}`, `extra:<이름>` 키, 옛 키(`OLD_COLUMNS`)로 받는다.
+    `roles` 는 `{"twin": 추가 칸 이름, "owner": 추가 칸 이름}` 이고 없어도 된다.
+    """
 
     def product(p: Mapping[str, Any]) -> Product:
         pack = p.get("pack")
@@ -1397,11 +1443,11 @@ def reference_from_dict(data: Mapping[str, Any]) -> Reference:
             pack=Pack(int(pack["per"]), str(pack["piece"])) if pack else None,
         )
 
-    fields = Customer.__dataclass_fields__
+    roles = data.get("roles") or {}
     return Reference(
-        customers=tuple(
-            Customer(**{k: str(c.get(k) or "") for k in fields}) for c in data.get("customers", [])
-        ),
+        customers=tuple(_customer(c) for c in data.get("customers", [])),
+        twin_key=str(roles.get("twin") or ""),
+        owner_key=str(roles.get("owner") or ""),
         products=tuple(product(p) for p in data.get("products", [])),
         vague=tuple(
             Vague(str(v["pattern"]), tuple(map(str, v.get("candidates") or ())), str(v["why"]))

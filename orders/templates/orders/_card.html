@@ -8,7 +8,7 @@
 <label class="sc-field-label" for="{{ m.id }}-customer">거래처 <span class="ax-req" aria-hidden="true">*</span></label>
 <select id="{{ m.id }}-customer" name="customer" class="sc-select"{% if "customer" in card.missing %} aria-invalid="true"{% endif %}{% if d.customer.reason %} aria-describedby="{{ m.id }}-customer-why"{% endif %}>
 <option value="">—</option>
-{% for c in ref.customers %}<option value="{{ c.code }}"{% if c.code == d.customer.code %} selected{% endif %}>{{ c.name }} · {{ c.village }} · {{ c.phone }}</option>{% endfor %}
+{% for c in ref.customers %}<option value="{{ c.code }}"{% if c.code == d.customer.code %} selected{% endif %}>{{ c|customer_line:ref }}</option>{% endfor %}
 </select>
 {% if d.customer.reason %}<span id="{{ m.id }}-customer-why" class="sc-field-hint">{{ d.customer.reason }}</span>{% endif %}
 </div>{% endif %}
@@ -23,7 +23,7 @@
 <label class="sc-field-label" for="{{ m.id }}-customer-other">다른 거래처</label>
 <select id="{{ m.id }}-customer-other" name="customer_other" class="sc-select">
 <option value="">—</option>
-{% for c in ref.customers %}<option value="{{ c.code }}"{% if c.code == d.customer.code and c.code not in opts %} selected{% endif %}>{{ c.name }} · {{ c.village }} · {{ c.phone }}</option>{% endfor %}
+{% for c in ref.customers %}<option value="{{ c.code }}"{% if c.code == d.customer.code and c.code not in opts %} selected{% endif %}>{{ c|customer_line:ref }}</option>{% endfor %}
 </select>
 </div>
 {% if d.customer.reason %}<p id="{{ m.id }}-customer-why" class="ax-hint">{{ d.customer.reason }}</p>{% endif %}

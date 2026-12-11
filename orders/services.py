@@ -249,7 +249,7 @@ def with_pending(
     """거래처 대기(새 거래처 등록 중)인 주문은 그 이름의 거래처가 있는 것으로 확인한다."""
     if not name or draft.kind != "order" or draft.customer.code:
         return ref, draft
-    new = parser.Customer(PENDING_CODE, name, "", "", "", "", "")
+    new = parser.Customer(PENDING_CODE, name)
     return (
         replace(ref, customers=(*ref.customers, new)),
         replace(draft, customer=parser.CustomerPick(PENDING_CODE)),
