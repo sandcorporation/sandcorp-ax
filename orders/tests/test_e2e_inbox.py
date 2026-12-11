@@ -11,6 +11,7 @@ from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat, seat
 from connector import snapshots
+from intake.models import Message
 from orders import reference
 
 pytestmark = [pytest.mark.e2e, pytest.mark.timeout(3, func_only=True)]
@@ -123,11 +124,22 @@ def test_keyboard_only_hold_drop_restore(page: Page, live_server: LiveServer, st
     expect(page.get_by_role("heading", level=2, name="1번선우길")).to_be_visible()
     _no_side_scroll(page)
 
-    for name in ("1번선우길", "2번반영순"):  # 남은 초안이 없으면 목록에 초점
-        expect(page.get_by_role("heading", level=2, name=name)).to_be_visible()
-        _press(page, draft.get_by_role("button", name="버리기"))
+
+def test_keyboard_only_drop_last_then_restore_from_all_dropped(
+    page: Page, live_server: LiveServer, staff: Seat
+) -> None:
+    staff.client.post(staff.url(), {"text": BATCH})
+    with with_tenant(staff.tenant):
+        first = Message.objects.all()[0]
+    assert staff.client.post(staff.url(f"m/{first.pk}/"), {"action": "skip"}).status_code == 303
+    _login(page, live_server, staff)
+    page.goto(staff.url())
+
+    # 남은 초안이 없으면 「없습니다」 제목에 초점
+    _press(page, page.get_by_role("form", name="초안").get_by_role("button", name="버리기"))
     expect(page.get_by_role("heading", level=2, name="확인할 주문이 없습니다")).to_be_focused()
 
+    queue = page.get_by_role("navigation", name="확인 전·보류 건")
     _press(page, queue.get_by_text("버림 2"))  # 모두 버린 묶음도 되살린다(#125)
     page.keyboard.press("Tab")
     expect(queue.get_by_role("button", name="1번 선우길 되살리기")).to_be_focused()
