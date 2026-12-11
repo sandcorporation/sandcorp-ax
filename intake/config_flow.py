@@ -111,6 +111,15 @@ class ConfigFlow(flows.Flow):
             str(draft.get(text.name, "")).strip() if text else "",
         )
 
+    def title(self, card: flows.Card) -> str:
+        """직원이 전달한 답장 건은 답장 받는 고객(고칠 때 넣은 고객 메일)으로 — 직원 주소 아님."""
+        draft = card.message.draft if isinstance(card.message.draft, Mapping) else {}
+        if self.replies and draft.get("manual"):
+            to, _ = self.reply(card.message)
+            if to:
+                return to
+        return super().title(card)
+
     def sender_fields(self, name: str, mail: str) -> dict[str, str]:
         """보낸 이로 채울 고객 칸 — 칸 「고객 이름」·「고객 메일」(없으면 비슷한 이름)."""
         out = {}
