@@ -88,14 +88,23 @@ def writes_tabs(request: HttpRequest, flow: flows.Flow, *, extra: bool = False) 
     side = flow.extra_writes
     if side is None or not can(request, flow.extra_writes_scope):
         return []
-    open_writes = Write.objects.filter(
-        status__in=writes.OPEN, message__paste__flow=flow.key
-    ).count()
     side_url = reverse(side.url, kwargs={"slug": current_tenant().slug})
     return [
-        WritesTab(flow.noun, flow_url("writes", flow), open_writes, not extra),
+        WritesTab(flow.noun, flow_url("writes", flow), _open_writes(flow), not extra),
         WritesTab(side.label, side_url, flow.extra_writes_count(), extra),
     ]
+
+
+def _open_writes(flow: flows.Flow) -> int:
+    return Write.objects.filter(status__in=writes.OPEN, message__paste__flow=flow.key).count()
+
+
+def _writes_count(request: HttpRequest, flow: flows.Flow) -> int:
+    """메뉴의 쓰기 상태 수: 끝나지 않은 쓰기, 쓰기를 미룬 건, 권한이 있으면 따로 쓰는 장부의 것."""
+    count = _open_writes(flow) + flow.held_count()
+    if flow.extra_writes and can(request, flow.extra_writes_scope):
+        count += flow.extra_writes_count()
+    return count
 
 
 def helper_state() -> HelperState:
@@ -224,9 +233,7 @@ def _nav(
                         "writes",
                         flow.writes_label,
                         flow_url("writes", flow),
-                        Write.objects.filter(
-                            status__in=writes.OPEN, message__paste__flow=flow.key
-                        ).count(),
+                        _writes_count(request, flow),
                     ),
                     NavItem("handoffs", "넘길 일", url("intake:handoffs")),
                 ],

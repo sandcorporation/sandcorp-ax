@@ -306,3 +306,19 @@ def test_only_admins_and_only_their_tenant(two_tenants: tuple[Seat, Seat]) -> No
     assert staff.client.post(staff.url(URL), {"action": "reread"}).status_code == 403
     assert_closed(beta, alpha, [URL])
     assert "상호" not in beta.client.get(beta.url(URL)).content.decode()
+
+
+def test_confirmed_map_is_shown_before_any_header_is_read() -> None:
+    """옮겨 온 맞춤은 머리 줄을 읽지 않아도 보이고, 읽으면 고르는 표로 바뀐다(#232)."""
+    admin = seat("alpha", role="admin")
+    bind(admin.tenant, {"customers": SheetMap(tab="거래처", id_col="A", columns={"name": "B"})})
+    page = admin.client.get(admin.url(URL)).content.decode()
+    table = page[page.index('aria-label="거래처 칸"') :].split("</ul>")[0]
+    assert all(text in table for text in ("B열", "이름", "이전"))
+    assert "읽은 머리 줄이 없습니다." not in page
+    assert 'value="reread"' in page and 'value="confirm"' not in page
+
+    read(admin)
+    page = admin.client.get(admin.url(URL)).content.decode()
+    assert page.count('aria-label="거래처 칸"') == 1
+    assert 'aria-label="상호 모형 칸"' in page and 'value="confirm"' in page

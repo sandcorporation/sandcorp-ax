@@ -71,11 +71,8 @@ def name_key(name: str) -> str:
     return _HONORIFIC.sub("", parser.norm(name))[:100]
 
 
-_PHONE = re.compile(r"(?<![\d-])0\d{1,2}[- .]?\d{3,4}[- .]?\d{4}(?![\d-])")
-
-
 def find_phone(text: str) -> str:
-    found = _PHONE.search(text)
+    found = parser.PHONE.search(text)
     return found[0] if found else ""
 
 

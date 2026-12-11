@@ -9,7 +9,8 @@
 - 원문 → 초안: `drafts`
 - 후보 찾기: `cards`(확인할 건에 그릴 값)·`ai_ask`·`ai_found`
 - 어댑터 쓰기 내용과 원래 줄 찾기: `write_sheet`·`write_rows`·`sheets`·`on_snapshot`
-- 건에 딸린 판단(선택): `on_ready`·`on_restore`·`lock_confirm`·`write_held`·`card_context`
+- 건에 딸린 판단(선택): `on_ready`·`on_restore`·`lock_confirm`·`write_held`·`held_count`·
+  `card_context`
 - 출력물(선택): `output` 에 흐름의 화면을 걸고 `intake.printing` 을 쓴다
 - 확인 필요 보기(선택): `review` 에 흐름이 모을 것을 보이는 화면을 걸고 `review_count` 로 센다
 - 화면에 그릴 말: `noun`·`pipe`·`summary`·`flags`·`alerts`·`evidence`·`ok_label`·`kind_label`
@@ -213,6 +214,10 @@ class Flow:
     def write_held(self, message: Message) -> bool:
         """방금 확인한 건의 장부 쓰기를 지금 만들지 않는가(흐름이 나중에 만든다)."""
         return False
+
+    def held_count(self) -> int:
+        """확인했지만 장부 쓰기를 아직 만들지 않은 건 수(`write_held`)."""
+        return 0
 
     def card_context(self, request: HttpRequest, card: Card) -> dict[str, Any]:
         """고른 건을 그릴 때 요청한 사람에 따라 달라지는 값."""

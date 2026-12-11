@@ -417,6 +417,8 @@ def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
     replying = isinstance(request.ax_flow, ConfigFlow) and request.ax_flow.replies  # type: ignore[attr-defined]
     done = DONE.get(action) or (REPLY_QUEUED if replying else "확인했습니다.")
     message.refresh_from_db(fields=["draft", "ai"])  # 확인한 거래처로 알린다
+    if action in ("", "confirm") and flows.of(message).write_held(message):
+        done = f"{done} 거래처 대기 — 장부에 아직 안 감"
     shell.notify(
         request,
         f"{flows.label_of(message)} {done}",
