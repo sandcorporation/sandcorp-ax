@@ -151,6 +151,7 @@ class CustomerPick:
 @dataclass
 class Line:
     raw: str = ""
+    item: str = ""  # 원문 조각 가운데 품목 이름으로 읽은 낱말(거래처·시간 말은 뺀 것)
     code: str | None = None
     item_cands: list[str] = field(default_factory=list)
     item_reason: str = ""
@@ -386,7 +387,7 @@ _TENS = "열|스물|스무|서른|마흔|쉰|예순|일흔|여든|아흔"
 _ONES = "다섯|여섯|일곱|여덟|아홉|하나|한|두|둘|세|셋|석|네|넷|넉"
 _UNITS = "포대|포|묶음|개|단|롤|병|봉지|봉|박스|상자|통"
 _QTY = re.compile(
-    rf"(\d[\d,]*)\s?({_UNITS})?(?![\d])"
+    rf"(\d[\d,]*)\s?({_UNITS})?(?![\d])(?!\s?(?:번지|번길))"  # 「1번지」는 주소
     rf"|(?<![가-힣])((?:{_TENS})(?:{_ONES})?|(?:{_ONES}))\s?({_UNITS})"
     rf"|(?<![가-힣])([일이삼사오육칠팔구십백천]+)\s?({_UNITS})"
 )
@@ -987,10 +988,25 @@ def apply_unit(ref: Reference, line: Line, draft: Draft | None = None) -> Line:
     return line
 
 
+_NOT_ITEM = re.compile(
+    r"\S+님|\S+씨|오늘|내일|모레|글피|이번\s?주|다음\s?주|[월화수목금토일]요일|"
+    r"(?:오전|오후|아침|저녁|점심)에?|하고|그리고|랑|이랑|및|좀|꼭|주소는"
+)
+
+
+def _item_words(text: str) -> str:
+    """품목을 못 찾은 조각에서 마지막 거래처·시간·이음 말 뒤의 낱말만 남긴다 —
+    「김철수 사장님 내일 오전에 복합비료」→「복합비료」(#259). 남는 게 없으면 그대로."""
+    words = text.split()
+    cut = max((i + 1 for i, w in enumerate(words) if _NOT_ITEM.fullmatch(w)), default=0)
+    return " ".join(words[cut:]) or text
+
+
 def make_line(ref: Reference, raw: str, item_text: str, q: Qty | None) -> Line:
     item = resolve_item(ref, item_text)
     line = Line(
         raw=raw.strip(),
+        item=item_text.strip(),
         code=item.code,
         item_cands=item.cands,
         item_reason=item.reason,
@@ -1008,7 +1024,7 @@ def build_lines(ref: Reference, text: str) -> list[Line]:
     lines = []
     # 점으로 적은 전화번호가 문장 나누기에 쪼개지지 않게 먼저 붙임표로 바꾼다.
     body = PHONE.sub(lambda m: m[0].replace(".", "-"), _no_photo(text))
-    segs = [s.strip() for s in re.split(r"[\n,.;·]|그리고", body)]
+    segs = [s.strip() for s in re.split(r"[\n,.;·]|그리고|(?<!\S)하고(?!\S)", body)]
     for seg in filter(None, segs):
         qs = find_qtys(seg, ref)
         if not qs:
@@ -1022,8 +1038,7 @@ def build_lines(ref: Reference, text: str) -> list[Line]:
                 v.regex.search(item_text) for v in ref.vague
             ):
                 after = seg[q.end : qs[i + 1].index if i + 1 < len(qs) else len(seg)]
-                if find_aliases(ref, after):
-                    item_text = after
+                item_text = after if find_aliases(ref, after) else _item_words(item_text)
             lines.append(make_line(ref, seg, item_text, q))
             prev = q.end
     return lines

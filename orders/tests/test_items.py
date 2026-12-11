@@ -46,3 +46,19 @@ def test_전화번호만_있는_줄은_품목_줄을_만들지_않는다() -> No
     draft = parse("010-8888-0004\n상토 5포", "편옥자", "2026-04-14 09:00", [])
     assert [line.qty_raw for line in draft.lines] == [5]
     assert P.find_qtys("010-8888-0004") == []
+
+
+def test_거래처_이름_주소_이음말은_품목_줄에_들지_않는다() -> None:
+    """품목 목록이 빈 회사에서도 품목 이름만 줄이 된다(#259)."""
+    text = (
+        "김철수 사장님 내일 오전에 복합비료 20포 하고 상토 10포 보내주세요. "
+        "주소는 솔내읍 1번지예요."
+    )
+    draft = P.parse(P.Reference(), text, today="2026-04-14")
+    assert [(line.item, line.qty, line.unit) for line in draft.lines] == [
+        ("복합비료", 20, "포"),
+        ("상토", 10, "포"),
+    ]
+    for line in draft.lines:
+        for word in ("김철수", "사장님", "솔내읍", "번지", "하고"):
+            assert word not in line.item and word not in line.item_reason

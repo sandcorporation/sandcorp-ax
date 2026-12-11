@@ -128,7 +128,11 @@ def suggest(paste: Paste, principal: Principal) -> int:
     done = 0
     for i, (message, ask) in enumerate(asks):
         run = ai.run(
-            principal, ask.purpose, variables=ask.variables, input_ref=f"message:{message.pk}"
+            principal,
+            ask.purpose,
+            variables=ask.variables,
+            input_ref=f"message:{message.pk}",
+            thinking=ask.thinking,
         )
         if run.status == AiRun.Status.BUDGET_EXCEEDED:
             # 이번 묶음의 나머지도 같은 한도에 걸린다 — 그 건들도 한도로 멈춘 것으로 남긴다.
@@ -144,6 +148,7 @@ def suggest(paste: Paste, principal: Principal) -> int:
             data={
                 "run": run.pk,
                 "status": run.status,
+                "error_code": run.error_code,
                 "cost_usd": str(run.cost_usd),
                 "asked": ask.wanted,
                 "found": found,

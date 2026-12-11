@@ -296,6 +296,8 @@ SANDCORP_KIT: dict[str, Any] = {
             "intake.config_fill": [f"anthropic:{_AI_MODEL}"],
             "intake.map_fill": [f"anthropic:{_AI_MODEL}"],
         },
+        # 판 params 에 max_tokens 가 없을 때의 기본.
+        # 호출별 한도·생각과의 관계는 orders.ai.ANSWER_TOKENS.
         "MAX_TOKENS": 1024,
     },
     "USAGE": {"PRICES": {f"anthropic:{_AI_MODEL}": _AI_PRICE}},
