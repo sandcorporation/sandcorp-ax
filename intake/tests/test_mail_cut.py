@@ -1,5 +1,5 @@
-"""메일함 연결이 끊긴 동안 관리자 메뉴 점·「끊김」, 관리자 띠, 직원 한 줄(문의 응대를 켠 테넌트만) —
-Slack 알림 멈춤(#165)과 같은 꼴(#198, 명세 #101 「끊김 표시」)."""
+"""메일함 연결이 끊긴 동안 관리자 메뉴 점·「끊김」, 관리자 띠, 직원 한 줄(끊긴 연결을 쓰는 업무를 켠
+테넌트만, #208) — Slack 알림 멈춤(#165)과 같은 꼴(#198, 명세 #101 「끊김 표시」)."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from sandcorp_kit.mailbox.models import MailConnection
 
 from accounts.testing import Seat, seat
 from intake.models import FlowSettings
-from intake.tests.mailbox_kit import HELP, providers, stored
+from intake.tests.mailbox_kit import CS, HELP, providers, stored
 
 ADMIN_BAND = "메일 연결이 끊겼습니다"
 STAFF_LINE = "메일 연결이 끊겨 연결한 메일함으로 받고 보내는 메일이 멈춰 있습니다"
@@ -32,9 +32,11 @@ def _cut(who: Seat) -> MailConnection:
     return stored(who, HELP.mail, status="needs_reconnect", reason="invalid_grant")
 
 
-def _mail_on(who: Seat) -> None:
+def _flow(who: Seat, line: MailConnection, **row: object) -> None:
+    """주문 업무(켜짐, 메일 연결 안 씀) 옆에 `line` 을 고른 문의 업무 하나."""
     with with_tenant(who.tenant):
-        FlowSettings.objects.create(flow="quote", enabled=True)
+        FlowSettings.objects.create(flow="orders", enabled=True)
+        FlowSettings.objects.create(flow="quote", mailbox_id=line.pk, **row)
 
 
 def test_admin_sees_band_and_menu_mark_until_reconnected(db: None) -> None:
@@ -55,15 +57,30 @@ def test_admin_sees_band_and_menu_mark_until_reconnected(db: None) -> None:
     assert ADMIN_BAND not in page and MARK not in page and "끊김" not in page
 
 
-def test_staff_line_only_when_mail_is_on(db: None) -> None:
+@pytest.mark.parametrize(
+    ("row", "shown"),
+    [
+        ({"enabled": False, "mail_route": "mailbox"}, False),  # 문의 응대 꺼짐 · 주문 켜짐
+        ({"mail_route": "mailbox"}, True),
+        ({"reply_route": "customer"}, True),
+        ({"mail_route": "forward", "reply_route": "ours"}, False),  # 연결 id 만 남음
+    ],
+)
+def test_staff_line_only_when_an_enabled_flow_uses_the_cut_connection(
+    db: None, row: dict[str, object], shown: bool
+) -> None:
+    staff = seat("alpha", role="staff")
+    _flow(staff, _cut(staff), **row)
+    page = _page(staff)
+    assert (STAFF_LINE in page) is shown
+    assert ADMIN_BAND not in page and MARK not in page and "settings/mailbox/" not in page
+
+
+def test_staff_line_hidden_when_flows_use_another_connection(db: None) -> None:
     staff = seat("alpha", role="staff")
     _cut(staff)
-    page = _page(staff)
-    assert STAFF_LINE not in page and ADMIN_BAND not in page and MARK not in page
-    _mail_on(staff)
-    page = _page(staff)
-    assert STAFF_LINE in page and ADMIN_BAND not in page and MARK not in page
-    assert "settings/mailbox/" not in page
+    _flow(staff, stored(staff, CS.mail), mail_route="mailbox")
+    assert STAFF_LINE not in _page(staff)
 
 
 def test_user_disconnected_and_other_tenant_show_nothing(db: None) -> None:
