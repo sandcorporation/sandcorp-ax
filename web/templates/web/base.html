@@ -11,5 +11,26 @@
 </head>
 <body class="ax-root">
 {% block body %}<main class="ax-solo">{% block main %}{% endblock %}</main>{% endblock %}
+<script>
+// 동작 뒤 초점 — 모든 화면이 같은 법(#172): 화면이 정한 자리(data-focus — 누른 단추·다음 초안·
+// 그 칸 제목·오류 칸)로 옮긴다. 결과 알림(data-toast)이 있으면 그 자리의 설명으로 붙여 초점과 함께
+// 읽히게 하고, 정한 자리가 없거나 초점을 못 받으면 알림 자체로 옮긴다.
+// 쪽을 다 읽은 그때, 처음 그리기 전에 한 번만 옮긴다: defer 스크립트(ax.js)는 이동마다 다시 확인해
+// 늦게 돌아 그 사이 친 글자·옮긴 초점을 덮었다(#202). 이미 초점이 옮겨졌으면 건드리지 않는다.
+(() => {
+  if (document.activeElement && document.activeElement !== document.body) return;
+  const spot = document.querySelector("[data-focus]");
+  const toast = document.querySelector("[data-toast]");
+  const told = spot && spot.getAttribute("aria-describedby");
+  if (spot && toast) spot.setAttribute("aria-describedby", [toast.getAttribute("aria-labelledby"), told].filter(Boolean).join(" "));
+  if (spot) spot.focus();
+  if (!toast || (spot && document.activeElement === spot)) return;
+  if (spot) {
+    if (told) spot.setAttribute("aria-describedby", told);
+    else spot.removeAttribute("aria-describedby");
+  }
+  toast.focus();
+})();
+</script>
 </body>
 </html>

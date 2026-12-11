@@ -8,22 +8,7 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
-// 동작 뒤 초점 — 모든 화면이 같은 법: 화면이 정한 자리(data-focus — 누른 단추·다음 초안·
-// 그 칸 제목·오류 칸)로 옮긴다. 결과 알림(data-toast)이 있으면 그 자리의 설명으로 붙여 초점과 함께
-// 읽히게 하고, 정한 자리가 없거나 초점을 못 받으면 알림 자체로 옮긴다.
-document.addEventListener("DOMContentLoaded", () => {
-  const spot = document.querySelector("[data-focus]");
-  const toast = document.querySelector("[data-toast]");
-  const told = spot && spot.getAttribute("aria-describedby");
-  if (spot && toast) spot.setAttribute("aria-describedby", [toast.getAttribute("aria-labelledby"), told].filter(Boolean).join(" "));
-  if (spot) spot.focus();
-  if (!toast || (spot && document.activeElement === spot)) return;
-  if (spot) {
-    if (told) spot.setAttribute("aria-describedby", told);
-    else spot.removeAttribute("aria-describedby");
-  }
-  toast.focus();
-});
+// 동작 뒤 초점은 web/base.html 끝의 인라인 스크립트가 옮긴다 — 이 파일은 늦게 올 수 있다(#202).
 
 // 처리를 바꾸면 그 처리에만 쓰는 칸(data-kinds)을 바로 보이거나 숨긴다.
 document.addEventListener("change", (event) => {
