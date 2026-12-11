@@ -1,5 +1,5 @@
-"""좁은 화면(390) 위쪽 아이콘 띠(#203): 항목마다 보이는 이름이 낭독기 이름과 같고, 업무(주문·문의
-응대)마다 아이콘이 다르다."""
+"""좁은 화면(390) 아래 탭(#261, 앞서 #203 위쪽 띠): 탭마다 보이는 이름이 낭독기 이름에 들어 있고
+터치 44px 이상이며, 서랍에서 업무(주문·문의 응대)마다 아이콘이 다르다."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from intake.models import FlowDef, FlowSettings
 from intake.tests.test_mail_in import FIELDS
 
 pytestmark = [pytest.mark.e2e, pytest.mark.timeout(3, func_only=True)]
-SHOT = Path("test-results") / "nav-strip-390.png"
+SHOT = Path("test-results") / "nav-tabs-390.png"
 
 
 @pytest.fixture
@@ -32,7 +32,7 @@ def staff(transactional_db: None) -> Generator[Seat]:
     yield who
 
 
-def test_narrow_strip_items_show_names_and_flows_differ(
+def test_narrow_tabs_show_names_and_flows_differ(
     page: Page, live_server: LiveServer, staff: Seat
 ) -> None:
     page.context.add_cookies(
@@ -41,19 +41,23 @@ def test_narrow_strip_items_show_names_and_flows_differ(
     )  # fmt: skip
     page.set_viewport_size({"width": 390, "height": 844})
     page.goto(staff.url())
-    strip = page.get_by_role("navigation", name="주요 메뉴")
-    expect(strip).to_be_visible()
-    links = strip.get_by_role("link")
-    for i in range(links.count()):
-        link = links.nth(i)
-        label = link.locator(".sc-sidenav-label")
-        link.scroll_into_view_if_needed()
-        box = label.bounding_box()
-        assert box and box["width"] > 8 and box["height"] > 8, label.inner_text()  # 보이는 이름
-        expect(link).to_have_accessible_name(label.inner_text())  # 낭독기 이름도 같다
-    order = strip.get_by_role("link", name="주문", exact=True)
-    inquiry = strip.get_by_role("link", name="문의 응대", exact=True)
+    tabs = page.get_by_role("navigation", name="아래 탭")
+    expect(tabs).to_be_visible()
+    expect(page.get_by_role("navigation", name="주요 메뉴")).to_be_hidden()  # 옆 메뉴는 숨는다
+    items = tabs.locator(".ax-tab")
+    assert items.count() == 4
+    for i in range(items.count()):
+        item = items.nth(i)
+        label = item.locator(".ax-tab-label")
+        box = item.bounding_box()
+        assert box and box["height"] >= 44 and box["width"] >= 44, label.inner_text()
+        assert label.bounding_box(), label.inner_text()  # 보이는 이름
+        assert label.inner_text() in (item.get_attribute("aria-label") or item.inner_text())
+    page.get_by_role("button", name="더보기").click()
+    drawer = page.get_by_role("dialog")
+    order = drawer.get_by_role("link", name="주문", exact=True)
+    inquiry = drawer.get_by_role("link", name="문의 응대", exact=True)
     assert order.locator("svg").inner_html() != inquiry.locator("svg").inner_html()
     wide = page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
     assert wide <= 0, f"가로 스크롤 {wide}px"
-    strip.screenshot(path=SHOT)
+    page.screenshot(path=SHOT)

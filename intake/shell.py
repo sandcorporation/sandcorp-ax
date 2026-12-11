@@ -275,6 +275,24 @@ def _nav(
     return groups
 
 
+def _my_tenants(request: HttpRequest) -> list[dict[str, Any]]:
+    """회사 전환 목록: 이 사용자의 활성 멤버십 회사(정지된 회사 제외), 첫 화면과 같은 규칙."""
+    from accounts import members
+
+    user = request.user
+    if not user.is_authenticated:
+        return []
+    here = current_tenant().pk
+    return [
+        {
+            "name": t.name,
+            "href": reverse("intake:inbox", kwargs={"slug": t.slug}),
+            "current": t.pk == here,
+        }
+        for t in members.active_tenants(user)
+    ]
+
+
 def context(request: HttpRequest, tab: str, title: str = "") -> dict[str, Any]:
     """공통 틀 문맥. `tab` 은 메뉴에서 지금 쪽, `title` 은 경로 끝 이름."""
     flow = flow_of(request)
@@ -298,6 +316,7 @@ def context(request: HttpRequest, tab: str, title: str = "") -> dict[str, Any]:
         "inbox_url": flow_url("inbox", flow),
         "writes_url": flow_url("writes", flow),
         "can_manage": can(request, "member.manage"),
+        "my_tenants": _my_tenants(request),
         "me_name": name,
         "me_role": "관리자" if can(request, "member.manage") else "직원",
         "helper": helper_state(),

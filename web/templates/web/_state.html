@@ -1,0 +1,14 @@
+{% extends "web/base.html" %}
+{% comment %}오류·막힘 화면 하나: 403·404·500·blocked 가 이 틀을 쓴다. 블록 — code(숫자)·heading(제목)·text(문장)·acts(단추 둘).
+tone 이 neutral 이면 색 줄이 중립색, 아니면 위험색.{% endcomment %}
+{% block body %}
+<main class="ax-solo ax-solo--state" id="main">
+<div class="ax-brand"><span class="ax-brand-mark" aria-hidden="true">A</span>AX</div>
+<section class="ax-state ax-state--{% block tone %}danger{% endblock %}" {% block role %}role="alert" {% endblock %}aria-labelledby="state-h">
+<span class="ax-state-code ax-mono" aria-hidden="true">{% block code %}{% endblock %}</span>
+<h1 id="state-h" class="ax-state-title">{% block heading %}{% endblock %}</h1>
+<p class="ax-state-text">{% block text %}{% endblock %}</p>
+<div class="ax-state-acts">{% block acts %}{% endblock %}</div>
+</section>
+</main>
+{% endblock %}
