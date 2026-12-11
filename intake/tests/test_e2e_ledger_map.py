@@ -5,12 +5,16 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, expect
 from pytest_django.live_server_helper import LiveServer
+from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat, seat
+from axhelper.excel import FakeExcel
+from axhelper.loop import Helper as HelperLoop
 from connector import mapping
 from connector.api import do_map
-from connector.models import Job
+from connector.fake_helper import LocalServer
+from connector.models import Helper, Job
 from intake.tests.test_ledger_map import answer, read, suggest
 
 pytestmark = [pytest.mark.e2e, pytest.mark.timeout(3, func_only=True)]
@@ -80,3 +84,29 @@ def test_narrow_screen_and_reread(page: Page, live_server: LiveServer, admin: Se
     # 종류를 바꾸면 그 종류의 모형 칸으로 바뀌고 고른 것이 비워진다
     page.get_by_label("종류").select_option("products")
     expect(page.get_by_role("combobox", name="상호 모형 칸")).to_have_value("")
+
+
+def test_reread_shows_the_new_header_without_reloading(
+    page: Page, live_server: LiveServer, admin: Seat
+) -> None:
+    with with_tenant(admin.tenant):
+        Helper.objects.create(seen_at=now())
+    page.clock.install()  # 되묻는 간격은 시계를 당겨 넘긴다
+    _open(page, live_server, admin)
+    page.get_by_role("combobox", name="메모 모형 칸").select_option("address")
+    page.get_by_role("button", name="머리 줄 다시 읽기").click()
+    expect(page.get_by_text("머리 줄 읽기 일감 보냄 · 도우미 대기")).to_be_visible()
+    page.evaluate("window.notReloaded = true")
+
+    excel = FakeExcel(
+        {"거래처": {1: {"A": "거래처코드", "B": "가게 이름", "C": "전화번호", "D": "메모"}}}
+    )
+    HelperLoop(LocalServer(admin.tenant), excel, {}).tick()
+    page.clock.run_for(1000)
+
+    expect(page.get_by_role("combobox", name="가게 이름 모형 칸")).to_be_visible()
+    expect(page.locator("[data-say]")).to_have_text("머리 줄을 읽었습니다")
+    expect(page.get_by_role("combobox", name="메모 모형 칸")).to_have_value("address")
+    assert page.evaluate("window.notReloaded")
+    with with_tenant(admin.tenant):
+        assert Job.objects.count() == 1

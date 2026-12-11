@@ -4,11 +4,11 @@
 <div class="sc-page-head"><div><h1 class="sc-page-head-title">{{ page_title }}</h1><p class="ax-muted lm-version">{{ version_line }}</p></div>
 {% if sections %}<div class="sc-page-head-actions ax-acts"><button type="submit" name="action" value="reread" class="sc-btn sc-btn--secondary">머리 줄 다시 읽기</button></div>{% endif %}</div>
 {% if errors %}<div role="alert" class="sc-alert sc-alert--error ax-alert lm-note" tabindex="-1" data-focus>{% include "web/_icon.html" with name="warn" %}<div><strong>{{ error_title }}</strong><ul class="lm-errors">{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul></div></div>{% endif %}
-{% if read_failed %}<div role="alert" class="sc-alert sc-alert--error ax-alert lm-note">{% include "web/_icon.html" with name="warn" %}<span><strong>머리 줄을 읽지 못했습니다</strong> · {{ read_failed }}</span></div>{% endif %}
-<p role="status" class="lm-status" data-reading>{{ reading }}</p>
+{% if read_failed %}<div role="alert" class="sc-alert sc-alert--error ax-alert lm-note" data-read-failed>{% include "web/_icon.html" with name="warn" %}<span><strong>머리 줄을 읽지 못했습니다</strong> · {{ read_failed }}</span></div>{% endif %}
+<p role="status" class="lm-status" data-reading><span data-reading-text>{{ reading }}</span><span data-reading-again{% if not reading %} hidden{% endif %}> · <a class="ax-link" href="">다시 보기</a></span></p>
 {% if ai.working %}<p role="status" class="lm-status">AI 제안 찾는 중 · <a class="ax-link" href="">새로고침</a></p>{% elif ai.reason %}<p role="status" class="lm-status ax-muted">{{ ai.reason }}</p>{% endif %}
 {% for s in sections %}{% with i=forloop.counter0 %}<section class="sc-panel lm-sheet" aria-labelledby="lm-{{ i }}-h" data-sheet>
-<input type="hidden" name="tab_{{ i }}" value="{{ s.header.tab }}"><input type="hidden" name="was_{{ i }}" value="{{ s.binding.kind }}"><input type="hidden" name="sig_{{ i }}" value="{{ s.sig }}">
+<input type="hidden" name="tab_{{ i }}" value="{{ s.header.tab }}"><input type="hidden" name="was_{{ i }}" value="{{ s.binding.kind }}"><input type="hidden" name="sig_{{ i }}" value="{{ s.sig }}"><input type="hidden" name="read_{{ i }}" value="{{ s.header.header_row }}">
 <div class="sc-panel-section lm-head"><h2 class="sc-panel-title" id="lm-{{ i }}-h">{{ s.header.tab }}</h2><span class="ax-muted" data-read-at>{% if s.rereading %}다시 읽는 중{% else %}읽은 때 <span class="ax-mono">{{ s.header.read_at|date:"H:i" }}</span>{% endif %}</span></div>
 <div class="sc-panel-section lm-picks">
 <label class="sc-field"><span class="sc-field-label">종류</span><select class="sc-select" name="kind_{{ i }}" data-kind><option value="">—</option>{% for key, label in kinds.items %}<option value="{{ key }}"{% if key == s.kind %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
