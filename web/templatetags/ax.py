@@ -50,6 +50,13 @@ def initial(name: str) -> str:
 
 
 @register.filter
+def tab_items(nav: Iterable[Any]) -> list[Any]:
+    """390px 아래 탭에 올리는 메뉴 셋: 업무 고르기 묶음을 뺀 앞 세 항목(나머지는 서랍)."""
+    items = [i for g in nav for i in g.items if i.key != "flow"]
+    return items[:3]
+
+
+@register.filter
 def sc(bound: Any) -> SafeString:
     """폼 칸을 디자인 시스템 입력으로(select 는 sc-select, 나머지는 sc-input)."""
     widget = bound.field.widget

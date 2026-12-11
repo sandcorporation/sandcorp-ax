@@ -1,13 +1,13 @@
 {% extends "web/app.html" %}
 {% load ax intake_tags %}
 {% block main %}
-<div class="sc-page-head"><div><h1 class="sc-page-head-title">확인할 건</h1><p class="sc-page-head-sub">남음 <span class="ax-mono">{{ left }}</span> · 보류 <span class="ax-mono">{{ held }}</span> · 건당 <span class="ax-mono">{{ median|seconds }}</span></p></div></div>
+<div class="sc-page-head ax-head"><h1 class="sc-page-head-title">확인할 건</h1><dl class="ax-stats ax-head-stats" aria-label="현황"><div class="ax-stat"><dt class="ax-stat-label">남음</dt><dd class="ax-stat-value">{{ left }}</dd></div><div class="ax-stat{% if held %} ax-stat--warn{% endif %}"><dt class="ax-stat-label">보류</dt><dd class="ax-stat-value">{{ held }}</dd></div><div class="ax-stat"><dt class="ax-stat-label">건당</dt><dd class="ax-stat-value">{{ median|seconds }}</dd></div></dl></div>
 {% if notice %}<div role="alert" tabindex="-1" autofocus class="sc-alert sc-alert--error ax-alert">{% include "web/_icon.html" with name="warn" %}<span>{{ notice }}</span></div>{% endif %}
 {% if flow.enabled %}<form method="post" action="{{ inbox_url }}" class="sc-panel ax-paste" aria-labelledby="paste-l">
 {% csrf_token %}
 <div class="sc-field" style="flex: 999 1 320px">
 <label id="paste-l" class="sc-field-label" for="paste">{{ form.text.label }}</label>
-<textarea id="paste" name="text" class="sc-input" rows="2" aria-describedby="paste-meta{% if form.text.errors %} paste-e{% endif %}"{% if form.text.errors %} aria-invalid="true" autofocus{% endif %}>{{ form.text.value|default_if_none:"" }}</textarea>
+<textarea id="paste" name="text" class="sc-input ax-paste-in" rows="2" placeholder=" " aria-describedby="paste-meta{% if form.text.errors %} paste-e{% endif %}"{% if form.text.errors %} aria-invalid="true" autofocus{% endif %}>{{ form.text.value|default_if_none:"" }}</textarea>
 </div>
 <button type="submit" class="sc-btn sc-btn--secondary">건별로 나누기</button>
 <p id="paste-meta" class="sc-field-hint" style="flex: 1 1 100%">오늘 붙여넣은 묶음 <span class="ax-mono">{{ today_pastes }}</span>개{% if last_paste %} · 마지막 <span class="ax-mono">{{ last_paste.pasted_at|date:"H:i" }}</span>{% endif %}{% if today_mails %} · 오늘 받은 메일 <span class="ax-mono">{{ today_mails }}</span>통{% endif %}</p>
@@ -38,8 +38,8 @@
 </details>{% endif %}
 </div>
 <ol class="ax-rows">
-{% for r in g.rows %}{% with m=r.card.message %}
-<li><a class="ax-row" href="{{ r.url }}"{% if current.card.message.id == m.id %} aria-current="true"{% endif %} aria-label="{{ r.no }}번 {{ r.name }}{% if m.state == 'held' %}, 보류{% endif %}{% if r.summary %}, {{ r.summary }}{% endif %}{% for f in r.flags %}, {{ f.text }}{% endfor %}"><span class="ax-row-no ax-mono">{{ r.no }}</span><span style="min-width: 0"><span class="ax-row-top"><span class="ax-row-name">{{ r.name }}</span>{% if m.state == "held" %}<span class="sc-badge sc-badge--warning ax-dot">보류</span>{% endif %}</span><span class="ax-row-sum">{{ r.summary }}</span>{% if r.flags %}<span class="ax-row-flags">{% for f in r.flags %}{% include "intake/_flag.html" %}{% endfor %}</span>{% endif %}</span></a></li>
+{% for r in g.rows %}{% with m=r.card.message %}{% row_rule m.state r.flags as rule %}
+<li{% if rule %} class="{{ rule }}"{% endif %}><a class="ax-row" href="{{ r.url }}"{% if current.card.message.id == m.id %} aria-current="true"{% endif %} aria-label="{{ r.no }}번 {{ r.name }}{% if m.state == 'held' %}, 보류{% endif %}{% if r.summary %}, {{ r.summary }}{% endif %}{% for f in r.flags %}, {{ f.text }}{% endfor %}"><span class="ax-row-no ax-mono">{{ r.no }}</span><span style="min-width: 0"><span class="ax-row-top"><span class="ax-row-name">{{ r.name }}</span>{% if m.state == "held" %}<span class="sc-badge sc-badge--warning ax-dot">보류</span>{% endif %}</span><span class="ax-row-sum">{{ r.summary }}</span>{% if r.flags %}<span class="ax-row-flags">{% for f in r.flags %}{% include "intake/_flag.html" %}{% endfor %}</span>{% endif %}</span></a></li>
 {% endwith %}{% endfor %}
 </ol>
 </section>

@@ -1,8 +1,9 @@
 {% extends "web/app.html" %}
 {% block main %}
 <div class="sc-page-head"><div><h1 class="sc-page-head-title">{{ page_title }}</h1></div></div>
-<div class="ax-cols">
-{% for m in mail %}{% include "intake/_mail_panel.html" %}{% endfor %}
-{% include "intake/_slack_panel.html" %}
+{% if mail|length > 1 %}<nav class="ax-chips" aria-label="흐름">{% for m in mail %}<a class="ax-chip" href="#ml-{{ m.d.key }}-h">{{ m.d.name }}</a>{% endfor %}</nav>{% endif %}
+<div class="ax-set">
+<div class="ax-set-main">{% for m in mail %}{% include "intake/_mail_panel.html" %}{% endfor %}</div>
+<aside class="ax-set-side" aria-label="Slack">{% include "intake/_slack_panel.html" %}</aside>
 </div>
 {% endblock %}

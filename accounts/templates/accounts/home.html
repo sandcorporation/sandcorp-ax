@@ -1,23 +1,33 @@
 {% extends "web/base.html" %}
-{% block main %}
-<section class="sc-panel" aria-labelledby="home-h">
-<div class="sc-panel-section" style="gap: var(--space-3); align-items: flex-start">
-{% if not request.user.is_authenticated %}
-<h1 id="home-h" class="sc-page-head-title">AX</h1>
-<a class="sc-btn" href="{{ login_url }}">로그인</a>
-{% elif not tenants and not invites and not operator %}
-<h1 id="home-h" class="sc-page-head-title">이 계정은 아직 어느 회사에도 초대되지 않았습니다</h1>
-<p>{{ request.user.email }} 으로 들어왔습니다. 받은 초대 메일의 주소로 로그인하거나, 회사 관리자에게 초대를 요청하세요.</p>
-<a class="ax-link" href="{{ login_url }}">다른 계정으로 로그인</a>
-{% else %}
-<h1 id="home-h" class="sc-page-head-title">AX</h1>
-{% if invites %}<h2 class="sc-panel-title">받은 초대</h2>
-<ul class="sc-list" aria-label="받은 초대" style="width: 100%">{% for i in invites %}<li><span class="ax-grow">{{ i.tenant.name }} · {{ i.get_role_display }}</span>
-<form method="post" action="{% url 'accounts:accept_invite' invite_id=i.pk %}" class="ax-inline">{% csrf_token %}<button type="submit" class="sc-btn sc-btn--sm" aria-label="{{ i.tenant.name }} 초대 받아들이기">받아들이기</button></form></li>{% endfor %}</ul>
-{% endif %}
-{% if tenants %}<ul class="sc-list" aria-label="회사" style="width: 100%">{% for t in tenants %}<li><a class="ax-link" href="{% url 'intake:inbox' slug=t.slug %}">{{ t.name }}</a></li>{% endfor %}</ul>{% endif %}
-{% if operator %}<a class="ax-link" href="{% url 'accounts:ops_tenants' %}">테넌트 관리</a>{% endif %}
-{% endif %}
+{% block body %}
+<div class="ax-home">
+<section class="ax-home-art" aria-hidden="true">
+<div class="ax-wordmark"><span class="ax-wordmark-mark"></span>AX</div>
+<div class="ax-pipe">
+<div class="ax-pipe-step"><div class="ax-pipe-k"><span>문의 · 주문 · 메일</span><span>09:41</span></div><p>금요일까지 품목 A 40개, 품목 B 12개 부탁드립니다.</p></div>
+<div class="ax-pipe-step"><div class="ax-pipe-k"><span>AI 초안</span></div><div class="ax-pipe-f"><span>거래처</span><span>12/18</span><span>품목 A ×40</span><span>품목 B ×12</span></div></div>
+<div class="ax-pipe-step"><div class="ax-pipe-k"><span>직원 확인 → 장부</span><span>48초</span></div><p>장부 14행에 기록</p></div>
 </div>
 </section>
+<main class="ax-home-in" id="main" aria-labelledby="home-h">
+{% if not request.user.is_authenticated %}
+<div class="ax-wordmark ax-wordmark--ink" aria-hidden="true"><span class="ax-wordmark-mark"></span>AX</div>
+<h1 id="home-h" class="ax-home-title">로그인</h1>
+<a class="sc-btn" href="{{ login_url }}">로그인</a>
+{% elif not tenants and not invites and not operator %}
+<h1 id="home-h" class="ax-home-title">이 계정은 아직 어느 회사에도 초대되지 않았습니다</h1>
+<p class="ax-home-text"><span class="ax-home-mail">{{ request.user.email }}</span> 으로 들어왔습니다. 받은 초대 메일의 주소로 로그인하거나, 회사 관리자에게 초대를 요청하세요.</p>
+<a class="sc-btn sc-btn--secondary" href="{{ login_url }}">다른 계정으로 로그인</a>
+{% else %}
+<h1 id="home-h" class="ax-home-title">{% if tenants %}회사 선택{% else %}AX{% endif %}</h1>
+{% if tenants %}<ul class="ax-tl" aria-label="회사">{% for t in tenants %}<li><a href="{% url 'intake:inbox' slug=t.slug %}"><span class="ax-tl-mark" aria-hidden="true">{{ t.name|slice:":1" }}</span><span class="ax-tl-tx">{{ t.name }}</span>{% include "web/_icon.html" with name="chevron" %}</a></li>{% endfor %}</ul>{% endif %}
+{% if invites %}<section aria-labelledby="home-inv"><h2 id="home-inv" class="ax-home-h2">받은 초대</h2>
+<ul class="ax-tl" aria-label="받은 초대">{% for i in invites %}<li class="ax-tl-x"><span class="ax-tl-mark" aria-hidden="true">{{ i.tenant.name|slice:":1" }}</span><span class="ax-tl-tx">{{ i.tenant.name }}<small>{{ i.get_role_display }}</small></span>
+<form method="post" action="{% url 'accounts:accept_invite' invite_id=i.pk %}" class="ax-inline">{% csrf_token %}<button type="submit" class="sc-btn sc-btn--sm" aria-label="{{ i.tenant.name }} 초대 받아들이기">받아들이기</button></form></li>{% endfor %}</ul></section>
+{% endif %}
+{% if operator %}<section aria-labelledby="home-ops"><h2 id="home-ops" class="ax-home-h2">운영</h2>
+<ul class="ax-tl"><li><a href="{% url 'accounts:ops_tenants' %}"><span class="ax-tl-tx">테넌트 관리</span>{% include "web/_icon.html" with name="chevron" %}</a></li></ul></section>{% endif %}
+{% endif %}
+</main>
+</div>
 {% endblock %}

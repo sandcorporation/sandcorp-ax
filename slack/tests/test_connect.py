@@ -97,7 +97,7 @@ def _event(kind: str, team: str = TEAM, **headers: str) -> int:
     )
 
 
-HEAD_FOCUSED = 'class="sc-panel-title" tabindex="-1" data-focus>Slack</h2>'
+HEAD_FOCUSED = '<h2 id="sl-h" class="ax-sec-title" tabindex="-1" data-focus>Slack</h2>'
 
 
 def test_connect_shows_workspace_and_who(admin: Seat) -> None:
