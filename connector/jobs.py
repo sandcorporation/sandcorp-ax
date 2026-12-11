@@ -24,6 +24,7 @@ from sandcorp_kit.core.transitions import (
     Edge,
     StateMachine,
 )
+from sandcorp_kit.jobs.registry import JobContext, periodic
 
 from connector.models import Job
 
@@ -134,3 +135,14 @@ def report(job_id: str, attempt: int, outcome: str, result: dict[str, Any]) -> J
 def close(job_id: str) -> bool:
     """아직 쓰기 직전 확인 전인 일감을 닫는다. 쓰는 중이거나 이미 끝났으면 False."""
     return bool(MACHINE.transition(Job.objects, job_id, "close", done_at=now()))
+
+
+@periodic("connector.look_unknown", cron="*/10 * * * *", scope="global", missed="skip")
+def look_unknown(run: JobContext) -> dict[str, int]:
+    """알 수 없는 답장을 10분마다 서비스에 묻는다(`connector.replies.look_unknown`, 빌 때까지)."""
+    from connector import replies  # replies 가 intake·mailgate 를 끌어온다 — 작업 등록만 먼저
+
+    looked = 0
+    while n := replies.look_unknown():  # 물은 답장은 `looked_at` 이 지금이라 다음 묶음에서 빠진다
+        looked += n
+    return {"looked": looked}

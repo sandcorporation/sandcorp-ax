@@ -1,15 +1,17 @@
 """흐름 꽂개와 등록부.
 
 흐름은 업무 하나(붙여넣은 글 → 초안 → 확인 → 쓰기)다. 확인할 건·원장·쓰기 상태·출력 틀·AI 단계는
-틀이 맡고, 흐름은 아래 자리를 채운다. 흐름은 코드에서 `register` 로 등록한다(설정 화면 없음).
+틀이 맡고, 흐름은 아래 자리를 채운다. 코드 업무는 `register` 로 등록하고, 테넌트의 DB 업무 정의
+(`FlowDef`)는 `ConfigFlow` 하나가 읽는다. 등록부는 (문맥 테넌트, 키)로 찾는다 — `find`.
 
 - 초안 칸 정의와 검사: `fields`·`kinds`·`card_template`, 확인 때 `Missing`
+- 저장된 초안 그대로 확인(Slack): `confirm_form`·`missing`
 - 원문 → 초안: `drafts`
 - 후보 찾기: `cards`(확인할 건에 그릴 값)·`ai_ask`·`ai_found`
 - 어댑터 쓰기 내용과 원래 줄 찾기: `write_sheet`·`write_rows`·`sheets`·`on_snapshot`
 - 출력물(선택): `output` 에 흐름의 화면을 걸고 `intake.printing` 을 쓴다
 - 확인 필요 보기(선택): `review` 에 흐름이 모을 것을 보이는 화면을 걸고 `review_count` 로 센다
-- 화면에 그릴 말: `noun`·`pipe`·`summary`·`flags`·`alerts`·`evidence`·`ok_label`
+- 화면에 그릴 말: `noun`·`pipe`·`summary`·`flags`·`alerts`·`evidence`·`ok_label`·`kind_label`
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ from typing import Any
 from django.contrib.auth.base_user import AbstractBaseUser
 from django.http import QueryDict
 
-from intake.models import FlowSettings, Message
+from intake.models import FlowSettings, Message, Paste
 
 
 @dataclass(frozen=True)
@@ -31,6 +33,7 @@ class Field:
     name: str
     label: str
     long: bool = False
+    choices: tuple[str, ...] = ()  # 값 목록 칸이면 고를 값들
 
 
 @dataclass(frozen=True)
@@ -67,6 +70,13 @@ class Card:
     errors: list[str] = field(default_factory=list)
     missing: set[str] = field(default_factory=set)
     extra: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def kind(self) -> str:
+        """초안의 처리 종류 키(없으면 빈 글)."""
+        d = self.draft
+        value = d.get("kind") if isinstance(d, Mapping) else getattr(d, "kind", "")
+        return str(value or "")
 
 
 @dataclass(frozen=True)
@@ -117,8 +127,11 @@ class Flow:
     card_template: str = "intake/_card.html"  # 칸마다 글 상자 하나
     batch_prefix: str = "B"  # 묶음 이름 앞자리(B-1210-03)
     noun: str = "글"  # 「확인할 글이 없습니다」의 글
+    icon: str = "flow"  # 메뉴 아이콘(web/_icon.html) — 업무마다 달라 보이게(#203)
     source_label: str = "받은 글"  # 원문 머리
     pipe: str = ""  # 들어오는 곳 → 쓰는 곳(사이드 메뉴)
+    writes_label: str = "쓰기 상태"  # 쓰기 상태 화면·메뉴 이름(메일 답장 업무는 「답장 상태」)
+    ok_labels: Mapping[str, str] = {}  # 처리 종류 → 확인 단추 글(없는 종류는 「확인」)
     kind_tones: Mapping[str, str] = {}  # 건 종류 → 배지 tone(없으면 neutral)
     output: Slot | None = None  # 출력물 화면
     review: Slot | None = None  # 확인 필요 보기 화면
@@ -126,6 +139,7 @@ class Flow:
     card_actions_template: str = ""
     sheets: Mapping[str, str] = {}
     write_sheet: str = ""
+    spec: Mapping[str, Any] = {}  # DB 업무 정의(`ConfigFlow`), 코드 업무는 빈 값
 
     def drafts(self, text: str, today: str) -> list[tuple[str, dict[str, Any]]]:
         """붙여넣은 글 → 건마다 (원문, 초안)."""
@@ -151,6 +165,26 @@ class Flow:
         """사람이 고친 값으로 확인. 빈 칸이면 `Missing`. `message.draft` 를 고쳐 둔다."""
         raise NotImplementedError
 
+    def confirm_form(self, message: Message) -> QueryDict:
+        """저장된 초안을 확인 폼 값으로 — 화면이 미리 채워 보내는 값(AI 후보는 넣지 않는다)."""
+        draft = message.draft if isinstance(message.draft, Mapping) else {}
+        form = QueryDict(mutable=True)
+        for f in self.fields:
+            form[f.name] = str(draft.get(f.name) or "")
+        return form
+
+    def missing(self, message: Message) -> list[dict[str, str]]:
+        """확인하지 않고 저장된 초안의 빈 필수 칸만(`Missing` 과 같은 판정). 애매 칸도 빈 칸.
+
+        기본은 칸마다 값이 있나만 본다. `confirm` 이 더 따지는 흐름은 덮어쓴다.
+        """
+        form = self.confirm_form(message)
+        return [
+            {"field": f.name, "msg": f.label}
+            for f in self.fields
+            if not str(form.get(f.name, "")).strip()
+        ]
+
     def headline(self, message: Message) -> str:
         """초안 없이 원문만으로 한 줄(버린 건 목록 등). 무슨 건인지(누구·무엇)가 앞에 온다."""
         return message.text
@@ -172,13 +206,30 @@ class Flow:
 
     def title(self, card: Card) -> str:
         """확인할 건 줄·쓰기 상태 줄의 제목(누구 건인가)."""
+        return self.sender(card) or NO_SENDER
+
+    def sender(self, card: Card) -> str:
+        """원문 보낸 사람(없으면 빈 글)."""
         draft = card.message.draft if isinstance(card.message.draft, Mapping) else {}
-        return str(draft.get("sender") or NO_SENDER)
+        return str(draft.get("sender") or "")
+
+    def delivery(self, card: Card) -> str | None:
+        """카드에 보일 배송일(빈 글은 미정). 배송일이 없는 흐름은 None."""
+        return None
 
     def summary(self, card: Card) -> str:
         """확인할 건 줄·쓰기 상태 줄의 한 줄 요약."""
+        return " · ".join(self.items(card))
+
+    def items(self, card: Card) -> list[str]:
+        """품목(내용) 줄들 — Slack 카드가 앞 몇 줄을 보인다."""
         draft = card.draft if isinstance(card.draft, Mapping) else {}
-        return " · ".join(str(draft.get(f.name) or "") for f in self.fields if draft.get(f.name))
+        return [str(draft[f.name]) for f in self.fields if draft.get(f.name)]
+
+    def customer(self, card: Card) -> str:
+        """누구 건인가(거래처). 모르면 빈 글 — 카드가 「거래처 미정」으로 보인다."""
+        title = self.title(card)
+        return "" if title == NO_SENDER else title
 
     def flags(self, card: Card) -> list[Flag]:
         draft = card.draft if isinstance(card.draft, Mapping) else {}
@@ -194,13 +245,20 @@ class Flow:
         return [str(draft[f.name]) for f in self.fields if draft.get(f.name)]
 
     def ok_label(self, card: Card) -> str:
-        return "확인"
+        return self.ok_labels.get(card.kind, "확인")
+
+    def kind_label(self, card: Card) -> str:
+        return self.kinds.get(card.kind, "")
 
     def ai_ask(self, message: Message, skip: Iterable[str]) -> AiAsk | None:
         return None
 
     def ai_found(self, ask: AiAsk, answer: object) -> dict[str, Any]:
         return {}
+
+
+class Unknown(LookupError):
+    """문맥 테넌트에 없는 업무 키 — 화면은 404. 첫 흐름으로 넘어가지 않는다."""
 
 
 _flows: dict[str, Flow] = {}
@@ -215,23 +273,74 @@ def unregister(key: str) -> None:
     _flows.pop(key, None)
 
 
-def get(key: str) -> Flow:
-    """그 키의 흐름, 없으면(빈 키 등) 등록된 첫 흐름."""
-    return _flows.get(key) or next(iter(_flows.values()))
+def code_keys() -> frozenset[str]:
+    """코드 업무 키 — DB 업무 키로 쓸 수 없다."""
+    return frozenset(_flows)
 
 
-def choices() -> list[tuple[str, str]]:
-    return [(f.key, f.label) for f in _flows.values()]
+def _configured(spec: Mapping[str, Any]) -> Flow:
+    from intake.config_flow import ConfigFlow
+
+    return ConfigFlow(spec)
+
+
+def available() -> list[Flow]:
+    """문맥 테넌트의 업무: 코드 업무(등록 순서) 뒤에 그 테넌트 DB 정의(만든 순서)."""
+    from intake.models import FlowDef
+
+    return [*_flows.values(), *(_configured(d.spec()) for d in FlowDef.objects.all())]
+
+
+def find(key: str) -> Flow:
+    """(문맥 테넌트, 키)의 업무. 없으면 `Unknown` — 다른 테넌트 정의는 보이지 않는다."""
+    from intake.models import FlowDef
+
+    if key in _flows:
+        return _flows[key]
+    found = FlowDef.objects.filter(key=key).first() if key else None
+    if found is None:
+        raise Unknown(key)
+    return _configured(found.spec())
+
+
+def enabled() -> list[Flow]:
+    """켜진 업무(정본 `FlowSettings.enabled`). 줄이 없는 업무는 켜짐."""
+    off = set(FlowSettings.objects.filter(enabled=False).values_list("flow", flat=True))
+    return [f for f in available() if f.key not in off]
 
 
 def current() -> Flow:
-    """문맥 테넌트가 고른 흐름."""
-    return get(FlowSettings.current().flow)
+    """업무를 고르지 않은 화면의 업무: 첫 켜진 업무, 없으면 첫 업무."""
+    return next(iter(enabled()), None) or available()[0]
+
+
+def choices() -> list[tuple[str, str]]:
+    return [(f.key, f.label) for f in available()]
+
+
+def for_paste(paste: Paste) -> Flow:
+    """받은 묶음의 업무. DB 업무는 받을 때의 정의(`Paste.spec`) 그대로 — 고친 정의는 뒤 건부터."""
+    if paste.spec:
+        return _configured(paste.spec)
+    return _flows.get(paste.flow) or next(iter(_flows.values()))
 
 
 def of(message: Message) -> Flow:
-    return get(message.paste.flow)
+    return for_paste(message.paste)
+
+
+def mail_subject(message: Message) -> str:
+    """메일로 받은 건의 메일 제목(메일이 아니거나 제목이 없으면 빈 글)."""
+    draft = message.draft if isinstance(message.draft, Mapping) else {}
+    if message.paste.source != Paste.Source.MAIL:
+        return ""
+    return str(draft.get("subject") or "")
+
+
+def label_of(message: Message) -> str:
+    """알림·단추 이름에 쓰는 「n번 이름」."""
+    return f"{message.position + 1}번 {of(message).title(Card(message, message.draft))}"
 
 
 def for_sheet(sheet: str) -> list[Flow]:
-    return [f for f in _flows.values() if sheet in f.sheets]
+    return [f for f in available() if sheet in f.sheets]

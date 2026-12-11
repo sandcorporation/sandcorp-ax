@@ -1,0 +1,1 @@
+{# 그 연결로 나갈 대기 답장 수(`mailbox_page.Waiting`) — 볼 수 있으면 답장 상태 화면 링크(안은 span 하나 — 링크가 inline-flex 라 낱말이 떨어져 읽히지 않게). #}{% if w.url %}<a class="ax-link" href="{{ w.url }}"><span>대기 답장 <span class="ax-mono">{{ w.count }}</span>통</span></a>{% else %}대기 답장 <span class="ax-mono">{{ w.count }}</span>통{% endif %}

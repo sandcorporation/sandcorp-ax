@@ -129,6 +129,8 @@ class InviteForm(forms.Form):
 
 NOTICE = "ax_settings_notice"
 """설정 화면 다음 그림에 한 번 띄울 상태 알림(한도·초대 취소·막기·되살리기)."""
+NOTICE_FOCUS = "ax_settings_notice_focus"
+"""한도를 바꾼 뒤 다음 그림이 초점을 상태 알림으로 옮긴다."""
 
 
 def _limit(request: HttpRequest) -> LimitForm | HttpResponse:
@@ -147,6 +149,7 @@ def _limit(request: HttpRequest) -> LimitForm | HttpResponse:
             )
         else:
             request.session[NOTICE] = f"월 AI 한도를 {usd(form.cleaned_data['usd'])} 로 바꿨습니다."
+            request.session[NOTICE_FOCUS] = True
             return HttpResponseRedirect(request.path, status=303)
     return form
 
@@ -222,6 +225,7 @@ def tenant_members(request: HttpRequest, slug: str) -> HttpResponse:
         "form": form,
         "limit_form": limit_form if can_limit else None,
         "notice": request.session.pop(NOTICE, None),
+        "notice_focus": request.session.pop(NOTICE_FOCUS, False),
         "mail_notice": _notice(request),
         "rows": rows,
         "flow": [(k, v) for k, v in summary if k != NOT_AI],

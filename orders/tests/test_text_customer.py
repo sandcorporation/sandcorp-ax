@@ -96,11 +96,12 @@ def test_blank_line_texts_without_names_stay_one() -> None:
         ("들찬 복합비료 21-17-17 보내주세요", "F01", None),
         ("고추 지주대 120cm 세묶음", "M04", 3),
         ("들찬 NK 웃거름 18-0-16 5포", "F02", 5),
+        ("복합비료 21-17-17 2포 주세요", "F01", 2),
     ],
 )
 def test_numbers_inside_product_names_are_not_quantities(
     text: str, code: str, qty: int | None
 ) -> None:
-    """품목 이름(목록 이름 그대로)에 든 숫자는 수량이 아니다(#71)."""
+    """품목 이름에 든 숫자는 수량이 아니다 — 목록 이름 그대로(#71)·별칭 뒤(#160)."""
     (line,) = P.parse(ref(), text, today=TODAY).lines
     assert (line.code, line.qty) == (code, qty)

@@ -1,6 +1,7 @@
 """직원 화면의 공통 틀: 사이드 메뉴·상단 줄·띠·알림.
 
-틀이 가진 자리(확인할 건·쓰기 상태·넘길 일·설정)와 흐름이 꽂는 자리(출력물·확인 필요 보기)를
+틀이 가진 자리(확인할 건·쓰기 상태·넘길 일·설정·흐름 설정)와
+흐름이 꽂는 자리(출력물·확인 필요 보기)를
 권한에 따라 메뉴로 만든다. 화면마다 `context(request, "<key>")` 를 문맥에 더한다.
 """
 
@@ -10,19 +11,25 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
+from django.db.models import QuerySet
 from django.http import HttpRequest
 from django.urls import reverse
+from sandcorp_kit.ai.usage import MONTHLY_COST_RULE
 from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import current_tenant
+from sandcorp_kit.mailbox.models import MailConnection
 from sandcorp_kit.perm.check import Allowed, check, current_principal
+from sandcorp_kit.usage.models import UsageLimit
 
 from connector import snapshots, writes
 from connector.models import Helper, Write
-from intake import flows, report
-from intake.models import LedgerEntry, Message
+from intake import flows, report, slack_link
+from intake.models import FlowSettings, LedgerEntry, Message
+from intake.money import monthly_limit
 
 HELPER_STALE = timedelta(minutes=2)  # 도우미는 5초마다 온다 — 2분 안 오면 꺼짐
 NOTICE_KEY = "ax_notice"
+ADMIN_TABS = ("settings", "flow_settings", "mailbox", "report")
 
 
 @dataclass(frozen=True)
@@ -31,6 +38,14 @@ class NavItem:
     label: str
     href: str
     count: int | None = None
+    current: bool = False
+    mark: str = ""  # 메뉴 옆 경고 표시(예: Slack 알림 멈춤 `slack`, 메일 연결 끊김 `mail`)
+    icon: str = ""  # 비우면 `key` 의 아이콘
+
+    @property
+    def mark_text(self) -> str:
+        """점과 함께 보이고 메뉴 이름에도 들어가는 말 — 메일 연결 끊김(#198)."""
+        return "끊김" if self.mark == "mail" else ""
 
 
 @dataclass(frozen=True)
@@ -52,10 +67,10 @@ def can(request: HttpRequest, scope: str) -> bool:
 
 
 def notify(
-    request: HttpRequest, text: str, undo: str = "", focus: bool = False, reopen: int = 0
+    request: HttpRequest, text: str, undo: str = "", focus: bool | str = False, reopen: int = 0
 ) -> None:
     """다음 화면에 한 번 띄울 알림. `undo` 는 되살릴 건 id, `reopen` 은 처리함을 되돌릴 넘길 일 id,
-    `focus` 면 다음 화면이 초점을 옮긴다."""
+    `focus` 면 다음 화면이 초점을 옮긴다(글이면 옮길 자리 이름 — 화면이 `data-focus` 를 단다)."""
     request.session[NOTICE_KEY] = {"text": text, "undo": undo, "focus": focus, "reopen": reopen}
 
 
@@ -71,19 +86,103 @@ def helper_state() -> HelperState:
 
 
 def ai_limited() -> bool:
-    start, end = report.bounds(report.month_of(None))
+    """지금 걸린 월 한도로 막혀 있나 — 이번 달 비용이 한도 이상이거나, 한도를 마지막으로 바꾼
+    뒤에 이번 달 한도로 멈춘 건이 있다(키트는 예약 상한으로 막으므로 비용이 조금 모자라도 막힌다).
+    한도를 올리면 그 전의 멈춤은 경고로 남지 않는다."""
+    limit = monthly_limit()
+    if limit is None:
+        return False
+    month = report.month_of(None)
+    if report.ai_cost(month) >= limit:
+        return True
+    start, end = report.bounds(month)
+    changed = (
+        UsageLimit.objects.filter(rule_key=MONTHLY_COST_RULE)
+        .values_list("updated_at", flat=True)
+        .first()
+    )
+    if changed is not None:
+        start = max(start, changed)
     return LedgerEntry.objects.filter(
         action=LedgerEntry.Action.AI_LIMITED, at__gte=start, at__lt=end
     ).exists()
 
 
-def _nav(request: HttpRequest, flow: flows.Flow) -> list[NavGroup]:
+def flow_url(name: str, flow: flows.Flow) -> str:
+    """그 업무의 확인할 건(`inbox`)·쓰기 상태(`writes`) 주소 — 문맥 테넌트."""
+    return reverse(f"intake:flow_{name}", kwargs={"slug": current_tenant().slug, "flow": flow.key})
+
+
+def case_url(message: Message, flow: flows.Flow | None = None, *, from_list: bool = False) -> str:
+    """건 하나의 주소. 웹 목록·넘길 일·앞 건·Slack 카드.
+
+    확인한 건은 그 업무의 건 읽기(`w/<업무>/c/<건>/`) — 확인할 건은 열린 건만 그린다. 그 밖(확인
+    전·보류·버림)은 그 업무의 확인할 건에서 그 건(`?m=`); `from_list` 면 목록에서 연 건처럼 제목에
+    초점. `flow` 는 이미 아는 그 건의 업무(없으면 찾는다).
+    """
+    flow = flow or flows.of(message)
+    if message.state == Message.State.CONFIRMED:
+        return reverse(
+            "intake:flow_case",
+            kwargs={"slug": current_tenant().slug, "flow": flow.key, "message_id": message.pk},
+        )
+    tail = "&from=list" if from_list else ""
+    return f"{flow_url('inbox', flow)}?m={message.pk}{tail}"
+
+
+def flow_of(request: HttpRequest) -> flows.Flow:
+    """화면이 고른 업무(`request.ax_flow`), 고르지 않았으면 첫 켜진 업무."""
+    chosen = getattr(request, "ax_flow", None)
+    return chosen if isinstance(chosen, flows.Flow) else flows.current()
+
+
+def _flow_picker(flow: flows.Flow) -> NavGroup | None:
+    """업무 고르기: 켜진 업무(지금 업무가 꺼졌어도 함께)가 둘 이상이면."""
+    shown = flows.enabled()
+    if all(f.key != flow.key for f in shown):
+        shown.append(flow)
+    if len(shown) < 2:
+        return None
+    items = [
+        NavItem("flow", f.label, flow_url("inbox", f), current=f.key == flow.key, icon=f.icon)
+        for f in shown
+    ]
+    return NavGroup("업무", items)
+
+
+def slack_stopped() -> bool:
+    """연결했던 Slack 이 다시 연결을 기다린다 — 알림이 멈췄다. 연결한 적 없으면 False."""
+    return slack_link.link().connection().state == "revoked"
+
+
+def _cut_connections() -> QuerySet[MailConnection]:
+    """다시 연결을 기다리는(끊김) 메일함. 사용자가 끊은 연결은 아니다."""
+    return MailConnection.objects.filter(status=MailConnection.Status.NEEDS_RECONNECT)
+
+
+def mail_cut() -> bool:
+    """연결한 메일함이 끊겼다 — 그동안 메일함 길로 받고 보내지 못한다(#198, 명세 #101
+    「끊김 표시」)."""
+    return _cut_connections().exists()
+
+
+def mail_cut_stops_work() -> bool:
+    """켜진 업무가 끊긴 연결을 실제로 쓴다(#208)."""
+    ids = _cut_connections().values_list("pk", flat=True)
+    return FlowSettings.using_mailbox(ids).filter(enabled=True).exists()
+
+
+def _nav(
+    request: HttpRequest, flow: flows.Flow, stopped: bool = False, cut: bool = False
+) -> list[NavGroup]:
     slug = current_tenant().slug
 
     def url(name: str) -> str:
         return reverse(name, kwargs={"slug": slug})
 
     groups: list[NavGroup] = []
+    if can(request, "intake.paste") and (picker := _flow_picker(flow)):
+        groups.append(picker)
     if can(request, "intake.paste"):
         groups.append(
             NavGroup(
@@ -92,14 +191,18 @@ def _nav(request: HttpRequest, flow: flows.Flow) -> list[NavGroup]:
                     NavItem(
                         "inbox",
                         "확인할 건",
-                        url("intake:inbox"),
-                        Message.objects.filter(state__in=Message.OPEN).count(),
+                        flow_url("inbox", flow),
+                        Message.objects.filter(
+                            state__in=Message.OPEN, paste__flow=flow.key
+                        ).count(),
                     ),
                     NavItem(
                         "writes",
-                        "쓰기 상태",
-                        url("intake:writes"),
-                        Write.objects.filter(status__in=writes.OPEN).count(),
+                        flow.writes_label,
+                        flow_url("writes", flow),
+                        Write.objects.filter(
+                            status__in=writes.OPEN, message__paste__flow=flow.key
+                        ).count(),
                     ),
                     NavItem("handoffs", "넘길 일", url("intake:handoffs")),
                 ],
@@ -117,6 +220,19 @@ def _nav(request: HttpRequest, flow: flows.Flow) -> list[NavGroup]:
     admin = []
     if can(request, "member.manage"):
         admin.append(NavItem("settings", "설정", url("accounts:members")))
+    if can(request, "flow.manage"):
+        admin.append(
+            NavItem(
+                "flow_settings",
+                "흐름 설정",
+                url("intake:flow_settings"),
+                mark="slack" if stopped else "",
+            )
+        )
+        admin.append(
+            NavItem("mailbox", "메일 연결", url("intake:mailbox"), mark="mail" if cut else "")
+        )
+    if can(request, "member.manage"):
         admin.append(NavItem("report", "보고서", url("intake:report")))
     if admin:
         groups.append(NavGroup("관리", admin))
@@ -125,10 +241,12 @@ def _nav(request: HttpRequest, flow: flows.Flow) -> list[NavGroup]:
 
 def context(request: HttpRequest, tab: str, title: str = "") -> dict[str, Any]:
     """공통 틀 문맥. `tab` 은 메뉴에서 지금 쪽, `title` 은 경로 끝 이름."""
-    flow = flows.current()
-    nav = _nav(request, flow)
+    flow = flow_of(request)
+    stopped = slack_stopped()
+    cut = mail_cut()
+    nav = _nav(request, flow, stopped, cut)
     label = title or next((i.label for g in nav for i in g.items if i.key == tab), "")
-    section = "관리" if tab in ("settings", "report") else flow.label
+    section = "관리" if tab in ADMIN_TABS else flow.label
     user = request.user
     name = (user.get_full_name() if hasattr(user, "get_full_name") else "") or (
         getattr(user, "email", "") or ""
@@ -138,12 +256,28 @@ def context(request: HttpRequest, tab: str, title: str = "") -> dict[str, Any]:
         "tab": tab,
         "page_title": label,
         "crumb_section": section,
+        "crumb_section_url": "",  # 위치 줄 업무 칸을 링크로 할 화면(건 보기)만 채운다
         "nav": nav,
         "flow_def": flow,
+        "inbox_url": flow_url("inbox", flow),
+        "writes_url": flow_url("writes", flow),
         "can_manage": can(request, "member.manage"),
         "me_name": name,
         "me_role": "관리자" if can(request, "member.manage") else "직원",
         "helper": helper_state(),
         "ai_limited": ai_limited(),
+        "slack_stopped": stopped,
+        "slack_fix_url": (
+            reverse("intake:flow_settings", kwargs={"slug": current_tenant().slug}) + "#sl-h"
+            if stopped and can(request, "flow.manage")
+            else ""
+        ),
+        # 메일 연결 끊김: 고칠 수 있는 관리자는 띠와 링크, 직원은 그 연결로 일이 멈출 때만 한 줄
+        "mail_fix_url": (
+            reverse("intake:mailbox", kwargs={"slug": current_tenant().slug})
+            if cut and can(request, "flow.manage")
+            else ""
+        ),
+        "mail_cut": cut and (can(request, "flow.manage") or mail_cut_stops_work()),
         "toast": request.session.pop(NOTICE_KEY, None),
     }

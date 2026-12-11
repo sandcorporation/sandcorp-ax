@@ -211,6 +211,7 @@ def _link_picker(index: LinkIndex, draft: parser.Draft, options: list[str]) -> L
 class OrderFlow(flows.Flow):
     key = "orders"
     label = "주문"
+    icon = "order"
     kinds = parser.KIND_LABEL
     fields = (
         flows.Field("customer", "거래처"),
@@ -221,6 +222,7 @@ class OrderFlow(flows.Flow):
     noun = "주문"
     source_label = "카톡 글"
     pipe = "카톡 글 → 주문장부"
+    ok_labels = OK_LABEL
     kind_tones = {"change": "warning", "cancel": "warning"}  # noqa: RUF012
     output = flows.Slot("orders:dispatch", "배차표")
     review = flows.Slot("orders:prices", "단가 확인 필요")
@@ -285,6 +287,35 @@ class OrderFlow(flows.Flow):
         except parser.MissingFields as e:
             raise flows.Missing([{"field": m["field"], "msg": m["msg"]} for m in e.missing]) from e
 
+    def confirm_form(self, message: Message) -> QueryDict:
+        """화면이 미리 채워 보내는 값 그대로: 거래처·줄·배송일·메모·고른 주문(AI 후보는 빼고)."""
+        draft = services.current_draft(message)
+        form = QueryDict(mutable=True)
+        form.update(
+            {
+                "kind": draft.kind,
+                "customer": draft.customer.code or "",
+                "lines": str(len(draft.lines)),
+                "delivery_date": draft.delivery_date,
+                "note": draft.note,
+            }
+        )
+        form.setlist("link", list(draft.selected_links))
+        for i, line in enumerate(draft.lines):
+            form[f"code-{i}"] = line.code or ""
+            form[f"qty-{i}"] = "" if line.qty is None else qty_text(line.qty)
+            form[f"unit-{i}"] = line.unit or ""
+            form.setlist(f"dup-{i}", list(line.dup_ok))
+        return form
+
+    def missing(self, message: Message) -> list[dict[str, str]]:
+        """`confirm` 이 낼 빈 칸과 같다(장부 중복 포함) — 아무것도 저장하지 않는다."""
+        draft = services.apply_edits(
+            services.current_draft(message), edits(self.confirm_form(message))
+        )
+        found = parser.validate(reference.current(), draft, services.ledger_rows())
+        return [{"field": m["field"], "msg": m["msg"]} for m in found]
+
     def headline(self, message: Message) -> str:
         """「보낸 사람 · 본문」 — 원문의 날짜 줄·[이름] [시각] 머리는 뺀다."""
         draft = message.draft or {}
@@ -329,6 +360,9 @@ class OrderFlow(flows.Flow):
 
     def title(self, card: flows.Card) -> str:
         """확인한 주문은 그 거래처, 확인 전은 거래처 후보(파서·AI) 첫째, 없으면 보낸 사람."""
+        return self.customer(card) or super().title(card)
+
+    def customer(self, card: flows.Card) -> str:
         draft = _draft(card)
         ai = (
             (card.message.ai or {}).get("customer", []) if isinstance(card.message.ai, dict) else []
@@ -339,20 +373,35 @@ class OrderFlow(flows.Flow):
             found = ref.customer(code)
             if found is not None:
                 return found.name
-        return super().title(card)
+        return ""
+
+    def delivery(self, card: flows.Card) -> str | None:
+        draft = _draft(card)
+        return None if draft.kind == "inquiry" else parser.md(draft.delivery_date)
 
     def summary(self, card: flows.Card) -> str:
+        return " · ".join(self.items(card)) or self.kinds.get(_draft(card).kind, "")
+
+    def items(self, card: flows.Card) -> list[str]:
         draft = _draft(card)
         if draft.kind == "inquiry":
-            return "배송 문의"
+            return ["배송 문의"]
         ref = card.extra.get("ref") or reference.current()
         parts = []
         for line in draft.lines:
             product = ref.product(line.code)
             name = product.name if product else line.raw
-            qty = f" {qty_text(line.qty)}{line.unit or ''}" if line.qty is not None else ""
-            parts.append(f"{name}{qty}")
-        return " · ".join(parts) or self.kinds.get(draft.kind, "")
+            # 품목 미정이면 이름 자리가 원문 조각이라 수량이 이미 들어 있을 수 있다.
+            said = not product and parser.find_qtys(line.raw, ref)
+            qty = ""
+            if line.qty is not None and not said:
+                qty = f" {qty_text(line.qty)}{line.unit or ''}"
+            part = f"{name}{qty}"
+            # 원문 한 문장에서 나온 품목 미정 줄들은 같은 문구 — 요약엔 한 번만(#162).
+            if not product and part in parts:
+                continue
+            parts.append(part)
+        return parts
 
     def flags(self, card: flows.Card) -> list[flows.Flag]:
         draft = _draft(card)
@@ -377,9 +426,6 @@ class OrderFlow(flows.Flow):
 
     def evidence(self, card: flows.Card) -> list[str]:
         return [line.raw for line in _draft(card).lines if line.raw]
-
-    def ok_label(self, card: flows.Card) -> str:
-        return OK_LABEL.get(_draft(card).kind, "확인")
 
     def ai_ask(self, message: Message, skip: Iterable[str]) -> flows.AiAsk | None:
         return ai.ask(parser.draft_from_dict(message.draft), skip)

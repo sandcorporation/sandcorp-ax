@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 
 from django import forms
 from django.db import transaction
 from django.db.models import Q
-from django.http import HttpRequest, HttpResponse, HttpResponseRedirect, JsonResponse
+from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect, JsonResponse
 from django.shortcuts import get_object_or_404, render
-from django.urls import reverse
 from django.utils import timezone
 from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import current_tenant
@@ -17,10 +18,11 @@ from sandcorp_kit.documents.errors import RenderFailed
 from sandcorp_kit.perm.check import current_principal
 
 from accounts.access import member_api, member_page
-from connector import writes
+from connector import replies, writes
 from connector.models import Job, Write
-from intake import ai, flows, report, services, shell
-from intake.models import FlowSettings, Handoff, Message, Paste
+from intake import ai, card_hooks, confirming, flows, mail_settings, report, services, shell
+from intake.config_flow import ConfigFlow
+from intake.models import FlowSettings, Handoff, MailHead, Message, Paste
 
 
 class PasteForm(forms.Form):
@@ -40,6 +42,7 @@ class Row:
     name: str
     summary: str
     flags: list[flows.Flag]
+    url: str
 
 
 @dataclass
@@ -59,15 +62,12 @@ class Group:
     total: int
     rows: list[Row] = field(default_factory=list)
     dropped: list[Dropped] = field(default_factory=list)
+    opened: str = ""
+    """주소(`?m=`)가 가리킨 버린 건 — 그 묶음의 「버림」을 펼치고 되살리기에 초점."""
 
     @property
     def done(self) -> int:
         return self.total - len(self.rows) - len(self.dropped)
-
-
-def label_of(message: Message) -> str:
-    """알림·단추 이름에 쓰는 「n번 이름」."""
-    return f"{message.position + 1}번 {flows.of(message).title(flows.Card(message, message.draft))}"
 
 
 def _title(flow: flows.Flow, paste: Paste) -> str:
@@ -87,10 +87,20 @@ def _ai_flags(status: ai.Status | None) -> list[flows.Flag]:
     return [flows.Flag("AI 후보 없음", "warning")] if status.reason else []
 
 
+def _summary(flow: flows.Flow, card: flows.Card) -> str:
+    """확인할 건 줄의 요약 — 메일로 받은 건은 메일 제목(보낸 이는 줄 제목에 있다)."""
+    return flows.mail_subject(card.message) or flow.summary(card)
+
+
+DROPPED_DAYS = 7
+"""모든 건을 버린 묶음도 이 날수 동안 확인함 「버림」에 남는다(그 뒤엔 주소로 가리킬 때만)."""
+
+
 def _groups(
     flow: flows.Flow,
     failed: flows.Card | None = None,
     ai_status: dict[str, ai.Status] | None = None,
+    wanted: str | None = None,
 ) -> list[Group]:
     messages = list(
         Message.objects.filter(state__in=Message.OPEN, paste__flow=flow.key).select_related("paste")
@@ -107,15 +117,27 @@ def _groups(
                 card,
                 message.position + 1,
                 flow.title(card),
-                flow.summary(card),
+                _summary(flow, card),
                 [*flow.flags(card), *_ai_flags(ai_status.get(message.pk))],
+                shell.case_url(message, flow, from_list=True),
             )
         )
-    for message in Message.objects.filter(paste_id__in=groups, state=Message.State.SKIPPED):
+    skipped = Message.objects.filter(paste__flow=flow.key, state=Message.State.SKIPPED)
+    recent = now() - timedelta(days=DROPPED_DAYS)
+    pastes = skipped.filter(
+        Q(paste_id__in=groups) | Q(decided_at__gte=recent) | Q(pk=wanted or "")
+    ).values("paste_id")
+    for message in skipped.filter(paste_id__in=pastes).select_related("paste").order_by("position"):
+        if message.paste_id not in groups:
+            paste = message.paste
+            groups[message.paste_id] = Group(paste, _title(flow, paste), paste.messages.count())
         card = flows.Card(message, message.draft)
-        groups[message.paste_id].dropped.append(
-            Dropped(message, message.position + 1, flow.title(card), flow.summary(card))
+        group = groups[message.paste_id]
+        group.dropped.append(
+            Dropped(message, message.position + 1, flow.title(card), _summary(flow, card))
         )
+        if message.pk == wanted:
+            group.opened = message.pk
     return sorted(groups.values(), key=lambda g: g.paste.pasted_at, reverse=True)
 
 
@@ -135,17 +157,20 @@ def _page(
     status: int = 200,
     notice: str = "",
 ) -> HttpResponse:
-    flow = flows.current()
+    flow = shell.flow_of(request)
     ai_status = ai.statuses(
         list(Message.objects.filter(state__in=Message.OPEN, paste__flow=flow.key))
     )
-    groups = _groups(flow, failed, ai_status)
+    wanted = failed.message.pk if failed else request.GET.get("m")
+    groups = _groups(flow, failed, ai_status, wanted)
     rows = [r for g in groups for r in g.rows]
-    current = _selected(groups, failed.message.pk if failed else request.GET.get("m"))
+    current = _selected(groups, wanted)
     today = timezone.localdate(now())
-    last = Paste.objects.filter(flow=flow.key).first()
+    pasted = Paste.objects.filter(flow=flow.key, source=Paste.Source.PASTE)
+    mailed = Paste.objects.filter(flow=flow.key, source=Paste.Source.MAIL, pasted_at__date=today)
+    last = pasted.first()
     context = shell.context(request, "inbox") | {
-        "flow": FlowSettings.current(),
+        "flow": FlowSettings.current(flow.key),
         "form": form,
         "groups": groups,
         "current": current,
@@ -154,12 +179,17 @@ def _page(
         "median": services.median_seconds_per_message(),
         "failed": failed,
         "kinds": flow.kinds,
+        "from_list": not failed
+        and request.GET.get("from") == "list",  # 목록에서 연 건은 제목에 초점
         "last_paste": last,
-        "today_pastes": Paste.objects.filter(flow=flow.key, pasted_at__date=today).count(),
+        "today_pastes": pasted.filter(pasted_at__date=today).count(),
+        "today_mails": mailed.count(),
         "today_confirmed": Message.objects.filter(
-            state=Message.State.CONFIRMED, decided_at__date=today
+            paste__flow=flow.key, state=Message.State.CONFIRMED, decided_at__date=today
         ).count(),
-        "waiting": Write.objects.filter(status__in=writes.OPEN).count(),
+        "waiting": Write.objects.filter(
+            message__paste__flow=flow.key, status__in=writes.OPEN
+        ).count(),
         "notice": notice,
         "ai_working": any(s.working for s in ai_status.values()),
         **flow.page_context(),
@@ -175,26 +205,106 @@ def _page(
             "alerts": [*flow.alerts(card), *ai_alerts],
             "raw": flow.evidence(card),
             "ok_label": flow.ok_label(card),
-            "kind_tone": flow.kind_tones.get(str(_kind(card)), "neutral"),
-            "kind_label": flow.kinds.get(str(_kind(card)), ""),
+            "ok_labels": _ok_labels(flow),
+            "kind_tone": flow.kind_tones.get(card.kind, "neutral"),
+            "kind_label": flow.kind_label(card),
+            **_mail(flow, card.message),
         }
     return render(request, "intake/inbox.html", context, status=status)
 
 
-def _kind(card: flows.Card) -> object:
-    d = card.draft
-    return d.get("kind") if isinstance(d, dict) else getattr(d, "kind", "")
+def _ok_labels(flow: flows.Flow) -> str:
+    """처리 종류를 고르면 확인 단추 글을 바로 바꾸도록 종류별 글을 넘긴다(ax.js)."""
+    if not flow.ok_labels:
+        return ""
+    return json.dumps({k: flow.ok_labels.get(k, "확인") for k in flow.kinds}, ensure_ascii=False)
+
+
+def _mail(flow: flows.Flow, message: Message) -> dict[str, object]:
+    """메일로 받은 건의 원 메일 머리와 바로 앞 건 링크(고객 재답장)."""
+    head = MailHead.objects.filter(paste_id=message.paste_id).first()
+    if head is None:
+        return {}
+    previous = later = ""
+    if head.previous_id is not None:
+        before = Message.objects.filter(paste__mail__pk=head.previous_id).first()
+        if before is not None:
+            previous = shell.case_url(before)
+    after = (
+        Message.objects.filter(paste__mail__previous_id=head.pk)
+        .select_related("paste")
+        .order_by("-paste__mail__received_at")
+        .first()
+    )
+    if after is not None:  # 앞 건으로 따라온 재답장 건으로 돌아가는 길(#193)
+        later = shell.case_url(after)
+    return {"mail": head, "previous_url": previous, "later_url": later}
 
 
 @member_page("intake.paste")
-def inbox(request: HttpRequest, slug: str) -> HttpResponse:
+def case_page(request: HttpRequest, slug: str, flow: str, message_id: str) -> HttpResponse:
+    """확인한 건 읽기 — 고객 문의 원문과 우리가 보낸 답장(있으면). 고치기 없음.
+    확인하지 않은 건은 확인할 건의 그 건으로 보낸다(`shell.case_url`)."""
+    chosen = _choose(request, flow)
+    assert chosen is not None
+    message = get_object_or_404(
+        Message.objects.select_related("paste"), pk=message_id, paste__flow=chosen.key
+    )
+    if message.state != Message.State.CONFIRMED:
+        return HttpResponseRedirect(shell.case_url(message, chosen))
+    card = flows.Card(message, message.draft)
+    write = (
+        Write.objects.filter(message=message, target=Write.Target.MAIL_REPLY)
+        .select_related("reply")
+        .first()
+    )
+    context = shell.context(request, "inbox", "건 보기") | {
+        "crumb_section_url": shell.flow_url("inbox", chosen),
+        "m": message,
+        "no": message.position + 1,
+        "name": chosen.title(card),
+        "write": write,
+        "reply": getattr(write, "reply", None) if write else None,
+        **_mail(chosen, message),
+    }
+    return render(request, "intake/case.html", context)
+
+
+NONE_ENABLED = "켜진 업무가 없습니다"
+
+
+def _choose(request: HttpRequest, key: str) -> flows.Flow | None:
+    """주소의 업무 키로 고른다(없는 키 404). 키 없는 옛 주소는 첫 켜진 업무, 없으면 None."""
+    chosen: flows.Flow | None = None
+    if key:
+        try:
+            chosen = flows.find(key)
+        except flows.Unknown:
+            raise Http404 from None
+    else:
+        chosen = next(iter(flows.enabled()), None)
+    request.ax_flow = chosen  # type: ignore[attr-defined]
+    return chosen
+
+
+def _none_enabled(request: HttpRequest, status: int = 200) -> HttpResponse:
+    context = shell.context(request, "inbox") | {"empty": NONE_ENABLED}
+    return render(request, "intake/no_flow.html", context, status=status)
+
+
+@member_page("intake.paste")
+def inbox(request: HttpRequest, slug: str, flow: str = "") -> HttpResponse:
+    chosen = _choose(request, flow)
+    if chosen is None:
+        return _none_enabled(request, status=409 if request.method == "POST" else 200)
     form = PasteForm(request.POST or None)
-    if request.method == "POST" and not FlowSettings.current().enabled:
+    if request.method == "POST" and not FlowSettings.current(chosen.key).enabled:
         return _page(request, PasteForm(), status=409, notice="흐름이 꺼져 있습니다.")
     if request.method == "POST" and form.is_valid():
         assert request.user.is_authenticated
-        paste = services.receive_paste(form.cleaned_data["text"], request.user)
-        ai.queue(paste, current_principal(request))
+        with transaction.atomic():  # 건·AI 일감(없으면 카드 넣기)이 함께 남는다
+            paste = services.receive_paste(form.cleaned_data["text"], request.user, chosen)
+            ai.queue(paste, current_principal(request))
         shell.notify(request, f"{paste.messages.count()}건으로 나눴습니다.", focus=True)
         return HttpResponseRedirect(request.path, status=303)
     return _page(request, form, status=400 if request.method == "POST" else 200)
@@ -216,15 +326,60 @@ DONE = {
 }
 
 
+ADMIN_SCOPE = "flow.manage"
+"""알 수 없는 답장을 24시간 뒤 처리하는 관리자(소유자·관리자 역할)."""
+REPLY_QUEUED = "확인해 답장을 보낼 차례에 넣었습니다."
+REPLY_DONE = {
+    "reply_resend": "답장을 보낼 차례에 다시 넣었습니다.",
+    "reply_mark": "직접 보냄으로 표시했습니다.",
+}
+
+
+def _reply_step(request: HttpRequest, message: Message, action: str) -> HttpResponse:
+    """쓰기 상태 화면의 답장 단추 — 다시 보내기·주소 고쳐 다시 보내기·직접 보냄(표시)."""
+    assert request.user.is_authenticated
+    admin = shell.can(request, ADMIN_SCOPE)
+    fixing = "to" in request.POST  # 「주소 고쳐 다시 보내기」 칸에서 보냈다
+    try:
+        if action == "reply_mark":
+            write = replies.mark_sent(message.pk, request.user, admin=admin)
+        else:
+            write = replies.resend(
+                message.pk,
+                request.user,
+                to=request.POST.get("to", ""),
+                admin=admin,
+                sure=request.POST.get("sure") == "1",
+            )
+    except replies.Refused as e:
+        row = (
+            Write.objects.select_related("reply")
+            .filter(message=message, target=Write.Target.MAIL_REPLY)
+            .first()
+        )
+        # 칸을 연 채 그 칸의 오류로 — 초점도 그 칸(#193). 그 사이 누가 먼저 처리해 줄에 칸이
+        # 없으면 알림으로(#206).
+        if fixing and row and "fix" in _reply_acts(row, admin):
+            fix = Fix(message.pk, request.POST.get("to", ""), str(e))
+            return _writes_page(request, status=409, fix=fix)
+        return _writes_page(request, status=409, notice=str(e))
+    # 결과는 그 줄 제목(받는 이)의 설명으로 읽힌다(#193).
+    shell.notify(request, f"{write.reply.to} {REPLY_DONE[action]}", focus=f"w-{message.pk}")
+    return HttpResponseRedirect(shell.flow_url("writes", request.ax_flow), status=303)  # type: ignore[attr-defined]
+
+
 @member_page("intake.confirm")
 def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
     message = get_object_or_404(Message.objects.select_related("paste"), pk=message_id)
+    request.ax_flow = flows.of(message)  # type: ignore[attr-defined]
     to_writes = request.POST.get("next") == "writes"
-    back = reverse("intake:writes" if to_writes else "intake:inbox", kwargs={"slug": slug})
+    back = shell.flow_url("writes" if to_writes else "inbox", request.ax_flow)  # type: ignore[attr-defined]
     if request.method != "POST":
         return HttpResponseRedirect(back)
     assert request.user.is_authenticated
     action = request.POST.get("action", "confirm")
+    if action in REPLY_DONE:
+        return _reply_step(request, message, action)
     try:
         if action == "manual" and request.POST.get("sure") != "1":
             notice = "확인 단계를 거치지 않아 닫지 않았습니다."
@@ -238,13 +393,12 @@ def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
                     raise services.AlreadyDecided(locked.state)
                 if not flows.of(message).rework(locked, request.POST, action):
                     return HttpResponse(status=400)
+                card_hooks.card_changed(locked)
         else:
-            with transaction.atomic():
-                services.confirm(message.pk, request.POST, request.user)
-                writes.enqueue(message.pk)
+            confirming.confirm(message.pk, request.POST, request.user, via="web")
     except services.AlreadyDecided:
         return HttpResponseRedirect(back, status=303)
-    except (writes.StillWriting, writes.NotOpen, writes.Duplicated) as e:
+    except (writes.StillWriting, writes.NotOpen, writes.Duplicated, replies.Refused) as e:
         if to_writes:
             return _writes_page(request, status=409, notice=str(e))
         return _page(request, PasteForm(), status=409, notice=str(e))
@@ -253,17 +407,27 @@ def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
         return _page(request, PasteForm(), failed=card, status=400)
     if action and action not in STEPS and action != "confirm":  # 초안만 고쳤다 — 그 건에 머문다
         return HttpResponseRedirect(f"{back}?m={message.pk}", status=303)
-    done = DONE.get(action) or "확인했습니다."
+    replying = isinstance(request.ax_flow, ConfigFlow) and request.ax_flow.replies  # type: ignore[attr-defined]
+    done = DONE.get(action) or (REPLY_QUEUED if replying else "확인했습니다.")
     message.refresh_from_db(fields=["draft", "ai"])  # 확인한 거래처로 알린다
     shell.notify(
         request,
-        f"{label_of(message)} {done}",
+        f"{flows.label_of(message)} {done}",
         undo=message.pk if action == "skip" else "",
         focus=not to_writes,
     )
     if action == "restore":
         return HttpResponseRedirect(f"{back}?m={message.pk}", status=303)
     return HttpResponseRedirect(back, status=303)
+
+
+@dataclass(frozen=True)
+class Fix:
+    """거절된 「주소 고쳐 다시 보내기」 — 그 줄의 칸을 연 채 넣은 주소와 칸 오류로 다시 그린다."""
+
+    message_id: str
+    to: str
+    error: str
 
 
 @dataclass
@@ -275,10 +439,45 @@ class WriteRow:
     name: str
     summary: str
     reason: str
+    acts: frozenset[str] = frozenset()  # 메일 답장 단추(`_reply_acts`)
+    sender: str = ""  # 메일 답장의 보낸 계정(판에 적힌 길)
+    was: str = ""  # 메일 답장 주소를 고쳤으면 고치기 전 주소(확인한 건의 고객 메일)
+    sent_at: datetime | None = None  # 메일 답장이 실제로 나간 때(#196)
+
+    @property
+    def decided(self) -> str:
+        """확인한 때 — 오늘이면 시각, 아니면 날짜와 시각."""
+        return _when(self.write.message.decided_at)
+
+    @property
+    def sent(self) -> str:
+        """답장이 나간 때 — 확인한 때와 같은 꼴(#196). 안 나갔으면 빈 값."""
+        return _when(self.sent_at) if self.sent_at else ""
+
+    @property
+    def sender_label(self) -> str:
+        """계정 앞 말 — 나간 줄만 「보낸 계정」, 아직 안 나간 줄은 「보낼 계정」(#170)."""
+        return SENDER_LABELS.get(self.state, "보낸 계정")
+
+    @property
+    def spot(self) -> str:
+        """동작 뒤 초점 자리 이름(`shell.notify(focus=...)`) — 이 줄 제목."""
+        return f"w-{self.write.message_id}"
 
     @property
     def can_act(self) -> bool:
-        return self.state in ("failed", "mismatch", "waiting")
+        excel = self.write.target == Write.Target.EXCEL
+        return excel and self.state in ("failed", "mismatch", "waiting")
+
+
+def _when(at: datetime | None) -> str:
+    """줄의 때 — 오늘이면 「H:i」, 아니면 「n월 j일 H:i」."""
+    if at is None:
+        return ""
+    local = timezone.localtime(at)
+    if local.date() == timezone.localdate(now()):
+        return f"{local:%H:%M}"
+    return f"{local.month}월 {local.day}일 {local:%H:%M}"
 
 
 # 쓰기 상태 순서: 손쓸 것부터.
@@ -291,26 +490,60 @@ WRITE_STATES = {
     "changed": ("바뀜", "neutral"),
     "manual": ("닫힘", "neutral"),
 }
+# 메일 답장 업무의 쓰기 상태 순서(`connector.replies`).
+REPLY_STATES = {
+    "failed": ("실패", "danger"),
+    "bounced": ("반송", "danger"),
+    "complained": ("수신 거부", "danger"),
+    "unknown": ("알 수 없음", "warning"),
+    "waiting": ("대기", "warning"),
+    "sending": ("보내는 중", "info"),
+    "sent": ("보냄", "success"),
+}
+
+
+# 답장 상태별 계정 앞 말: 나간 줄(보냄·반송·수신 거부)만 「보낸」.
+SENDER_LABELS = {
+    "waiting": "보낼 계정",
+    "sending": "보낼 계정",
+    "failed": "보내려던 계정",
+    "unknown": "보내려던 계정",
+}
+
+
+def _reply_reason(write: Write) -> str:
+    """답장 줄의 작은 글씨 이유 — 받는 이는 줄 제목이라 되풀이하지 않는다(#192)."""
+    reply = write.reply
+    if write.status in (Write.Status.FAILED, Write.Status.BOUNCED, Write.Status.COMPLAINED):
+        return reply.reason or "메일 서비스가 보내지 못했습니다."
+    if write.status == Write.Status.WAITING:
+        return reply.reason
+    return ""
+
+
+def _reply_acts(write: Write, admin: bool) -> frozenset[str]:
+    """답장 줄의 단추: `fix` 주소 고쳐 다시 보내기, `mark` 직접 보냄(표시), `resend` 같은 주소로
+    다시 보내기, `sure` 「두 번 갈 수 있습니다」 확인 뒤 다시 보내기."""
+    status, reply = write.status, write.reply
+    state = replies.state_of(write)
+    if replies.needs_fixed_address(state, rejected=reply.rejected, reason=reply.reason):
+        return frozenset({"fix", "mark"})  # 반송·수신 거부·서비스가 받지 않은 실패(#194)
+    if status == Write.Status.FAILED:
+        return frozenset({"resend"})  # 일시 실패·「연결 끊음」
+    if status == Write.Status.UNKNOWN and admin and replies.decided(write):
+        return frozenset({"mark", "sure"})
+    return frozenset()
 
 
 def _reason(write: Write) -> str:
-    result = write.job.result if isinstance(write.job.result, dict) else {}
-    if write.status == Write.Status.FAILED:
-        return str(result.get("error") or "도우미가 쓰지 못했습니다.")
-    if write.status == Write.Status.MISMATCH:
-        if result.get("duplicate"):
-            return "엑셀에 겹친 줄이 있어 쓰지 않았습니다."
-        if result.get("missing"):
-            return "엑셀에서 줄을 찾지 못해 쓰지 않았습니다."
-        return "엑셀 줄이 확인한 값과 다릅니다."
-    if write.status == Write.Status.MANUAL:
-        return "엑셀에 직접 넣음 · 되돌릴 수 없음"
-    return ""
+    if write.target == Write.Target.MAIL_REPLY:
+        return _reply_reason(write)
+    return writes.reason(write)
 
 
 def _state(write: Write) -> str:
     busy = (Job.Status.LEASED, Job.Status.WRITING)
-    if write.status == Write.Status.WAITING and write.job.status in busy:
+    if write.status == Write.Status.WAITING and write.job and write.job.status in busy:
         return "writing"
     return str(write.status)
 
@@ -333,41 +566,62 @@ def _changed(items: list[Write]) -> set[int]:
     return out
 
 
-def _writes_page(request: HttpRequest, status: int = 200, notice: str = "") -> HttpResponse:
-    flow = flows.current()
+def _writes_page(
+    request: HttpRequest, status: int = 200, notice: str = "", fix: Fix | None = None
+) -> HttpResponse:
+    flow = shell.flow_of(request)
     today = timezone.localdate(now())
+    replying = isinstance(flow, ConfigFlow) and flow.replies
+    admin = shell.can(request, ADMIN_SCOPE)
+    states = REPLY_STATES if replying else WRITE_STATES
+    still = writes.OPEN + (replies.STILL if replying else ())
     items = (
-        Write.objects.filter(Q(status__in=writes.OPEN) | Q(updated_at__date=today))
-        .select_related("message", "job")
+        Write.objects.filter(Q(status__in=still) | Q(updated_at__date=today))
+        .filter(message__paste__flow=flow.key)
+        .select_related("message", "job", "reply")
         .order_by("-updated_at")
     )
-    order = list(WRITE_STATES)
+    order = list(states)
     changed = _changed(list(items))
     rows = []
     for w in items:
         state = "changed" if w.pk in changed else _state(w)
-        label, tone = WRITE_STATES[state]
+        if state not in states:
+            continue
+        label, tone = states[state]
         card = flows.Card(w.message, w.message.draft)
+        name, acts, sender, was, sent_at = flow.title(card), frozenset[str](), "", "", None
+        if replying:
+            reply = w.reply
+            name = reply.to  # 줄 제목은 답장이 실제로 간(가려는) 받는 이 — 원문 보낸 이가 아니다
+            acts = _reply_acts(w, admin)
+            sender = mail_settings.reply_sender(reply.route, reply.account, reply.connection_id)
+            first = flow.reply(w.message)[0] if isinstance(flow, ConfigFlow) else ""
+            was = first if first and first.lower() != reply.to.lower() else ""
+            sent_at = reply.sent_at
+        summary = flow.summary(card)
         rows.append(
-            WriteRow(w, state, label, tone, flow.title(card), flow.summary(card), _reason(w))
+            WriteRow(w, state, label, tone, name, summary, _reason(w), acts, sender, was, sent_at)
         )
     rows.sort(key=lambda r: order.index(r.state))
     stats = [
-        (label, tone, sum(1 for r in rows if r.state == k))
-        for k, (label, tone) in WRITE_STATES.items()
+        (label, tone, sum(1 for r in rows if r.state == k)) for k, (label, tone) in states.items()
     ]
     context = shell.context(request, "writes") | {
         "rows": rows,
         "stats": stats,
-        "ask": request.GET.get("ask", ""),
-        "sheet": flow.sheets.get(flow.write_sheet, flow.write_sheet),
+        "ask": fix.message_id if fix else request.GET.get("ask", ""),
+        "fix": fix,
+        "back": request.GET.get("back", ""),  # 그만두기 뒤 초점이 돌아갈 줄(연 단추)
+        "sheet": "메일 답장" if replying else flow.sheets.get(flow.write_sheet, flow.write_sheet),
         "notice": notice,
     }
     return render(request, "intake/writes.html", context, status=status)
 
 
 @member_page("intake.paste")
-def writes_page(request: HttpRequest, slug: str) -> HttpResponse:
+def writes_page(request: HttpRequest, slug: str, flow: str = "") -> HttpResponse:
+    _choose(request, flow)
     return _writes_page(request)
 
 
@@ -380,18 +634,37 @@ def handoffs(request: HttpRequest, slug: str) -> HttpResponse:
         who = f"{handoff.to} {handoff.customer}".strip()
         if request.POST.get("action") == "reopen":
             services.reopen_handoff(handoff.pk)
-            shell.notify(request, f"{who} 처리함 표시를 되돌렸습니다.")
+            shell.notify(request, f"{who} 넘겼음 표시를 되돌렸습니다.")
         else:
             services.mark_handoff_done(handoff.pk, request.user)
-            shell.notify(request, f"{who} 처리함으로 표시했습니다.", reopen=handoff.pk)
+            shell.notify(request, f"{who} 넘겼음으로 표시했습니다.", reopen=handoff.pk)
         return HttpResponseRedirect(request.path, status=303)
     shown = Handoff.objects.exclude(to="접수 확인").select_related(
-        "message", "message__decided_by", "done_by"
+        "message", "message__paste", "message__decided_by", "done_by"
     )
     done = shown.exclude(done_at=None).order_by("-done_at")
-    items = [*shown.filter(done_at=None)[:100], *done[:50]]
+    items = [_handoff_row(h) for h in [*shown.filter(done_at=None)[:100], *done[:50]]]
     return render(
         request, "intake/handoffs.html", shell.context(request, "handoffs") | {"items": items}
+    )
+
+
+@dataclass
+class HandoffRow:
+    h: Handoff
+    case: str  # 「n번 이름」
+    case_url: str
+    case_state: str
+
+
+def _handoff_row(h: Handoff) -> HandoffRow:
+    """넘길 일 줄의 건 링크: 확인할 건에 남은 건은 그 건(목록에서 연 건처럼 제목에 초점),
+    닫힌 건은 그 업무의 쓰기 상태."""
+    m = h.message
+    flow = flows.of(m)
+    url = shell.case_url(m, flow, from_list=True) if m.state in Message.OPEN else ""
+    return HandoffRow(
+        h, flows.label_of(m), url or shell.flow_url("writes", flow), m.get_state_display()
     )
 
 

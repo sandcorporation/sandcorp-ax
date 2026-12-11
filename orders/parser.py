@@ -406,14 +406,37 @@ def _native(s: str) -> int:
 
 
 def _mask_names(ref: Reference | None, text: str) -> str:
-    """품목 이름(목록 이름 그대로) 속 숫자를 가린다 — 「복합비료 21-17-17」의 21 은 수량이 아니다.
+    """품목 이름 속 숫자를 가린다 — 「복합비료 21-17-17」의 21 은 수량이 아니다.
+    목록 이름 그대로(#71)뿐 아니라 별칭 바로 뒤에 이름의 숫자 꼬리가 붙은 꼴(#160)도.
     길이는 그대로라 찾은 자리로 원문을 자를 수 있다."""
     if ref is None:
         return text
     for p in sorted(ref.products, key=lambda x: len(x.name), reverse=True):
         if any(ch.isdigit() for ch in p.name) and p.name in text:
             text = text.replace(p.name, re.sub(r"\d", "#", p.name))
+    for p in ref.products:
+        tail = _digit_tail(p.name)
+        if not tail or not p.aliases:
+            continue
+        leads = "|".join(
+            r"\s*".join(map(re.escape, w)) for w in sorted(p.aliases, key=len, reverse=True)
+        )
+        pattern = rf"(?i)(?:{leads})\s*({r'\s*'.join(map(re.escape, tail))})"
+        text = re.sub(
+            pattern,
+            lambda m: m[0][: m.start(1) - m.start()] + re.sub(r"\d", "#", m[1]),
+            text,
+        )
     return text
+
+
+def _digit_tail(name: str) -> str:
+    """이름에서 숫자 든 첫 낱말부터 끝까지 — 「들찬 복합비료 21-17-17」→「21-17-17」."""
+    words = name.split()
+    for i, w in enumerate(words):
+        if any(ch.isdigit() for ch in w):
+            return " ".join(words[i:])
+    return ""
 
 
 def find_qtys(text: str, ref: Reference | None = None) -> list[Qty]:
@@ -526,6 +549,8 @@ _HEAD = re.compile(r"^\[([^\]]+)\]\s*\[(오전|오후)\s*(\d{1,2}):(\d{2})\]\s?"
 _HEAD_MOBILE = re.compile(
     r"^(\d{4})\.\s?(\d{1,2})\.\s?(\d{1,2})\.?\s(오전|오후)\s(\d{1,2}):(\d{2}),\s*([^:]+?)\s:\s?"
 )
+# 시각 없는 `[이름] 글` 꼴(손으로 옮겨 적은 대화). [사진]·[이미지] 자리표시는 이름이 아니다.
+_HEAD_NAME = re.compile(r"^\[(?!사진|이미지)([^\[\]]{1,20})\]\s+(?=\S)")
 
 
 def _to24(ap: str, h: str, mi: str) -> str:
@@ -559,6 +584,9 @@ def clean_paste(raw: str) -> Pasted:
             time = _to24(m[4], m[5], m[6])
             senders.append(m[7].strip())
             line = line[len(m[0]) :]
+        elif m := _HEAD_NAME.match(line):
+            senders.append(m[1].strip())
+            line = line[len(m[0]) :]
         line = re.sub(r"^>\s?", "", line)
         if line.strip():
             body.append(line.strip())
@@ -584,6 +612,7 @@ def _split_blocks(raw: str, ref: Reference) -> list[str]:
 
 def split_paste(raw: str, ref: Reference | None = None) -> list[str]:
     """여러 메시지를 보낸 사람·시각으로 나눈다. 같은 사람이 10분 안에 이어 보낸 것은 하나.
+    시각 없는 `[이름] 글` 꼴은 이름이 바뀌는 줄에서 나눈다.
 
     보낸 사람 머리줄이 없으면(문자 복사) `ref` 의 거래처 이름으로 빈 줄 문단을 나눈다.
     """
@@ -610,6 +639,12 @@ def split_paste(raw: str, ref: Reference | None = None) -> list[str]:
                 cur = Chunk(who, minute, header, [])
                 chunks.append(cur)
             cur.minute = minute
+            cur.lines.append(line)
+        elif m := _HEAD_NAME.match(line):
+            who = m[1].strip()
+            if cur is None or cur.who != who:
+                cur = Chunk(who, cur.minute if cur else 0, header, [])
+                chunks.append(cur)
             cur.lines.append(line)
         elif cur is not None:
             cur.lines.append(line)
