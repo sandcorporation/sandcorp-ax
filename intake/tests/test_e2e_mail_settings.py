@@ -4,28 +4,43 @@
 켜기 오류 뒤 초점은 문의 주소 칸(#147),
 저장·켜기 뒤엔 누른 단추에 남고 결과 알림이 그 단추의 설명으로 읽힌다(#130·#172).
 저장 오류 뒤 연결을 바꿔도 폴더 칸이 따라온다(#168).
-메일 연결에서 돌아온 결과 알림도 초점 받은 제목·폴더 칸의 설명으로 읽힌다(#179)."""
+메일 연결에서 돌아온 결과 알림도 초점 받은 제목·폴더 칸의 설명으로 읽힌다(#179).
+화면에서 고른 받기 경로는 받기 권한을 더하고 돌아와도 남는다(#187)."""
 
 from __future__ import annotations
 
 import re
 from collections.abc import Generator
 from dataclasses import asdict
+from urllib.parse import urlsplit
 
 import pytest
-from playwright.sync_api import Page, expect
+from django.db import connections
+from playwright.sync_api import Page, Route, expect
 from pytest_django.live_server_helper import LiveServer
 from sandcorp_kit.core.context import with_tenant
+from sandcorp_kit.mailbox.testing import FakeProviders
 
 from accounts.testing import Seat, seat
 from intake import mailbox_link, mailbox_page, slack_link
 from intake.mailbox_link import Outcome
 from intake.models import FlowDef, FlowSettings
+from intake.tests import mailbox_kit as kit
 from intake.tests.mailbox_kit import ASK, CS, INBOX, connect, line, providers, stored, with_read
 from intake.tests.slack_fake import FakeSlack
 from mailgate import inbound
 
 pytestmark = [pytest.mark.e2e, pytest.mark.timeout(3, func_only=True)]
+
+
+def _quote_mail(who: Seat) -> None:
+    with with_tenant(who.tenant):
+        FlowDef.objects.create(
+            key="quote_mail", name="견적 문의", source="mail", target="mail_reply",
+            inlets=["forward", "mailbox"], outlets=["ours"],
+        )  # fmt: skip
+        FlowSettings(flow="quote_mail", enabled=False, mail_route="forward").save()
+        inbound.issue("quote_mail")
 
 
 @pytest.fixture
@@ -35,15 +50,41 @@ def admin(transactional_db: None) -> Generator[Seat]:
         who = seat("alpha", role="admin")
         connect(who, fakes)
         with_read(who, fakes)
-        with with_tenant(who.tenant):
-            FlowDef.objects.create(
-                key="quote_mail", name="견적 문의", source="mail", target="mail_reply",
-                inlets=["forward", "mailbox"], outlets=["ours"],
-            )  # fmt: skip
-            FlowSettings(flow="quote_mail", enabled=False, mail_route="forward").save()
-            inbound.issue("quote_mail")
+        _quote_mail(who)
         yield who
     slack_link.use(old)
+
+
+@pytest.fixture
+def send_only(transactional_db: None) -> Generator[tuple[Seat, FakeProviders]]:
+    """Outlook 을 보내기만으로 연결한 관리자(새 Outlook 연결은 늘 이렇다)."""
+    old = slack_link.use(FakeSlack())
+    with providers() as fakes:
+        who = seat("alpha", role="admin")
+        connect(who, fakes)
+        _quote_mail(who)
+        yield who, fakes
+    slack_link.use(old)
+
+
+def _consent(
+    page: Page, live_server: LiveServer, who: Seat, fakes: FakeProviders, *, deny: bool
+) -> None:
+    """공급자 동의 화면(바깥 https)에서 「허용」·「거부」 — 가짜 공급자가 답하고, 키트 콜백·앱
+    돌아오는 길은 브라우저와 같은 세션으로 지나 브라우저를 돌아온 화면으로 보낸다(Playwright 는
+    리다이렉트 사슬 뒤 요청을 route 로 넘기지 않는다)."""
+
+    def answer(route: Route) -> None:
+        query = fakes.authorize(route.request.url, account="help", deny=deny)
+        try:
+            r = who.client.get(kit.CALLBACK, query)
+            back = urlsplit(r["Location"])
+            r = who.client.get(f"{back.path}?{back.query}")
+        finally:  # 처리기는 제 문맥(greenlet)의 DB 연결을 연다 — 끝정리가 DB 를 지우도록 닫는다
+            connections.close_all()
+        route.fulfill(status=302, headers={"Location": f"{live_server.url}{r['Location']}"})
+
+    page.route("https://**/*", answer)
 
 
 def test_keyboard_only_mail_panel_at_390px(
@@ -223,3 +264,49 @@ def test_returned_notice_describes_focus(
     expect(spot).to_be_focused()
     title = mailbox_page.notice(got).title
     expect(spot).to_have_accessible_description(re.compile("^" + re.escape(title)))
+
+
+@pytest.mark.parametrize("deny", [False, True], ids=["allow", "deny"])
+def test_route_picked_on_screen_survives_adding_read(
+    page: Page, live_server: LiveServer, send_only: tuple[Seat, FakeProviders], deny: bool
+) -> None:
+    """받기 경로를 DB 에 두지 않고 화면에서 「연결 메일함」을 고른 뒤 [받기 권한 더하기] → 허용으로
+    돌아오면 그 경로·연결이 남아 폴더 칸에 초점, 결과가 그 설명으로 읽힌다. 거부 뒤는 제목(#187)."""
+    who, fakes = send_only
+    page.context.add_cookies(
+        [{"name": "sessionid", "value": who.client.cookies["sessionid"].value,
+          "url": live_server.url}]
+    )  # fmt: skip
+    _consent(page, live_server, who, fakes, deny=deny)
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(who.url("settings/flow/"))
+    form = page.get_by_role("form", name="견적 문의 경로·주소")
+    form.get_by_role("radio", name="전달 웹훅").focus()
+    page.keyboard.press("ArrowDown")
+    expect(form.get_by_role("radio", name="연결 메일함")).to_be_checked()
+    expect(form.get_by_role("combobox", name="연결")).to_have_accessible_description("보내기")
+    read = form.get_by_role("button", name="받기 권한 더하기")
+    expect(read).to_be_visible()
+    page.keyboard.press("Tab")
+    page.keyboard.press("Tab")
+    page.keyboard.press("Tab")
+    expect(read).to_be_focused()
+    page.keyboard.press("Enter")
+
+    form = page.get_by_role("form", name="견적 문의 경로·주소")
+    expect(form.get_by_role("radio", name="연결 메일함")).to_be_checked()
+    expect(form.get_by_role("combobox", name="연결")).to_have_value(line(who).pk)
+    if deny:
+        spot = page.get_by_role("heading", name="메일 연결")
+        expect(spot).to_be_focused()
+        expect(form.get_by_role("button", name="받기 권한 더하기")).to_be_visible()
+    else:
+        spot = form.get_by_role("combobox", name="폴더")
+        expect(spot).to_be_focused()
+        expect(spot).to_have_accessible_description(
+            re.compile("^" + re.escape(f"받기 권한을 더했습니다: {kit.HELP.mail}"))
+        )
+        page.keyboard.press("ArrowDown")
+        expect(spot).to_have_value(INBOX)
+    wide = page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
+    assert wide <= 0, f"가로 스크롤 {wide}px"
