@@ -5,7 +5,7 @@ from typing import Any
 from django import template
 
 from connector.models import Write
-from intake import money
+from intake import korean, money
 
 register = template.Library()
 
@@ -26,6 +26,12 @@ def seconds(value: float | None) -> str:
 
 
 register.filter("usd", money.usd)
+
+
+@register.filter
+def euro(word: str) -> str:
+    """「경리」→「경리로」, 「상담팀」→「상담팀으로」."""
+    return f"{word}{korean.ro(word)}"
 
 
 @register.simple_tag

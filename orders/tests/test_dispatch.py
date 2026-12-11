@@ -92,6 +92,7 @@ def test_round_sheets_print_and_reprint(two_tenants: tuple[Seat, Seat]) -> None:
     assert _chip("오전", 1) in board and "박말순" in board  # 엑셀 회차 칸
     assert _chip("미정", 1) in board
     assert "엑셀에 아직 안 씀" in _board(a, "")
+    assert "회차를 정하면 출력" in _board(a, "") and "회차를 정하면 출력" not in _board(a, "오전")
 
     sheet_url = _post(
         a, timedelta(hours=1), **{f"round-{unwritten}": "오후", "action": "print:오전"}
@@ -140,7 +141,7 @@ def test_round_sheets_print_and_reprint(two_tenants: tuple[Seat, Seat]) -> None:
 
 
 def test_driver_is_saved_shown_again_and_printed(two_tenants: tuple[Seat, Seat]) -> None:
-    """기사 칸(#64): 넣고 저장 → 다시 열어도 남고 출력에 나온다. 남의 줄 id 는 404."""
+    """기사 칸(#64): 넣고 저장 → 다시 열어도 남고 출력에 나온다. 남의 줄 id 는 알린다."""
     a, b = two_tenants
     with with_tenant(a.tenant):
         snapshots.receive("orders", "h", [{"row": 2, "id": "XL1", "values": SHEET_ROW}])
@@ -159,12 +160,39 @@ def test_driver_is_saved_shown_again_and_printed(two_tenants: tuple[Seat, Seat])
 
     with use_clock(FixedClock(T0)):
         r = b.client.post(b.url("dispatch/"), {"day": SHIP, "driver-XL1": "남의 기사"})
-    assert r.status_code == 404
+    assert r.status_code == 303
+    assert (
+        "1줄은 그 사이 배차표에서 빠져 저장하지 않았습니다" in b.client.session["ax_notice"]["text"]
+    )
     with with_tenant(b.tenant):
         assert not PrintMark.objects.exists()
         assert not LedgerEntry.objects.filter(action=LedgerEntry.Action.DRIVER).exists()
     with with_tenant(a.tenant):
         assert PrintMark.objects.get(item_id="XL1").driver == "이 기사"
+
+
+def test_save_notice_tells_what_moved_and_skips_only_the_missing_line(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    """저장 알림은 옮긴 회차·줄 수·기사 줄 수를 말하고(#55-5), 그 사이 빠진 줄은 그 줄만 알리고
+    나머지는 저장된다(#111-16)."""
+    a, _ = two_tenants
+    with with_tenant(a.tenant):
+        snapshots.receive("orders", "h", [{"row": 2, "id": "XL1", "values": SHEET_ROW}])
+    _post(a, timedelta(), **{"round-XL1": "오후", "driver-XL1": "김 기사", "driver-GONE": "아무개"})
+    text = a.client.session["ax_notice"]["text"]
+    assert text == (
+        "오후로 1줄 옮겼습니다. 기사 1줄을 저장했습니다. "
+        "1줄은 그 사이 배차표에서 빠져 저장하지 않았습니다. 나머지는 저장했습니다."
+    )
+    with with_tenant(a.tenant):
+        mark = PrintMark.objects.get(item_id="XL1")
+        assert (mark.group, mark.driver) == ("오후", "김 기사")
+        assert not PrintMark.objects.filter(item_id="GONE").exists()
+    _post(a, timedelta(minutes=1), **{"round-XL1": "오후", "driver-XL1": "김 기사"})
+    assert a.client.session["ax_notice"]["text"] == "바뀐 것이 없습니다."
+    _post(a, timedelta(minutes=2), **{"round-XL1": ""})
+    assert a.client.session["ax_notice"]["text"] == "미정으로 1줄 옮겼습니다."
 
 
 def test_round_of_prefers_pick_over_sheet_column() -> None:

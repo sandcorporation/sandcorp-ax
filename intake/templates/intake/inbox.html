@@ -75,7 +75,7 @@
 <div class="ax-pane-h" style="margin: 0"><span class="sc-field-label">초안</span><span class="sc-badge sc-badge--neutral">{{ flow_def.label }} 칸</span></div>
 {% if card.errors or card.dups %}<div id="save-e" role="alert" tabindex="-1" autofocus class="sc-alert sc-alert--error ax-alert">{% include "web/_icon.html" with name="warn" %}<span><strong>확인하지 못했습니다.</strong>{% if card.errors %} 빈 칸: {{ card.errors|join:", " }}{% endif %}{% if card.dups %} 장부에 같은 주문: {{ card.dups|join:", " }}{% endif %}</span></div>{% endif %}
 {% include flow_def.card_template %}
-{% if d.handoffs %}<ul class="ax-alerts" aria-label="넘길 일">{% for h in d.handoffs %}<li class="ax-check"><span><strong>{{ h.to }}으로 넘김</strong> · {{ h.reason }}</span></li>{% endfor %}</ul>{% endif %}
+{% if d.handoffs %}<ul class="ax-alerts" aria-label="넘길 일">{% for h in d.handoffs %}<li class="ax-check"><span><strong>{{ h.to|euro }} 넘김</strong> · {{ h.reason }}</span></li>{% endfor %}</ul>{% endif %}
 <div class="ax-actions">
 <button type="submit" name="action" value="confirm" class="sc-btn sc-btn--sm"{% if ok_labels %} data-ok-labels="{{ ok_labels }}"{% endif %}><span data-ok-text>{{ ok_label }}</span> <span class="ax-kbd" aria-hidden="true">Enter</span></button>
 {% if m.state == "pending" %}<button type="submit" name="action" value="hold" class="sc-btn sc-btn--secondary sc-btn--sm" formnovalidate>넘길 일로 보류</button>{% endif %}

@@ -6,7 +6,7 @@
 <div><h1 id="d-h" class="sc-page-head-title">배차표 · {{ board.day|date:"n/j(D)" }} {{ picked|default:"회차 미정" }}</h1><p class="sc-page-head-sub">엑셀 주문장부{% if copy %} <span class="ax-mono">{{ copy.read_at|date:"H:i" }}</span> 읽음{% endif %} · 엑셀에 아직 안 쓴 확인 주문 포함</p></div>
 <div class="sc-page-head-actions" style="align-items: center">
 <nav class="ax-seg" aria-label="배차 회차"><span class="sc-field-label">배차 회차</span><span class="ax-seg-opts">{% for key, label, n in chips %}<a class="sc-chip ax-seg-opt" href="?day={{ board.day|date:'Y-m-d' }}&amp;round={{ key }}"{% if key == picked %} aria-current="page"{% endif %}>{{ label }} <span class="ax-mono">{{ n }}</span></a>{% endfor %}</span></nav>
-{% if picked %}<button type="submit" form="board" name="action" value="print:{{ picked }}" class="sc-btn sc-btn--sm">{% include "web/_icon.html" with name="output" %}{{ picked }} 배차표 출력</button>{% endif %}
+{% if picked %}<button type="submit" form="board" name="action" value="print:{{ picked }}" class="sc-btn sc-btn--sm">{% include "web/_icon.html" with name="output" %}{{ picked }} 배차표 출력</button>{% elif lines %}<button type="button" class="sc-btn sc-btn--sm" disabled>{% include "web/_icon.html" with name="output" %}회차를 정하면 출력</button>{% endif %}
 </div>
 </div>
 <form method="get" class="ax-day" aria-label="배송일">

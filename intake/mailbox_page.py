@@ -20,7 +20,7 @@ from sandcorp_kit.mailbox import conf
 
 from accounts.access import member_page
 from connector import replies
-from intake import mailbox_link, shell
+from intake import korean, mailbox_link, shell
 from intake.mailbox_link import Connection, Outcome
 from intake.models import FlowDef, FlowSettings
 from mailgate.service import INLET_LABELS, OUTLET_LABELS
@@ -207,13 +207,6 @@ def _read(request: HttpRequest) -> HttpResponse:
     return _start(request, url)
 
 
-def _ro(word: str) -> str:
-    """「(으)로」 — 받침이 없거나 ㄹ이면 「로」."""
-    last = ord(word[-1]) - 0xAC00 if word else -1
-    tail = last % 28 if 0 <= last < 11172 else 0
-    return "로" if tail in (0, 8) else "으로"
-
-
 @dataclass(frozen=True)
 class Effect:
     """연결을 끊으면 그 연결을 쓰는 업무 하나에 생기는 일. 받는 곳·보내는 곳은 그 연결을 썼을
@@ -233,7 +226,7 @@ def _route(place: str, to: str | None, done: bool) -> str:
         return ""
     if to == NOWHERE:
         return f"{place}을 되돌릴 길이 없어 흐름 설정에서 다시 골라야 합니다."
-    say = f"「{to}」{_ro(to)}"
+    say = f"「{to}」{korean.ro(to)}"
     return f"{place}을 {say} 되돌렸습니다." if done else f"{place}은 {say} 돌아갑니다."
 
 

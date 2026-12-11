@@ -132,6 +132,7 @@ textarea.sc-input{min-height:4.5rem;resize:vertical;line-height:1.5}
 .ax-phist li:first-child{color:var(--color-ink);font-weight:600}
 .sc-table tr.ax-row--danger td{background:var(--color-danger-tint)}
 .ax-marks{display:flex;flex-wrap:wrap;gap:4px}
+@media (max-width:720px){.ax-marks .sc-badge{white-space:normal;overflow-wrap:anywhere}}
 
 /* 설정·상태 화면 */
 .ax-cols{display:flex;flex-wrap:wrap;gap:var(--space-4);align-items:flex-start}
@@ -167,6 +168,7 @@ a.ax-row{text-decoration:none}
 .ax-pick .sc-select{min-width:6rem}
 .ax-pick--stack{flex-direction:column;align-items:stretch}
 .ax-pick .sc-input{width:6rem;min-width:100%}
+@media (max-width:720px){.ax-pick .sc-select{min-width:5.5rem}.ax-pick .sc-input{width:5.5rem}}
 :focus-visible{outline:2px solid var(--color-focus);outline-offset:2px}
 
 @media (max-width:720px){
@@ -226,7 +228,7 @@ a.ax-row{text-decoration:none}
 .ax-tone-accent{color:var(--color-accent)}
 a.sc-chip.ax-seg-opt{text-decoration:none}
 .sc-chip.ax-seg-opt[aria-current]{border-color:var(--color-accent);background:var(--color-accent-tint);color:var(--color-ink);font-weight:600}
-.ax-phist a{color:inherit}
+.ax-phist a{color:inherit;gap:0.35em}
 .ax-plain{max-width:960px;margin:0 auto;display:flex;flex-direction:column;gap:var(--space-4)}
 .ax-form{display:flex;flex-direction:column;gap:var(--space-3);align-items:flex-start;padding:var(--space-4)}
 .ax-form>.sc-field{width:100%;max-width:420px}

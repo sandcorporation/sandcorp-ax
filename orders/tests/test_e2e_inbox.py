@@ -275,6 +275,13 @@ def test_keyboard_only_round_and_print_at_390px(
     pick = page.get_by_role("combobox", name=re.compile(r"^박말순 석회고토.* 회차$"))
     expect(pick).to_have_value("오전")
     _no_side_scroll(page)
+    # 표시 배지가 가장 길게 붙어도 회차·기사 칸이 표 밖으로 잘리지 않는다(#111-5)
+    page.evaluate(
+        """() => { document.querySelector('.ax-marks').innerHTML =
+        '<span class="sc-badge">엑셀에 아직 안 씀</span><span class="sc-badge">엑셀 반영 전</span>'
+        + '<span class="sc-badge">출력 뒤 변경 · 수량 4포 → 5포</span>'; }"""
+    )
+    assert page.locator(".sc-table-scroll").evaluate("e => e.scrollWidth <= e.clientWidth")
     # 390px 에서도 회차 값(글자 칸 = 폭 - 화살표 자리 42px)과 품목이 읽힌다(#52)
     assert pick.evaluate("e => e.getBoundingClientRect().width") - 42 >= 40
     item = page.get_by_role("cell", name="석회고토 20kg 4포")
@@ -289,7 +296,7 @@ def test_keyboard_only_round_and_print_at_390px(
     _no_side_scroll(page)
     page.keyboard.press("Enter")  # 기사 칸에서 Enter 는 저장(출력 아님)
     # 초점 자리를 정하지 않은 화면은 결과 알림 자체로(#172)
-    expect(page.get_by_role("status", name="회차·기사를 저장했습니다.")).to_be_focused()
+    expect(page.get_by_role("status", name="오후로 1줄 옮겼습니다.")).to_be_focused()
     _press(
         page, page.get_by_role("navigation", name="배차 회차").get_by_role("link", name="오후 1")
     )
