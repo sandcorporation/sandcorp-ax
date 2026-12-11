@@ -231,6 +231,8 @@ def test_focus_lands_before_script_so_keys_typed_right_away_stay(
     form = page.get_by_role("form", name="견적 문의 경로·주소")
     inquiry = form.get_by_role("textbox", name="문의 주소")
     expect(inquiry).to_have_attribute("aria-invalid", "true")  # 오류 쪽이 그려졌다
+    # 초점 스크립트는 본문 끝에서 CSS 를 기다려 돈다 — 글이 보여도 초점은 아직일 수 있다.
+    expect(inquiry).to_be_focused()  # ax.js 를 붙잡은 채로
     page.keyboard.type("help@example.com")
     slow_js.release()
     expect(inquiry).to_have_value("help@example.com")
@@ -243,6 +245,7 @@ def test_focus_lands_before_script_so_keys_typed_right_away_stay(
     expect(save).to_be_focused()
     page.keyboard.press("Enter")
     expect(page.locator(".sc-savebar-text")).to_have_text("저장했습니다")
+    expect(save).to_be_focused()
     page.keyboard.press("Shift+Tab")
     expect(form.get_by_role("textbox", name="직원 주소")).to_be_focused()
     slow_js.release()

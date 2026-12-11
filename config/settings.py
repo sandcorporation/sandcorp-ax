@@ -232,6 +232,36 @@ _MAILBOX_OPTIONS = {
 _AI_MODEL = env.text("AI_MODEL", "claude-haiku-5-5")
 _AI_PRICE = {"input": "0.10", "output": "0.50", "cached": "0.01"}
 
+# AI 자격: federation 규칙 ID 가 있으면 API 키 대신 로그인 인증 서버의 기계 클라이언트 토큰으로
+# 부른다(workload identity federation). 필수 칸이 비면 시작 검사 `kit_ai.E004`.
+_AI_FEDERATION_RULE_ID = env.text("AI_FEDERATION_RULE_ID")
+# 선택 칸은 비면 넣지 않는다.
+_AI_FEDERATION_OPTIONAL = {
+    "SERVICE_ACCOUNT_ID": env.text("AI_SERVICE_ACCOUNT_ID"),
+    "WORKSPACE_ID": env.text("AI_WORKSPACE_ID"),
+}
+_AI_IDENTITY = {
+    "KIND": "oidc_client_credentials",
+    "TOKEN_URL": env.text(
+        "AI_IDENTITY_TOKEN_URL", f"{_OIDC_ISSUER.rstrip('/')}/token" if _OIDC_ISSUER else ""
+    ),
+    "CLIENT_ID": env.text("AI_IDENTITY_CLIENT_ID"),
+    "CLIENT_SECRET": env.text("AI_IDENTITY_CLIENT_SECRET"),
+    "RESOURCE": env.text("AI_IDENTITY_RESOURCE", "https://api.anthropic.com"),
+}
+_AI_CREDENTIALS: dict[str, Any] = (
+    {
+        "FEDERATION": {
+            "RULE_ID": _AI_FEDERATION_RULE_ID,
+            "ORGANIZATION_ID": env.text("AI_ORGANIZATION_ID"),
+            **{key: value for key, value in _AI_FEDERATION_OPTIONAL.items() if value},
+            "IDENTITY": _AI_IDENTITY,
+        }
+    }
+    if _AI_FEDERATION_RULE_ID
+    else {"API_KEY": env.text("AI_API_KEY")}
+)
+
 SANDCORP_KIT: dict[str, Any] = {
     # 고객사마다 테넌트.
     "TENANCY": "multi",
@@ -303,9 +333,7 @@ SANDCORP_KIT: dict[str, Any] = {
             "http": {"default": {"ID": "ax-mailbox", "OPTIONS": _MAILBOX_OPTIONS}}
         },
         "ai.provider": {
-            "anthropic": {
-                "default": {"ID": "ax-anthropic", "OPTIONS": {"API_KEY": env.text("AI_API_KEY")}}
-            }
+            "anthropic": {"default": {"ID": "ax-anthropic", "OPTIONS": _AI_CREDENTIALS}}
         },
         **_MAIL_ADAPTERS,
     },
