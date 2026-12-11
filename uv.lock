@@ -133,7 +133,7 @@ requires-dist = [
     { name = "gunicorn", specifier = ">=23" },
     { name = "openpyxl", specifier = ">=3.1" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.3" },
-    { name = "sandcorp-kit", extras = ["auth", "s3", "ninja", "documents", "mailbox"], git = "https://github.com/sandcorporation/sandcorp-kit.git?subdirectory=django&tag=django-v0.17.0" },
+    { name = "sandcorp-kit", extras = ["auth", "s3", "ninja", "documents", "mailbox"], git = "https://github.com/sandcorporation/sandcorp-kit.git?subdirectory=django&tag=django-v0.18.0" },
 ]
 
 [package.metadata.requires-dev]
@@ -1108,8 +1108,8 @@ wheels = [
 
 [[package]]
 name = "sandcorp-kit"
-version = "0.17.0"
-source = { git = "https://github.com/sandcorporation/sandcorp-kit.git?subdirectory=django&tag=django-v0.17.0#eb38713845b59b33d2c7a144138a2ac799916532" }
+version = "0.18.0"
+source = { git = "https://github.com/sandcorporation/sandcorp-kit.git?subdirectory=django&tag=django-v0.18.0#f642d40e3cfb3233b2d90a0d28807247451f8237" }
 dependencies = [
     { name = "django" },
 ]
