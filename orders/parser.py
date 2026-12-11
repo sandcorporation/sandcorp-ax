@@ -289,7 +289,12 @@ class Missing(TypedDict):
 class MissingFields(ValueError):
     def __init__(self, missing: Sequence[Missing]) -> None:
         self.missing = list(missing)
-        super().__init__("빈 칸: " + ", ".join(m["msg"] for m in missing))
+        blank = [m["msg"] for m in missing if not m["field"].endswith(".dup")]
+        dups = [m["msg"] for m in missing if m["field"].endswith(".dup")]
+        parts = ([f"빈 칸: {', '.join(blank)}"] if blank else []) + (
+            [f"장부에 같은 주문: {', '.join(dups)}"] if dups else []
+        )
+        super().__init__(" · ".join(parts))
 
 
 # ── 도움 함수 ────────────────────────────────────────────────────────────────────────────
@@ -989,7 +994,7 @@ def apply_unit(ref: Reference, line: Line, draft: Draft | None = None) -> Line:
 
 
 _NOT_ITEM = re.compile(
-    r"\S+님|\S+씨|오늘|내일|모레|글피|이번\s?주|다음\s?주|[월화수목금토일]요일|"
+    r"\S+님|\S+씨|(?:오늘|내일|모레|글피|이번\s?주|다음\s?주|[월화수목금토일]요일)(?:까지|중|안에|전에)?|"
     r"(?:오전|오후|아침|저녁|점심)에?|하고|그리고|랑|이랑|및|좀|꼭|주소는"
 )
 
@@ -1214,7 +1219,7 @@ def validate(ref: Reference, draft: Draft, ledger: Sequence[Row] | None = None) 
                     miss.append(
                         {
                             "field": f"line{dup.line}.dup",
-                            "msg": f"{dup.line + 1}줄 장부에 같은 주문",
+                            "msg": f"{dup.line + 1}줄",
                         }
                     )
     if draft.kind == "cancel" and not draft.selected_links:

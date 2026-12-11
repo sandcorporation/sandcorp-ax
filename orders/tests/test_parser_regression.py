@@ -392,7 +392,7 @@ def test_01_지난_주문과_겹치면_막히고_따로_넣기_뒤_확인() -> N
     assert [(x.line, [r.id for r in x.rows]) for x in found] == [(0, ["S01"])]
     assert found[0].rows[0].summary
     assert len(dup_miss(d, st.ledger)) == 1
-    with pytest.raises(P.MissingFields, match="빈 칸"):
+    with pytest.raises(P.MissingFields, match="장부에 같은 주문: 1줄"):
         confirm(d, st)
     d.lines[0].dup_ok = ["S01"]
     assert dup_miss(d, st.ledger) == []
