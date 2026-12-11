@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import re
+import zlib
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
@@ -55,6 +56,20 @@ def _field(raw: Mapping[str, Any]) -> flows.Field:
     return flows.Field(str(raw["id"]), str(raw["name"]), long=kind == "long", choices=values)
 
 
+def _batch_prefix(key: str) -> str:
+    """묶음 코드 앞자리: 업무끼리(주문 흐름의 「B」와도) 겹치지 않게 업무 키로 정한다.
+
+    네 글자 안에 드는 키는 그대로, 긴 키는 앞 세 글자에 키 전체로 정한 글자 하나를 붙여
+    앞 네 글자가 같은 두 업무(quote·quote_as)도 달라지게 한다."""
+    code = re.sub(r"[^A-Z0-9]", "", key.upper()) or "X"
+    if len(code) > 4:
+        code = code[:3] + _DIGITS[zlib.crc32(key.encode()) % len(_DIGITS)]
+    return f"{code}X" if code == "B" else code
+
+
+_DIGITS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+
 class ConfigFlow(flows.Flow):
     """`FlowDef` 하나 = 업무 하나. 인스턴스마다 정의가 다르다(코드 업무는 클래스가 업무)."""
 
@@ -63,9 +78,7 @@ class ConfigFlow(flows.Flow):
     def __init__(self, spec: Mapping[str, Any]) -> None:
         self.spec = dict(spec)
         self.key = str(spec["key"])
-        # 묶음 코드 앞자리가 업무끼리(주문 흐름의 「B」와도) 겹치지 않게 업무 키 앞 네 글자로 한다
-        code = re.sub(r"[^A-Z0-9]", "", self.key.upper())[:4] or "X"
-        self.batch_prefix = f"{code}X" if code == "B" else code
+        self.batch_prefix = _batch_prefix(self.key)
         self.label = str(spec["name"])
         self.fields = tuple(_field(f) for f in spec.get("fields") or ())
         kind = self.kind_field

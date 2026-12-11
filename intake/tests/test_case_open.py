@@ -20,8 +20,9 @@ def _two(who: Seat) -> tuple[Message, Message]:
     assert _post(_mail(who, message_id="<a@example.com>", sender="ann@example.com")) == 200
     assert _post(_mail(who, message_id="<b@example.com>", sender="bob@example.com")) == 200
     with with_tenant(who.tenant):
-        first, second = Message.objects.order_by("paste__pasted_at", "position")
-    return first, second
+        # 두 메일이 같은 pasted_at 을 받아 시각 정렬은 동률이다 — 보낸 이로 건을 고른다
+        by_sender = {m.draft["sender"]: m for m in Message.objects.all()}
+    return by_sender["ann@example.com"], by_sender["bob@example.com"]
 
 
 def test_old_m_address_of_confirmed_case_opens_that_case(desk: tuple[Seat, Seat]) -> None:
@@ -41,8 +42,7 @@ def test_dropped_case_address_shows_that_case_not_another(desk: tuple[Seat, Seat
         assert a.client.post(a.url(f"m/{first.pk}/"), {"action": "skip"}).status_code == 303
         page = a.client.get(a.url(f"w/{KEY}/?m={first.pk}")).content.decode()
     head = page[page.index('id="dt-h"') :][:400]
-    # 두 건이 같은 순간에 들어오면 앞뒤가 바뀔 수 있어 어느 쪽 보낸이든 그 건이면 된다
-    assert ("ann@example.com" in head or "bob@example.com" in head) and "버림" in head
+    assert "ann@example.com" in head and "bob@example.com" not in head and "버림" in head
     assert 'aria-label="초안"' not in page  # 다른 건의 초안이 대신 뜨지 않는다
     assert second.pk  # 남은 건은 목록에 그대로
 
@@ -84,4 +84,13 @@ def test_batch_code_prefix_differs_per_flow(desk: tuple[Seat, Seat]) -> None:
     a, _ = desk
     with with_tenant(a.tenant):
         prefix = flows.find(KEY).batch_prefix
-    assert prefix == "QUOT" and prefix != flows.Flow.batch_prefix
+    assert prefix.startswith("QUO") and len(prefix) == 4 and prefix != flows.Flow.batch_prefix
+
+
+def test_batch_code_prefix_differs_when_the_first_four_letters_match() -> None:
+    from intake.config_flow import ConfigFlow
+
+    keys = ("quote", "quote_as", "quote_mail", "quot", "b")
+    prefixes = [ConfigFlow({"key": k, "name": k}).batch_prefix for k in keys]
+    assert len(set(prefixes)) == len(keys)
+    assert prefixes[3] == "QUOT" and prefixes[4] == "BX"

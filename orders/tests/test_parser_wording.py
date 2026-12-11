@@ -60,6 +60,15 @@ def test_주와_요일_낱말에도_날짜가_붙는다() -> None:
     assert P.dated("금요일(4/17)", base) == "금요일(4/17)"
 
 
+def test_지난주_다다음_주_매주_요일에는_날짜를_붙이지_않는다() -> None:
+    base = "2026-04-15"  # 수요일
+    assert P.dated("지난주 금요일 건", base) == "지난주 금요일 건"
+    assert P.dated("저번 주 금요일", base) == "저번 주 금요일"
+    assert P.dated("다다음 주 금요일", base) == "다다음 주 금요일"
+    assert P.dated("매주 월요일", base) == "매주 월요일"
+    assert P.dated("다음 주 금요일", base) == "다음 주 금요일(4/24)"  # 다음 주는 그대로 붙는다
+
+
 def test_받은_날과_같은_요일이면_오늘로_채웠다고_알린다() -> None:
     date, flag = P.delivery_from("금요일 배달", "2026-04-17")
     assert date == "2026-04-17" and "오늘로 채움" in flag

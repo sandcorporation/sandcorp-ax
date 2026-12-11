@@ -579,14 +579,17 @@ def delivery_from(text: str, base: str) -> tuple[str, str]:
 
 
 _RELATIVE = re.compile(
-    r"(오늘|내일|모레|글피)(?!\s*\()|(?:(이번|다음)\s?주\s?)?([월화수목금토일])요일(?!\s*\()"
+    r"(오늘|내일|모레|글피)(?!\s*\()|(?:(다다음|이번|다음|지난|저번|매)\s?주\s?)?([월화수목금토일])요일(?!\s*\()"
 )
+_NO_DATE = frozenset({"다다음", "지난", "저번", "매"})
 _AHEAD = {"오늘": 0, "내일": 1, "모레": 2, "글피": 3}
 
 
 def _dated_word(m: re.Match[str], base: str) -> str:
     if m[1]:
         return f"{m[1]}({md(add_days(base, _AHEAD[m[1]]))})"
+    if m[2] in _NO_DATE:
+        return m[0]  # 지난주·다다음 주·매주 — 받은 날 기준으로 날짜를 못 박을 수 없다
     target, today = (_DAY[m[3]] - 1) % 7, (_weekday(base) - 1) % 7  # 월요일 0
     if m[2] == "다음":
         ahead = 7 - today + target
