@@ -15,4 +15,5 @@ class SlackConfig(AppConfig):
         cards.register()
         card_hooks.on_card_change(cards.refresh)
         card_hooks.on_case_ready(cards.post_case)
+        card_hooks.on_case_purged(cards.scrub)
         card_hooks.on_ai_limit(cards.post_limit)

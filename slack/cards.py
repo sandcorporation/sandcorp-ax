@@ -8,6 +8,11 @@
   실패·불일치하면 쓰기 카드를 넣는다.
 - `post_backlog`(Slack 다시 연결 뒤): 끊긴 동안 카드 없이 남은 확인 대기 건 카드를 최근 20장까지,
   넘치면 「외 M건은 웹에서」 카드 하나.
+- `scrub`(갈고리 `on_case_purged`): 보관 기한이 지나 비운 건의 올린 카드를 「보관 기간이 지나 내용을
+  지웠습니다」로 고친다(`render_case` 가 기한 지난 메일 건은 그 꼴로 그린다). 연결이 끊겨도 다시
+  그리기 줄을 쌓는다 — kit 가 재시도하고 끝내 못 고치면 dead(운영자 화면
+  「Slack 카드 고치기 실패」).
+  카드가 없거나 이미 그 꼴인 카드는 부르지 않는다.
 - `post_limit`(갈고리 `on_ai_limit`): AI 월 사용 80%·100% 를 관리자 채널에 달마다 각 한 번.
   카드 대상 id 가 `<달>:<퍼센트>` 라 kit 카드 줄의 (테넌트·종류·대상) 유일 제약이 한 번을 지킨다.
 - `handle_case`(kit 단추 처리기): [확인]은 공용 `confirm_draft(via=slack)`, [보류]는 웹 보류와
@@ -34,7 +39,7 @@ from sandcorp_kit.core.errors import NotFound, NotPermitted, Rejected
 from sandcorp_kit.core.models import Outbox, Tenant
 from sandcorp_kit.core.principal import Principal
 from sandcorp_kit.core.scopes import has_scope
-from sandcorp_kit.slack import conf, posting, service
+from sandcorp_kit.slack import conf, interaction, posting, service
 from sandcorp_kit.slack.cards import (
     UNCHANGED,
     CardAction,
@@ -45,7 +50,7 @@ from sandcorp_kit.slack.cards import (
 from sandcorp_kit.slack.models import SlackCard, SlackInstallation
 
 from connector.models import Write
-from intake import confirming, report, services, shell, slack_card, slack_cases
+from intake import confirming, report, retention, services, shell, slack_card, slack_cases
 from intake.card_hooks import Percent
 from intake.models import Message
 from intake.money import monthly_limit, usd
@@ -101,10 +106,17 @@ def _already(case: slack_card.Case, message: Message) -> bool:
 
 def render_case(tenant: Tenant, target_id: str) -> CardView:
     message = _message(target_id)
+    if retention.expired(message.paste):
+        return _purged_view(message)
     case = slack_cases.case_of(message)
     shape = slack_card.already_card(case) if _already(case, message) else slack_card.case_card(case)
     url = site_origin() + shell.case_url(message)
     return _view(message.state, shape, case_id=message.pk, url=url, prefix=slack_card.CASE_PREFIX)
+
+
+def _purged_view(message: Message) -> CardView:
+    shape = slack_card.purged_card()
+    return _view("purged", shape, case_id=message.pk, url="", prefix=slack_card.CASE_PREFIX)
 
 
 def render_write(tenant: Tenant, target_id: str) -> CardView:
@@ -293,6 +305,17 @@ def refresh(message: Message) -> None:
     ).exists()
     if problem and (channel := _channel()):
         posting.post_card(SYSTEM, WRITE, message.pk, channel)
+
+
+def scrub(message: Message) -> None:
+    """보관 기한이 지나 비운 건 — 올린 건 카드를 지운 꼴로 다시 그린다(아직 올리는 중인 카드는
+    게시 때 그 꼴로 그려진다). 설치가 끊겼어도 줄을 쌓아 kit 가 실패로 남기게 한다."""
+    state = _purged_view(message).state
+    cards = SlackCard.objects.filter(
+        target_kind=CASE, target_id=message.pk, ts__isnull=False, expired_at__isnull=True
+    ).exclude(last_state=state)
+    for card in cards:
+        interaction.redraw(card)
 
 
 def post_limit(percent: Percent, month: str) -> None:

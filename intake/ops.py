@@ -1,5 +1,5 @@
 """운영자 화면: 테넌트의 업무마다 켜기·AI 설정(「AI가 하지 않는 일」)과 월 AI 한도 값,
-최근 24시간 버린 Slack 카드 알림 수."""
+최근 24시간 버린 Slack 카드 알림 수·못 고친 Slack 카드 수."""
 
 from __future__ import annotations
 
@@ -119,5 +119,6 @@ def tenant_flow(request: HttpRequest, slug: str, flow: str = "") -> HttpResponse
             "flows": flow_defs.flow_rows(),
             "limit_usd": monthly_limit(),
             "slack_failed": expiry.dropped(now() - SLACK_WINDOW),
+            "slack_unfixed": expiry.unfixed(now() - SLACK_WINDOW),
         }
         return render(request, "intake/ops_flow.html", context)

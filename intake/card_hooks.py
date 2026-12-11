@@ -5,6 +5,8 @@
 
 - `on_card_change`: 건의 상태가 바뀌었다(카드를 지금 상태로 다시 그릴 자리).
 - `on_case_ready`: 새 확인 필요 건이 AI 후보 채움까지 끝났다(카드를 넣을 자리).
+- `on_case_purged`: 보관 기한(90일)이 지나 건의 본문·주소를 비웠다(카드를 지운 꼴로 고칠 자리).
+  지우기 트랜잭션이 끝난 뒤 부른다 — 카드 일이 실패해도 지우기는 남는다.
 - `on_ai_limit`: 그달 AI 사용이 80%·100% 에 닿았다(관리자 채널 알림 자리). 한 달에 몇 번
   불려도 된다 — 걸린 쪽이 달마다 한 번만 보낸다.
 """
@@ -22,6 +24,7 @@ LimitHook = Callable[[Percent, str], None]
 
 CARD_HOOKS: list[CardHook] = []
 READY_HOOKS: list[CardHook] = []
+PURGE_HOOKS: list[CardHook] = []
 LIMIT_HOOKS: list[LimitHook] = []
 
 
@@ -32,6 +35,11 @@ def on_card_change(hook: CardHook) -> CardHook:
 
 def on_case_ready(hook: CardHook) -> CardHook:
     READY_HOOKS.append(hook)
+    return hook
+
+
+def on_case_purged(hook: CardHook) -> CardHook:
+    PURGE_HOOKS.append(hook)
     return hook
 
 
@@ -51,6 +59,12 @@ def cases_ready(messages: Iterable[Message]) -> None:
     for message in messages:
         for hook in READY_HOOKS:
             hook(message)
+
+
+def case_purged(message: Message) -> None:
+    """건의 본문·주소를 보관 기한이 지나 비웠다."""
+    for hook in PURGE_HOOKS:
+        hook(message)
 
 
 def ai_limit(percent: Percent, month: str) -> None:
