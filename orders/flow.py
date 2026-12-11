@@ -20,7 +20,7 @@ from intake import flows, shell
 from intake.models import Message
 from orders import ai, customers, dispatch, ledger_writes, parser, reference, services
 from orders.models import OrderLine
-from proposals.models import CustomerProposal
+from proposals.models import CustomerProposal, ProposalMessage
 from proposals.services import WRITE_SCOPE
 
 
@@ -379,6 +379,13 @@ class OrderFlow(flows.Flow):
             customers.waiting(message.pk) is not None
             and OrderLine.objects.filter(message=message, customer_code="").exists()
         )
+
+    def held_count(self) -> int:
+        waiting = ProposalMessage.objects.filter(proposal__state__in=customers.WAITING)
+        held = OrderLine.objects.filter(
+            customer_code="", message_id__in=waiting.values("message_id")
+        )
+        return held.values("message_id").order_by().distinct().count()
 
     def card_context(self, request: HttpRequest, card: flows.Card) -> dict[str, Any]:
         panel: customers.Panel | None = card.extra.get("customer")

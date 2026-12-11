@@ -270,3 +270,29 @@ def test_staff_without_ledger_scope_and_other_tenant(db: None) -> None:
         assert _step(mine, first, step, name="들녘농원", code="C100").status_code == 403
     assert _step(mine, first, "sameas", same_code="C007").status_code == 303
     assert _proposal(mine).state == "matched"
+
+
+def test_order_waiting_for_its_customer_is_counted_and_said(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    """장부에 아직 안 간 주문은 확인 알림이 말하고, 메뉴 「쓰기 상태」 수에 남는다(#231)."""
+    a, _ = two_tenants
+    _load(a)
+    first, _second = _two(a)
+    assert _menu_writes(a) == 0
+    assert _step(a, first, "new").status_code == 303
+    assert _menu_writes(a) == 1  # 열린 거래처 제안
+
+    assert _confirm(a, first).status_code == 303
+    assert "확인했습니다. 거래처 대기 — 장부에 아직 안 감" in a.client.get(a.url()).content.decode()
+    assert _menu_writes(a) == 2  # 제안 + 거래처 대기 주문
+
+    # 거래처를 아는 주문의 알림은 그대로다.
+    known = _paste(a, HEAD + "[선우길] [오전 9:30] 상토 3포")[-1]
+    assert _confirm(a, known).status_code == 303
+    assert "장부에 아직 안 감" not in a.client.get(a.url()).content.decode()
+
+
+def _menu_writes(who: Seat) -> int:
+    nav = who.client.get(who.url()).context["nav"]
+    return next(i.count for group in nav for i in group.items if i.key == "writes")
