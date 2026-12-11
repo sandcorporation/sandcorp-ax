@@ -174,8 +174,9 @@ def test_keyboard_only_mail_panel_at_390px(
     page.get_by_role("button", name="받는 주소 복사").focus()
     page.keyboard.press("Enter")
     expect(page.locator("[data-say]")).to_have_text("복사했습니다")
-    page.keyboard.press("Tab")
-    expect(page.get_by_role("button", name="다시 발급")).to_be_focused()
+    # 다시 발급은 위험 구역(구획 맨 아래)에 있다 — 복사 바로 다음 Tab 이 아니다
+    danger = page.get_by_role("region", name="받는 주소 다시 발급")
+    danger.get_by_role("button", name="다시 발급").focus()
     page.keyboard.press("Enter")
     dialog = page.get_by_role("dialog", name="받는 주소를 다시 발급할까요?")
     expect(dialog).to_be_visible()
