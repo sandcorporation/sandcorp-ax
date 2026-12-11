@@ -51,11 +51,13 @@ class RouteChoice:
     hint: str = ""  # 이 길이 무엇을 뜻하나(`ROUTE_HINTS`)
 
 
+REPLY_TO_HINT = "고객이 답장하면 문의 주소로 와서 새 건으로 이어집니다"
+"""답장의 Reply-To 뜻 — 보내는 길이 무엇이든 같다(#195). 길 뜻 줄(`ROUTE_HINTS`)도 이 말을 쓴다."""
 ROUTE_HINTS = {
     "forward": "문의 메일함의 자동 전달로 받습니다",
     "mailbox": "연결한 메일함의 폴더에서 바로 가져옵니다",
-    "ours": "우리 발송 주소에서 나가고, 고객 회신은 문의 주소로 갑니다",
-    "customer": "연결한 고객사 메일 계정에서 나갑니다",
+    "ours": f"우리 발송 주소에서 나갑니다 · {REPLY_TO_HINT}",
+    "customer": f"연결한 고객사 메일 계정에서 나갑니다 · {REPLY_TO_HINT}",
 }
 MAILBOX_ROUTES = frozenset({"mailbox", "customer"})
 """메일 연결(키트 `mailbox`)로만 쓰는 길 — 받기 `mailbox`·보내기 `customer`."""
@@ -262,14 +264,16 @@ class MailPanel:
         return allowed(self.d)[1]
 
     @property
-    def reply(self) -> list[tuple[str, str, bool]]:
-        """「답장」 보기 전용 (라벨, 값, 고정폭)."""
+    def reply(self) -> list[tuple[str, str, bool, str]]:
+        """「답장」 보기 전용 (라벨, 값, 고정폭, 뜻 한 줄).
+
+        Reply-To 의 뜻 한 줄은 보낸 계정과 왜 다른지(#195)."""
         return [
-            ("보낸 이 이름", current_tenant().name, False),
-            ("보낸 계정", self.sent_account, True),
-            ("Reply-To", self.settings.inquiry_address or "—", True),
-            ("하루 상한", f"{DAILY_LIMIT}통", False),
-            ("본문 보관", f"{KEEP_DAYS}일", False),
+            ("보낸 이 이름", current_tenant().name, False, ""),
+            ("보낸 계정", self.sent_account, True, ""),
+            ("Reply-To", self.settings.inquiry_address or "—", True, REPLY_TO_HINT),
+            ("하루 상한", f"{DAILY_LIMIT}통", False, ""),
+            ("본문 보관", f"{KEEP_DAYS}일", False, ""),
         ]
 
 

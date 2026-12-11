@@ -25,5 +25,5 @@
 <div class="sc-panel-section"><details><summary class="sc-panel-title" style="min-height: 2.75rem; display: flex; align-items: center; cursor: pointer">걸러낸 메일 {{ m.filtered|length }}&nbsp;<span class="ax-muted" style="font-weight: 400">(7일)</span></summary>
 {% if m.filtered %}<div class="sc-table-scroll"><table class="sc-table"><thead><tr><th scope="col">시각</th><th scope="col">이유</th><th scope="col">보낸 이</th></tr></thead><tbody>{% for f in m.filtered %}<tr><td class="ax-mono">{{ f.at|date:"n월 j일 H:i" }}</td><td>{{ f.reason }}</td><td class="ax-mono">{{ f.sender }}</td></tr>{% endfor %}</tbody></table></div>{% else %}<p class="sc-field-hint">걸러낸 메일이 없습니다.</p>{% endif %}
 </details></div>
-<div class="sc-panel-section"><h3 class="sc-panel-title">답장</h3><dl class="ax-kv" aria-label="{{ d.name }} 답장">{% for label, value, mono in m.reply %}<dt>{{ label }}</dt><dd{% if mono %} class="ax-mono"{% endif %}>{{ value }}</dd>{% endfor %}</dl></div>
+<div class="sc-panel-section"><h3 class="sc-panel-title">답장</h3><dl class="ax-kv" aria-label="{{ d.name }} 답장">{% for label, value, mono, hint in m.reply %}<dt>{{ label }}</dt><dd>{% if mono %}<span class="ax-mono">{{ value }}</span>{% else %}{{ value }}{% endif %}{% if hint %}<span class="sc-field-hint">{{ hint }}</span>{% endif %}</dd>{% endfor %}</dl></div>
 </section>{% endwith %}

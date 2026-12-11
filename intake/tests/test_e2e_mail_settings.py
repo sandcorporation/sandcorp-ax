@@ -110,6 +110,11 @@ def test_keyboard_only_mail_panel_at_390px(
     expect(page.get_by_role("button", name="받는 주소 복사")).to_have_accessible_description(
         forward
     )
+    # Reply-To 값 바로 뒤에 왜 보낸 계정과 다른지 한 줄(#195), 390px 에서도 칸 안에
+    why = page.get_by_text(mail_settings.REPLY_TO_HINT, exact=True)
+    expect(why).to_be_visible()
+    reply_to = page.get_by_role("definition").filter(has=why)
+    expect(reply_to).to_have_text(re.compile(rf"{mail_settings.REPLY_TO_HINT}$"))
     form = page.get_by_role("form", name="견적 문의 경로·주소")
     expect(form.get_by_role("textbox", name="문의 주소")).to_have_accessible_description(
         "고객이 문의를 보내는 주소"

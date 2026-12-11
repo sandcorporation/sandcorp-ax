@@ -129,7 +129,13 @@ def test_scenario_2_inquiry_then_on_with_copy(admin: Seat) -> None:
     on = f"견적 문의 켰습니다 · {mail_settings.NOT_FORWARDED}"
     assert f'<span class="sc-savebar-text" id="ax-toast-text">{on}</span>' in body
     assert '<span class="sc-badge sc-badge--success">켜짐</span>' in body
-    assert '<dt>Reply-To</dt><dd class="ax-mono">help@example.com</dd>' in body
+    # Reply-To 는 보낸 계정과 왜 다른지 한 줄로(#195) — 길 뜻 줄과 같은 말
+    hint = mail_settings.REPLY_TO_HINT
+    assert (
+        f'<dt>Reply-To</dt><dd><span class="ax-mono">help@example.com</span>'
+        f'<span class="sc-field-hint">{hint}</span></dd>'
+    ) in body
+    assert all(hint in mail_settings.ROUTE_HINTS[k] for k in ("ours", "customer"))
 
 
 def test_forward_state_shows_last_arrival_at_the_live_address(admin: Seat) -> None:
