@@ -10,7 +10,15 @@ from sandcorp_kit.core.models import Membership
 from accounts.testing import Seat, seat
 from connector import api
 from intake.models import Message
-from orders.tests.test_customers import _confirm, _proposal, _state, _step, _two, _writes
+from orders.tests.test_customers import (
+    _confirm,
+    _page,
+    _proposal,
+    _state,
+    _step,
+    _two,
+    _writes,
+)
 from orders.tests.test_ledger_writes import (
     NEW_ROW,
     _copy,
@@ -45,7 +53,7 @@ def _rows(page: str) -> list[str]:
 
 def _buttons(page: str) -> list[str]:
     """줄 단추 이름에서 거래처를 뗀 것."""
-    return re.findall(r'aria-label="들녘농원 (?!거래처 쓰기)([^"]*)"', page)
+    return re.findall(r'aria-label="들녘농원 (?!거래처 쓰기|장부에 적을 칸)([^"]*)"', page)
 
 
 def _stopped(who: Seat, result: dict[str, object] | None = None) -> tuple[Message, Message]:
@@ -181,3 +189,23 @@ def test_draft_stays_reachable_after_every_order_is_confirmed(
     assert f'value="{code}"' in _screen(a, f"?act=write&p={_proposal(a).pk}")
     assert _press(a, "write", code).status_code == 303
     assert _now_at(a) == ("writing", "") and len(_customer_jobs(a)) == 1
+
+
+def test_waiting_customer_shows_what_to_write_in_the_ledger(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    """사람이 엑셀에 옮겨 적을 이름·전화·주소가 카드와 거래처 줄에 남는다(#230)."""
+    a, _ = two_tenants
+    first, _second = _drafted(a)
+    assert _step(a, first, "later", **NEW_ROW, address="새길 12").status_code == 303
+    guide = "엑셀 거래처 탭에 코드 C100 로 적으면 맞춥니다"
+    for page in (_screen(a), _page(a, first)):
+        entry = page[page.index('aria-label="들녘농원 장부에 적을 칸"') :].split("</dl>")[0]
+        assert all(value in entry for value in ("들녘농원", "010-0000-9999", "새길 12"))
+        assert guide in page
+
+    with with_tenant(a.tenant):  # 보관 기한이 지나 전화·주소가 비워졌다
+        CustomerProposal.objects.update(draft={"name": "들녘농원", "code": "C100"})
+    for page in (_screen(a), _page(a, first)):
+        entry = page[page.index('aria-label="들녘농원 장부에 적을 칸"') :].split("</dl>")[0]
+        assert "<dt>전화</dt><dd>—</dd><dt>주소</dt><dd>—</dd>" in entry

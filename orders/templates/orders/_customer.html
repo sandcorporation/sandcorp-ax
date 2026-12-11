@@ -72,7 +72,8 @@
 </div>
 
 {% else %}
-<dl class="ax-kv"><dt>코드</dt><dd class="ax-mono">{{ c.proposal.waiting_code|default:"—" }}</dd>{% if c.proposal.stop_reason %}<dt>멈춤</dt><dd>{{ c.proposal.stop_reason|stop_label }}</dd>{% endif %}</dl>
+{% include "orders/_ledger_entry.html" with name=c.name code=c.proposal.waiting_code draft=c.proposal.draft state=c.proposal.state %}
+{% if c.proposal.stop_reason %}<dl class="ax-kv"><dt>멈춤</dt><dd>{{ c.proposal.stop_reason|stop_label }}</dd></dl>{% endif %}
 {% endif %}
 </form>
 {% endwith %}

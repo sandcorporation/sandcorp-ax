@@ -63,7 +63,10 @@ def test_failed_write_is_resent_entered_by_hand_and_discarded(
     expect(code).to_be_focused()
     code.fill("C100")
     page.keyboard.press("Enter")
-    expect(page.get_by_role("article", name="들녘농원 거래처 쓰기, 사본 대기")).to_be_focused()
+    waiting = page.get_by_role("article", name="들녘농원 거래처 쓰기, 사본 대기")
+    expect(waiting).to_be_focused()
+    expect(waiting.get_by_label("들녘농원 장부에 적을 칸")).to_contain_text("010-0000-9999")
+    expect(waiting).to_contain_text("엑셀 거래처 탭에 코드 C100 로 적으면 맞춥니다")
     _fits(page)
 
     page.get_by_role("link", name="들녘농원 버리기").click()

@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 
 from django.contrib.auth.base_user import AbstractBaseUser
@@ -95,6 +95,12 @@ class Row:
     orders: list[Order]
     buttons: list[Button]
     writing: bool  # 도우미가 엑셀에 쓰는 중이라 버릴 수 없다
+    draft: Mapping[str, object]  # 등록 초안 칸. 보관 기한이 지나면 전화·주소가 없다
+
+    @property
+    def by_hand(self) -> bool:
+        """사람이 장부에 직접 적어야 할 수 있는 줄."""
+        return self.state in (State.AWAITING_COPY, State.STOPPED)
 
     @property
     def title(self) -> str:
@@ -242,6 +248,7 @@ def rows() -> list[Row]:
                 orders=[linked(m) for m in bound[p.pk]],
                 buttons=buttons,
                 writing=writing,
+                draft=p.draft,
             )
         )
     return out
