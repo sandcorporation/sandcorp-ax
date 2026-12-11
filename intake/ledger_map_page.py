@@ -20,12 +20,21 @@ from sandcorp_kit.perm.check import current_principal
 
 from accounts.access import member_page
 from connector import headers, mapping
-from connector.common_model import FIELDS, KINDS, ModelField
+from connector.common_model import (
+    EXTRA_NAME_LIMIT,
+    EXTRA_PREFIX,
+    FIELDS,
+    KINDS,
+    ModelField,
+)
 from connector.models import ColumnMap, Helper, Job, SheetBinding, SheetHeader
 from intake import map_ai, shell
 
 MAX_HEADER_ROW = 10
 PENDING = (Job.Status.OPEN, Job.Status.LEASED, Job.Status.WRITING)
+EXTRA = "extra"  # 모형 칸 고르기의 「추가 칸」 값. 담을 때는 `extra:<이름>`
+EXTRA_KIND = "customers"  # 추가 칸을 둘 수 있는 종류
+ROLE_TOPICS = {ColumnMap.Role.TWIN: "동명 구분은", ColumnMap.Role.OWNER: "넘길 담당자는"}
 
 
 @dataclass
@@ -35,6 +44,15 @@ class Row:
     field: str = ""
     source: str = ""  # `ColumnMap.Source` 값, 고른 칸이 없으면 빈 글
     invalid: bool = False
+    role: str = ""  # `ColumnMap.Role` 값
+    confirmed_name: str = ""  # 이미 확인된 추가 칸의 이름 — 머리 글이 바뀌어도 그대로다
+    role_invalid: bool = False
+    field_error: bool = False  # 오류 글을 읽어 주는 고르기 상자
+    focus: str = ""  # 오류 뒤 초점이 갈 고르기 상자: "field"·"role"
+
+    @property
+    def extra_name(self) -> str:
+        return self.confirmed_name or self.header.strip() or f"{self.column}열"
 
     @property
     def source_label(self) -> str:
@@ -63,6 +81,10 @@ class Section:
     def fields(self) -> tuple[ModelField, ...]:
         return FIELDS.get(self.kind, ())
 
+    @property
+    def takes_extra(self) -> bool:
+        return self.kind == EXTRA_KIND
+
 
 def _rows(header: SheetHeader, binding: SheetBinding | None) -> list[Row]:
     maps = {m.column: m for m in ColumnMap.objects.filter(kind=binding.kind)} if binding else {}
@@ -75,6 +97,9 @@ def _rows(header: SheetHeader, binding: SheetBinding | None) -> list[Row]:
         row = Row(column, text or f"{column}열")
         if found and found.model_field:
             row.field, row.source = found.model_field, found.source
+            if found.model_field.startswith(EXTRA_PREFIX):
+                row.field, row.role = EXTRA, found.role
+                row.confirmed_name = found.model_field.removeprefix(EXTRA_PREFIX)
         rows.append(row)
     return rows
 
@@ -108,6 +133,7 @@ class SavedRow:
     column: str
     field_label: str  # 맞추지 않은 열은 빈 글
     source_label: str
+    role_label: str
 
 
 @dataclass(frozen=True)
@@ -120,6 +146,10 @@ class Saved:
     @property
     def kind_label(self) -> str:
         return KINDS[self.binding.kind]
+
+    @property
+    def takes_extra(self) -> bool:
+        return self.binding.kind == EXTRA_KIND
 
 
 def saved() -> list[Saved]:
@@ -134,8 +164,11 @@ def saved() -> list[Saved]:
             SavedRow(
                 m.header or f"{m.column}열",
                 m.column,
-                labels.get(m.model_field, ""),
+                f"추가 칸 · {m.model_field.removeprefix(EXTRA_PREFIX)}"
+                if m.model_field.startswith(EXTRA_PREFIX)
+                else labels.get(m.model_field, ""),
                 ColumnMap.Source(m.source).label if m.model_field else "",
+                ColumnMap.Role(m.role).label if m.role else "",
             )
             for m in sorted(maps, key=lambda m: (len(m.column), m.column))
         ]
@@ -170,15 +203,18 @@ def _apply(data: Mapping[str, str], shown: list[Section]) -> list[tuple[int, Sec
         stored = {r.column: (r.field, r.source) for r in section.rows}
         if kind != section.kind:
             stored = {}
+            for row in section.rows:
+                row.confirmed_name = row.role = ""
         section.kind = kind if kind in KINDS else ""
         section.row_number = data.get(f"row_{i}", section.row_number)
         section.id_col = data.get(f"id_{i}", "")
-        known = {f.name for f in section.fields}
+        known = {f.name for f in section.fields} | ({EXTRA} if section.takes_extra else set())
         for row in section.rows:
             value = data.get(f"col_{i}_{row.column}")
             if value is None and stored:
                 continue  # 보낼 때는 없던 열 — 다시 읽어 새로 생겼다
             row.field = value if value in known else ""
+            row.role = data.get(f"role_{i}_{row.column}", "")
             before = stored.get(row.column)
             if not row.field:
                 row.source = ""
@@ -193,6 +229,52 @@ def _apply(data: Mapping[str, str], shown: list[Section]) -> list[tuple[int, Sec
 def _particle(word: str) -> str:
     last = ord(word[-1]) - 0xAC00
     return "이" if 0 <= last <= 11171 and last % 28 else "가"
+
+
+def _check_extras(s: Section) -> list[str]:
+    """추가 칸 이름(길이·겹침)과 역할(추가 칸에만, 역할마다 한 칸). 걸린 줄에 표시한다."""
+    errors = []
+    extras = [r for r in s.rows if r.field == EXTRA]
+    long = [r for r in extras if len(r.extra_name) > EXTRA_NAME_LIMIT]
+    if long:
+        errors.append(f"{s.header.tab}: 추가 칸 이름은 {EXTRA_NAME_LIMIT}자까지입니다")
+        for r in long:
+            r.invalid = r.field_error = True
+    names: dict[str, list[Row]] = {}
+    for r in extras:
+        names.setdefault(r.extra_name, []).append(r)
+    for name, used in names.items():
+        if len(used) > 1:
+            errors.append(f"{s.header.tab}: 추가 칸 이름 「{name}」이 둘입니다")
+            for r in used:
+                r.invalid = r.field_error = True
+    stray = [r for r in s.rows if r.role and (r.field != EXTRA or r.role not in ROLE_TOPICS)]
+    if stray:
+        errors.append(f"{s.header.tab}: 역할은 추가 칸에만 고를 수 있습니다")
+        for r in stray:
+            r.role_invalid = True
+    for role, topic in ROLE_TOPICS.items():
+        used = [r for r in extras if r.role == role]
+        if len(used) > 1:
+            errors.append(f"{s.header.tab}: {topic} 한 칸만 고를 수 있습니다")
+            for r in used:
+                r.role_invalid = True
+    return errors
+
+
+def _focus_first(posted: list[tuple[int, Section]]) -> None:
+    """추가 칸·역할 오류가 있으면 처음 걸린 줄의 고르기 상자에 초점을 둔다. 역할이 겹치면 나중
+    줄이 고칠 자리다."""
+    for _, s in posted:
+        for r in s.rows:
+            if r.field_error:
+                r.focus = "field"
+                return
+    for _, s in posted:
+        bad = [r for r in s.rows if r.role_invalid]
+        if bad:
+            bad[-1].focus = "role"
+            return
 
 
 def _check(request: HttpRequest, posted: list[tuple[int, Section]]) -> list[str]:
@@ -224,6 +306,7 @@ def _check(request: HttpRequest, posted: list[tuple[int, Section]]) -> list[str]
                     r.invalid = True
             elif f.required and not used:
                 errors.append(f"{tab}: 필수 모형 칸 「{f.label}」{_particle(f.label)} 비었습니다")
+        errors += _check_extras(s)
         if s.id_col not in {r.column for r in s.rows}:
             errors.append(f"{tab}: id 열이 비었습니다")
     if not errors and not taken:
@@ -235,6 +318,7 @@ def _confirm(request: HttpRequest) -> HttpResponse:
     posted = _apply(request.POST, sections())
     errors = _check(request, posted)
     if errors:
+        _focus_first(posted)
         return _render(request, [s for _, s in posted], errors=errors)
     choices = [
         mapping.Choice(
@@ -243,7 +327,12 @@ def _confirm(request: HttpRequest) -> HttpResponse:
             header_row=s.header.header_row,
             id_col=s.id_col,
             columns=tuple(
-                mapping.Column(r.column, mapping.header_text(s.header, r.column), r.field)
+                mapping.Column(
+                    r.column,
+                    mapping.header_text(s.header, r.column),
+                    EXTRA_PREFIX + r.extra_name if r.field == EXTRA else r.field,
+                    r.role,
+                )
                 for r in s.rows
             ),
         )
@@ -251,9 +340,11 @@ def _confirm(request: HttpRequest) -> HttpResponse:
         if s.kind
     ]
     assert isinstance(request.user, User)  # member_page 가 로그인을 지킨다
+    before = mapping.version()
     version = mapping.confirm(choices, {s.header.tab for _, s in posted}, request.user)
     request.session.pop(_draft_key(), None)
-    shell.notify(request, f"판 {version} 확인됨")
+    kept = " 그대로" if version == before else ""
+    shell.notify(request, f"판 {version}{kept} 확인됨")
     return _back()
 
 
@@ -418,10 +509,13 @@ def _render(
             "sections": shown,
             "saved": saved(),
             "errors": errors or [],
+            "row_focus": any(r.focus for s in shown for r in s.rows),
+            "roles": ColumnMap.Role.choices,
             "error_title": error_title,
             "kinds": KINDS,
             "model": {
                 kind: [[f.name, f.label + (" (필수)" if f.required else "")] for f in fields]
+                + ([[EXTRA, "추가 칸"]] if kind == EXTRA_KIND else [])
                 for kind, fields in FIELDS.items()
             },
             "version_line": _version_line(),

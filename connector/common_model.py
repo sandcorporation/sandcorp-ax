@@ -21,6 +21,8 @@ KINDS: dict[str, str] = {"customers": "거래처", "products": "품목", "orders
 
 EXTRA_PREFIX = "extra:"
 """거래처의 칸 이름 중 고객사가 정한 추가 칸을 가리키는 앞머리."""
+EXTRA_NAME_LIMIT = 58
+"""추가 칸 이름의 길이 한도 — `ColumnMap.model_field` 64자에서 앞머리를 뺀 길이."""
 OLD_COLUMNS = {"kind": "구분", "village": "마을", "sales": "담당영업"}
 """모형에서 뺀 옛 거래처 칸 → 그 값을 받는 추가 칸 이름."""
 

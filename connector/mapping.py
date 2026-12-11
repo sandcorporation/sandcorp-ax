@@ -199,6 +199,7 @@ class Column:
     column: str
     header: str
     model_field: str  # 빈 글이면 맞추지 않음
+    role: str = ""  # `ColumnMap.Role` 값, 추가 칸에만
 
 
 @dataclass(frozen=True, slots=True)
@@ -212,43 +213,67 @@ class Choice:
     columns: tuple[Column, ...]
 
 
+def _reads_the_same(choice: Choice) -> bool:
+    """도우미가 읽는 것(탭·머리 줄·id 열·맞춘 열과 칸)이 확인된 맞춤과 같은가."""
+    binding = SheetBinding.objects.filter(kind=choice.kind, version__gt=0).first()
+    if binding is None:
+        return False
+    mapped = ColumnMap.objects.filter(kind=choice.kind, confirmed_at__isnull=False)
+    return (binding.tab, binding.header_row, binding.id_col) == (
+        choice.tab,
+        choice.header_row,
+        choice.id_col,
+    ) and set(mapped.exclude(model_field="").values_list("column", "model_field")) == {
+        (c.column, c.model_field) for c in choice.columns if c.model_field
+    }
+
+
 @transaction.atomic
 def confirm(choices: list[Choice], shown: set[str], user: User) -> int:
-    """고른 것을 확인된 맞춤으로 두고 판을 올린다. 새 판을 돌려준다.
+    """고른 것을 확인된 맞춤으로 둔다. 확인 뒤의 판을 돌려준다.
 
+    도우미가 읽는 것이 바뀐 종류만 판을 올린다 — 역할만 바꾼 확인은 판 그대로다.
     화면에 보인 탭(`shown`)에 있었지만 이번에 고르지 않은 종류의 맞춤·제안은 지운다.
-    값 검사는 부르는 쪽이 한다. 고른 값이 담겨 있던 것과 같으면 출처를 그대로 둔다.
+    값 검사는 부르는 쪽이 한다. 고른 값이 담겨 있던 것과 같으면 출처와 `migrated_from` 을
+    그대로 둔다.
     """
     next_version, at = version() + 1, now()
     kinds = {c.kind for c in choices}
     gone = SheetBinding.objects.filter(kind__in=set(KINDS) - kinds, tab__in=shown)
+    # 확인된 맞춤이 사라지면 남은 것의 판을 올려야 도우미가 다시 받는다.
+    dropped = gone.filter(version__gt=0).exists()
     ColumnMap.objects.filter(kind__in=list(gone.values_list("kind", flat=True))).delete()
     gone.delete()
     for choice in choices:
         before = {
-            (m.column, m.model_field): m.source for m in ColumnMap.objects.filter(kind=choice.kind)
+            (m.column, m.model_field): (m.source, m.migrated_from)
+            for m in ColumnMap.objects.filter(kind=choice.kind)
         }
-        SheetBinding.objects.update_or_create(
-            kind=choice.kind,
-            defaults={
-                "tab": choice.tab,
-                "id_col": choice.id_col,
-                "header_row": choice.header_row,
-                "version": next_version,
-            },
-        )
+        defaults: dict[str, object] = {
+            "tab": choice.tab,
+            "id_col": choice.id_col,
+            "header_row": choice.header_row,
+        }
+        if dropped or not _reads_the_same(choice):
+            defaults["version"] = next_version
+        SheetBinding.objects.update_or_create(kind=choice.kind, defaults=defaults)
         ColumnMap.objects.filter(kind=choice.kind).delete()
         for c in choice.columns:
+            source, migrated_from = before.get(
+                (c.column, c.model_field), (ColumnMap.Source.ADMIN, "")
+            )
             ColumnMap.objects.create(
                 kind=choice.kind,
                 column=c.column,
                 header=c.header,
                 model_field=c.model_field,
-                source=before.get((c.column, c.model_field), ColumnMap.Source.ADMIN),
+                role=c.role,
+                migrated_from=migrated_from,
+                source=source,
                 confirmed_by=user,
                 confirmed_at=at,
             )
-    return next_version
+    return version()
 
 
 @dataclass(frozen=True, slots=True)

@@ -248,10 +248,12 @@ a.sc-chip.ax-seg-opt{text-decoration:none}
 .lm-picks>.sc-field{flex:1 1 160px;min-width:0}
 .lm-rows{list-style:none;margin:0}
 .lm-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) 6rem;gap:var(--space-3);align-items:end;padding:var(--space-3) 0;border-bottom:1px solid var(--color-line)}
+.lm-row:has(>[data-role-cell]:not([hidden])){grid-template-columns:repeat(3,minmax(0,1fr)) 6rem}
 .lm-row:last-child{border-bottom:0}
+.lm-cell[hidden],.lm-cell>[hidden]{display:none}
 .lm-cell{display:flex;flex-direction:column;gap:var(--space-1);min-width:0}
 .lm-cell .sc-select{width:100%}
 .lm-name{overflow-wrap:anywhere}
 .lm-cell:has(>span>[data-source][hidden]){visibility:hidden}
 .lm-foot{margin-top:var(--space-4)}
-@media (max-width:720px){.lm-row{grid-template-columns:minmax(0,1fr)}.lm-cell:has(>span>[data-source][hidden]){display:none}}
+@media (max-width:720px){.lm-row,.lm-row:has(>[data-role-cell]:not([hidden])){grid-template-columns:minmax(0,1fr)}.lm-cell:has(>span>[data-source][hidden]){display:none}}
