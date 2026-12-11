@@ -21,9 +21,9 @@ from connector.fake_helper import LocalServer
 from connector.models import ColumnMap, Job, SheetBinding
 from connector.testing import HELPER_IDP, bind
 
-CUSTOMERS = SheetMap(tab="거래처", id_col="A", columns={"name": "B", "village": "C"})
+CUSTOMERS = SheetMap(tab="거래처", id_col="A", columns={"name": "B", "address": "C"})
 PRODUCTS = SheetMap(tab="품목", id_col="A", columns={"name": "B", "unit": "C"})
-MOVED = {"tab": "거래처", "id_col": "A", "header_row": 1, "columns": {"name": "D", "village": "C"}}
+MOVED = {"tab": "거래처", "id_col": "A", "header_row": 1, "columns": {"name": "D", "address": "C"}}
 
 
 @pytest.fixture
@@ -87,7 +87,7 @@ def test_map_is_served_only_to_helper_run(two_tenants: tuple[Seat, Seat], idp: F
                 "tab": "거래처",
                 "id_col": "A",
                 "header_row": 1,
-                "columns": {"name": "B", "village": "C"},
+                "columns": {"name": "B", "address": "C"},
             }
         },
     }

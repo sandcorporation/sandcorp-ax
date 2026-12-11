@@ -18,7 +18,7 @@ from django.db.models import Max
 from sandcorp_kit.core.clock import now
 
 from axhelper.excel import SheetMap, col_index
-from connector.common_model import FIELDS, KINDS
+from connector.common_model import EXTRA_PREFIX, FIELDS, KINDS, OLD_COLUMNS
 from connector.models import ColumnMap, SheetBinding, SheetHeader
 
 _COLUMN = re.compile(r"[A-Z]{1,3}")
@@ -57,6 +57,17 @@ def sheets() -> dict[str, MappedSheet]:
             tab=b.tab, id_col=b.id_col, header_row=b.header_row, columns=columns.get(b.kind, {})
         )
         for b in SheetBinding.objects.filter(version__gt=0)
+    }
+
+
+def customer_roles() -> dict[str, str]:
+    """거래처의 확인된 맞춤에서 역할(`ColumnMap.Role`) → 그 역할을 맡은 추가 칸 이름."""
+    found = ColumnMap.objects.filter(
+        kind="customers", confirmed_at__isnull=False, model_field__startswith=EXTRA_PREFIX
+    ).exclude(role="")
+    return {
+        role: name.removeprefix(EXTRA_PREFIX)
+        for role, name in found.values_list("role", "model_field")
     }
 
 
@@ -259,7 +270,8 @@ def import_sheets(sheets: Mapping[str, SheetMap]) -> Imported:
     """도우미 설정의 `sheets` 를 확인된 맞춤(출처 「이전」)으로. 확인된 맞춤이 있는 종류는 덮지
     않고, 제안만 있는 종류는 제안을 지우고 옮긴다.
 
-    공용 모형 종류는 모형에 있는 칸만 옮기고, 그 밖(DB 업무)은 칸을 그대로 옮긴다.
+    공용 모형 종류는 모형에 있는 칸만 옮기고(거래처의 옛 칸은 추가 칸으로), 그 밖(DB 업무)은
+    칸을 그대로 옮긴다.
     잘못된 값이면 `ValueError` — 아무것도 남기지 않는다.
     """
     result = Imported()
@@ -278,7 +290,9 @@ def import_sheets(sheets: Mapping[str, SheetMap]) -> Imported:
         known = {f.name for f in FIELDS[kind]} if kind in FIELDS else None
         columns: dict[str, str] = {}  # 열 글자 → 칸
         for name, raw in sheet.columns.items():
-            if known is not None and name not in known:
+            if kind == "customers" and name in OLD_COLUMNS:
+                name = EXTRA_PREFIX + OLD_COLUMNS[name]
+            elif known is not None and name not in known:
                 result.ignored.append(f"{kind}.{name}")
                 continue
             letter = _letter(kind, raw)

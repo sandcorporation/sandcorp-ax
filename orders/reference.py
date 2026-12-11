@@ -6,14 +6,29 @@ from typing import Any
 
 from django.db import transaction
 
+from connector import mapping
+from connector.models import ColumnMap
 from orders import parser
 from orders.models import Customer, Product, VagueWord
 
 
 def current() -> parser.Reference:
-    """문맥 테넌트의 기준 자료."""
+    """문맥 테넌트의 기준 자료. 거래처 추가 칸의 역할은 장부 맞춤에서 온다."""
+    roles = mapping.customer_roles()
     return parser.Reference(
-        customers=tuple(_from_old_columns(c) for c in Customer.objects.all()),
+        twin_key=roles.get(ColumnMap.Role.TWIN, ""),
+        owner_key=roles.get(ColumnMap.Role.OWNER, ""),
+        customers=tuple(
+            parser.Customer(
+                code=c.code,
+                name=c.name,
+                contact=c.contact,
+                phone=c.phone,
+                extra=tuple(c.extra.items()),
+                address=c.address,
+            )
+            for c in Customer.objects.all()
+        ),
         products=tuple(
             parser.Product(
                 code=p.code,
@@ -32,26 +47,14 @@ def current() -> parser.Reference:
     )
 
 
-def _from_old_columns(c: Customer) -> parser.Customer:
-    """임시(#241 에서 걷는다): DB 의 고정 칸을 추가 칸으로 싣는다. 역할은 아직 둘 곳이 없다."""
-    values = {"kind": c.kind, "village": c.village, "sales": c.sales}
-    return parser.Customer(
-        code=c.code,
-        name=c.name,
-        contact=c.contact,
-        phone=c.phone,
-        extra=tuple((name, values[old]) for old, name in parser.OLD_COLUMNS.items() if values[old]),
-    )
-
-
 def _create_customer(c: parser.Customer) -> None:
-    """임시(#241 에서 걷는다): 추가 칸 중 DB 에 자리가 있는 셋만 고정 칸에 남긴다."""
     Customer.objects.create(
         code=c.code,
         name=c.name,
         contact=c.contact,
         phone=c.phone,
-        **{old: c.value(name) for old, name in parser.OLD_COLUMNS.items()},
+        address=c.address[: Customer._meta.get_field("address").max_length],
+        extra=dict(c.extra),
     )
 
 

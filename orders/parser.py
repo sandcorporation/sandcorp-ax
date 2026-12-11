@@ -13,6 +13,8 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import date, timedelta
 from typing import Any, Literal, TypedDict
 
+from connector.common_model import EXTRA_PREFIX, OLD_COLUMNS
+
 Kind = Literal["order", "change", "cancel", "inquiry", "other"]
 KIND_LABEL: dict[str, str] = {
     "order": "새 주문",
@@ -1397,11 +1399,6 @@ def needs_price(row: Row) -> bool:
 
 
 # ── 자료 읽기(JSON 꼴) ───────────────────────────────────────────────────────────────────
-
-EXTRA_PREFIX = "extra:"
-"""거래처 사본 줄에서 추가 칸을 가리키는 키 앞머리."""
-OLD_COLUMNS = {"kind": "구분", "village": "마을", "sales": "담당영업"}
-"""옛 거래처 고정 칸 → 그 값을 받는 추가 칸 이름."""
 
 
 def _customer(row: Mapping[str, Any]) -> Customer:

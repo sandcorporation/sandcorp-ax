@@ -17,6 +17,7 @@ from accounts.testing import Seat
 from connector import mapping, snapshots
 from connector.models import ColumnMap, SheetBinding, SnapshotRow
 from orders import reference
+from orders.models import Customer
 
 ROWS = [{"row": 2, "id": "C001", "values": {"name": "박말순", "phone": "010", "memo": "외상"}}]
 
@@ -25,11 +26,12 @@ def _binding(version: int) -> None:
     SheetBinding.objects.create(kind="customers", tab="거래처", id_col="A", version=version)
 
 
-def _column(column: str, model_field: str, *, confirmed: bool = True) -> None:
+def _column(column: str, model_field: str, *, confirmed: bool = True, role: str = "") -> None:
     ColumnMap.objects.create(
         kind="customers",
         column=column,
         model_field=model_field,
+        role=role,
         source=ColumnMap.Source.ADMIN if confirmed else ColumnMap.Source.AI,
         confirmed_at=now() if confirmed else None,
     )
@@ -62,13 +64,38 @@ def test_unmapped_ledger_columns_are_ignored(two_tenants: tuple[Seat, Seat]) -> 
         assert [(c.name, c.phone) for c in reference.current().customers] == [("박말순", "")]
 
 
+def test_extra_columns_and_roles_reach_the_reference(two_tenants: tuple[Seat, Seat]) -> None:
+    a, b = two_tenants
+    values = {
+        "name": "박말순",
+        "address": "솔길 1",
+        "extra:마을명": "솔내읍",
+        "extra:담당": "배성호",
+    }
+    with with_tenant(a.tenant):
+        _binding(1)
+        _column("B", "name")
+        _column("C", "address")
+        _column("D", "extra:마을명", role=ColumnMap.Role.TWIN)
+        _column("E", "extra:담당", role=ColumnMap.Role.OWNER)
+        snapshots.receive("customers", "h", [{"row": 2, "id": "C001", "values": values}])
+        found = Customer.objects.get()
+        assert (found.extra, found.address) == ({"마을명": "솔내읍", "담당": "배성호"}, "솔길 1")
+        ref = reference.current()
+        assert (ref.twin_key, ref.owner_key) == ("마을명", "담당")
+        assert ref.twin(ref.customer("C001")) == "솔내읍"
+        assert ref.owner(ref.customer("C001")) == "배성호"
+    with with_tenant(b.tenant):
+        assert (reference.current().twin_key, reference.current().owner_key) == ("", "")
+
+
 CONFIG = {
     "workbook": "orders.xlsx",
     "sheets": {
         "customers": {
             "tab": "거래처",
             "id_col": "a",
-            "columns": {"name": "B", "village": "C", "memo": "D"},
+            "columns": {"name": "B", "village": "C", "memo": "D", "kind": "E", "sales": "F"},
             "header_row": 2,
         },
         "quotes": {"tab": "견적장부", "id_col": "A", "columns": {"f1": "B"}},
@@ -104,7 +131,9 @@ def test_import_command_fills_once_and_never_overwrites(
         ]
         assert [c[:4] for c in columns] == [
             ("customers", "B", "name", "migrated"),
-            ("customers", "C", "village", "migrated"),
+            ("customers", "C", "extra:마을", "migrated"),  # 옛 칸은 추가 칸으로
+            ("customers", "E", "extra:구분", "migrated"),
+            ("customers", "F", "extra:담당영업", "migrated"),
             ("quotes", "B", "f1", "migrated"),  # 공용 모형 밖(DB 업무)은 칸을 그대로
         ]
         assert all(c[4] is not None for c in columns)  # 확인됨
@@ -173,7 +202,10 @@ def _sheet_width() -> int:
 
 @pytest.fixture
 def executor(transactional_db: None) -> Generator[MigrationExecutor]:
+    """뒤 마이그레이션(0008~) 왕복은 준비·뒷정리다 — 본문은 시험할 0006·0007 만 오간다."""
     run = MigrationExecutor(connection)
+    run.migrate([("connector", "0007_header_job")])
+    run.loader.build_graph()
     yield run
     run.loader.build_graph()
     run.migrate(run.loader.graph.leaf_nodes())  # 마지막 판까지(뒤 시험의 표)

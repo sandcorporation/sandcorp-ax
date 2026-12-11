@@ -68,6 +68,7 @@ class ColumnMap(TenantScoped):
     """장부의 열 하나 ↔ 모형 칸. `confirmed_at` 이 비면 제안일 뿐 맞춤이 아니다.
 
     `model_field` 가 빈 글이면 맞추지 않은 열이다 — 그 값은 사본에 넣지 않는다.
+    `extra:<이름>` 이면 고객사가 정한 추가 칸이고, 역할(`role`)은 그런 줄에만 붙는다.
     """
 
     class Source(models.TextChoices):
@@ -75,10 +76,17 @@ class ColumnMap(TenantScoped):
         ADMIN = "admin", "관리자"
         MIGRATED = "migrated", "이전"
 
+    class Role(models.TextChoices):
+        TWIN = "twin", "동명 구분"
+        OWNER = "owner", "넘길 담당자"
+
     kind = models.CharField(max_length=32)
     header = models.CharField(max_length=200, blank=True)  # 장부 머리(「이전」은 빈 글)
     column = models.CharField(max_length=3)  # 열 글자
     model_field = models.CharField(max_length=64, blank=True)
+    role = models.CharField(max_length=16, choices=Role.choices, blank=True)
+    # 고정 칸에서 옮긴 추가 칸의 옛 칸 이름. 마이그레이션을 되돌릴 때 그 칸으로 돌아간다.
+    migrated_from = models.CharField(max_length=16, blank=True)
     source = models.CharField(max_length=16, choices=Source.choices)
     confirmed_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
@@ -94,6 +102,11 @@ class ColumnMap(TenantScoped):
                 fields=["tenant", "kind", "model_field"],
                 condition=~models.Q(model_field=""),
                 name="connector_columnmap_field",
+            ),
+            models.UniqueConstraint(
+                fields=["tenant", "kind", "role"],
+                condition=~models.Q(role=""),
+                name="connector_columnmap_role",
             ),
         ]
 
