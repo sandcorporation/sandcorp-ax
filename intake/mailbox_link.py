@@ -41,6 +41,7 @@ type Failure = Literal[
     "admin_consent_required",
     "already_connected",
     "account_mismatch",  # 다시 연결·범위 늘리기를 다른 계정으로 허락
+    "mailbox_not_configured",  # 그 공급자의 클라이언트 키 쌍이 설정되지 않음
 ]
 type Done = Literal["connected", "reconnected", "read_added", "failed"]
 type Intent = Literal["connect", "reconnect", "extend"]
@@ -59,6 +60,11 @@ _DONE: dict[Intent, Done] = {
     "reconnect": "reconnected",
     "extend": "read_added",
 }
+
+
+def configured() -> frozenset[str]:
+    """키 쌍이 완전히 설정된 공급자(키트 `configured_providers`). 화면은 이 공급자 단추만 보인다."""
+    return frozenset(service.configured_providers())
 
 
 @dataclass(frozen=True)

@@ -52,6 +52,10 @@ FAILURES: dict[str, tuple[str, str]] = {
         "Microsoft 365 관리자가 아래 주소에서 승인하면 연결할 수 있습니다.",
     ),
     "already_connected": ("이미 연결된 계정입니다", "목록에 있는 연결을 쓰세요."),
+    "mailbox_not_configured": (
+        "메일함 연결이 설정되지 않았습니다",
+        "이 공급자의 연결 설정이 없어 연결할 수 없습니다.",
+    ),
     "account_mismatch": (
         "처음 연결한 계정으로만 다시 연결할 수 있습니다",
         "다른 계정은 새로 연결하세요.",
@@ -317,9 +321,15 @@ def mailbox_page(request: HttpRequest, slug: str) -> HttpResponse:
         Card(c, uses(c.id), plan(c.id), waiting(c.id, can_see=see))
         for c in mailbox_link.connections()
     ]
+    ready = mailbox_link.configured()
     context = shell.context(request, "mailbox") | {
         "cards": cards,
         "notice": notice(outcome) if outcome else None,
-        "providers": [("microsoft", "Outlook 연결"), ("google", "Gmail 연결")],
+        "providers": [
+            (p, label)
+            for p, label in (("microsoft", "Outlook 연결"), ("google", "Gmail 연결"))
+            if p in ready
+        ],
+        "ready": ready,
     }
     return render(request, "intake/mailbox.html", context)
