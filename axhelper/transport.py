@@ -11,7 +11,7 @@ def urllib_transport(
 ) -> tuple[int, bytes]:  # pragma: no cover — 바깥 네트워크
     if not url.startswith("https://"):
         raise ValueError("HTTPS 만 쓴다")
-    request = urllib.request.Request(url, data=body, headers=headers, method=method)
+    request = urllib.request.Request(url, data=body or None, headers=headers, method=method)
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
             return response.status, response.read()

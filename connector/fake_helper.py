@@ -94,6 +94,12 @@ class LocalServer:
             return api.do_snapshot(m["sheet"], data)
         raise NotFound(path)
 
+    def get(self, path: str) -> Any:
+        if path != "map":
+            raise ServerError(404, path.encode())
+        with with_tenant(self.tenant):
+            return json.loads(json.dumps(api.do_map()))
+
     def post(self, path: str, data: dict[str, Any], *, compress: bool = False) -> Any:
         body = json.loads(json.dumps(data, ensure_ascii=False, default=str))
         try:

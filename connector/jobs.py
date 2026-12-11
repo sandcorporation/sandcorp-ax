@@ -26,6 +26,7 @@ from sandcorp_kit.core.transitions import (
 )
 from sandcorp_kit.jobs.registry import JobContext, periodic
 
+from connector import mapping
 from connector.models import Job
 
 LEASE = timedelta(minutes=2)
@@ -71,7 +72,12 @@ class NotOwner(Conflict):
 
 
 def create(kind: str, payload: dict[str, Any] | None = None) -> Job:
-    job = Job(kind=kind, payload=payload or {})
+    """새 대기 일감. 쓰기 일감은 지금 맞춤(`map`)을 싣는다 — 그 뒤 맞춤이 바뀌어도 도우미는
+    만들 때의 것으로 쓴다. 확인된 맞춤이 없는 시트면 싣지 않는다(도우미 설정 파일 값)."""
+    payload = dict(payload or {})
+    if kind == Job.Kind.WRITE and (found := mapping.sheets().get(payload.get("sheet", ""))):
+        payload["map"] = found
+    job = Job(kind=kind, payload=payload)
     MACHINE.check_initial(Job.Status.OPEN, job)
     job.save(force_insert=True)
     return job

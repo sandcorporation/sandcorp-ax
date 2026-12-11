@@ -1,10 +1,12 @@
-"""장부 맞춤(`SheetBinding`·`ColumnMap`): 확인된 것 읽기와, 도우미 설정의 `sheets` 옮기기."""
+"""장부 맞춤(`SheetBinding`·`ColumnMap`): 확인된 것 읽기(도우미가 받는 꼴 포함)와,
+도우미 설정의 `sheets` 옮기기."""
 
 from __future__ import annotations
 
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from typing import TypedDict
 
 from django.db import transaction
 from django.db.models import Max
@@ -28,6 +30,29 @@ def confirmed_fields(kind: str) -> frozenset[str] | None:
         return None
     mapped = ColumnMap.objects.filter(kind=kind, confirmed_at__isnull=False).exclude(model_field="")
     return frozenset(mapped.values_list("model_field", flat=True))
+
+
+class MappedSheet(TypedDict):
+    """도우미가 받는 종류 하나의 맞춤. `columns` 는 모형 칸 → 열 글자."""
+
+    tab: str
+    id_col: str
+    header_row: int
+    columns: dict[str, str]
+
+
+def sheets() -> dict[str, MappedSheet]:
+    """문맥 테넌트의 확인된 맞춤, 종류별."""
+    columns: dict[str, dict[str, str]] = {}
+    mapped = ColumnMap.objects.filter(confirmed_at__isnull=False).exclude(model_field="")
+    for kind, name, column in mapped.values_list("kind", "model_field", "column"):
+        columns.setdefault(kind, {})[name] = column
+    return {
+        b.kind: MappedSheet(
+            tab=b.tab, id_col=b.id_col, header_row=b.header_row, columns=columns.get(b.kind, {})
+        )
+        for b in SheetBinding.objects.filter(version__gt=0)
+    }
 
 
 @dataclass(frozen=True, slots=True)

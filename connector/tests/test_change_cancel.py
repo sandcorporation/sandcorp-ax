@@ -193,6 +193,9 @@ def test_helper_does_not_write_an_id_found_twice() -> None:
     excel = FakeExcel({"주문장부": {1: HEADER, 2: dict(row), 3: dict(row)}})
 
     class Server:
+        def get(self, path: str) -> Any:
+            return {}
+
         def post(self, path: str, data: dict[str, Any], *, compress: bool = False) -> Any:
             return {}
 

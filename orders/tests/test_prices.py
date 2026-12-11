@@ -10,6 +10,7 @@ from axhelper.excel import FakeExcel, SheetMap
 from axhelper.loop import Helper
 from connector.fake_helper import LocalServer
 from connector.models import Job
+from connector.testing import bind
 from orders.models import OrderLine
 from orders.tests.test_hints import SHEET_ROW, T0, _confirm, _load, _paste, _sheet
 
@@ -21,6 +22,12 @@ ORDERS = SheetMap(
 )  # fmt: skip
 
 
+def _load_orders(seat: Seat) -> None:
+    """도우미가 쓰는 열 그대로 맞춤을 먼저 둔다 — 맞춤이 도우미 설정 값을 덮는다."""
+    bind(seat.tenant, {"orders": ORDERS})
+    _load(seat)
+
+
 def _excel() -> FakeExcel:
     row = {"A": "XL1", "B": "2026-04-13", "C": "C001", "D": "박말순", "E": "F03", "F": 4, "G": "포"}
     return FakeExcel({"주문장부": {1: {"A": "id"}, 2: row}})
@@ -28,7 +35,7 @@ def _excel() -> FakeExcel:
 
 def test_excel_row_shows_values_and_takes_a_price(two_tenants: tuple[Seat, Seat]) -> None:
     a, b = two_tenants
-    _load(a)
+    _load_orders(a)
     excel = _excel()
     helper = Helper(LocalServer(a.tenant), excel, {"orders": ORDERS})
     with use_clock(FixedClock(T0)):
@@ -54,7 +61,7 @@ def test_excel_row_shows_values_and_takes_a_price(two_tenants: tuple[Seat, Seat]
 
 def test_unwritten_order_gets_price_into_its_pending_write(two_tenants: tuple[Seat, Seat]) -> None:
     a, _ = two_tenants
-    _load(a)
+    _load_orders(a)
     m = _paste(a, "[선우길] [오전 5:50] 상토 삼십포")
     assert _confirm(a, m, timedelta(seconds=10)) == 303
     with with_tenant(a.tenant):
@@ -71,7 +78,7 @@ def test_unwritten_order_gets_price_into_its_pending_write(two_tenants: tuple[Se
 
 def test_price_job_never_appends_a_row_missing_from_excel(two_tenants: tuple[Seat, Seat]) -> None:
     a, _ = two_tenants
-    _load(a)
+    _load_orders(a)
     excel = _excel()
     helper = Helper(LocalServer(a.tenant), excel, {"orders": ORDERS})
     with use_clock(FixedClock(T0)):
@@ -95,7 +102,7 @@ def test_price_for_row_deleted_from_excel_stays_as_mismatch(
 ) -> None:
     """엑셀에서 지워진 확인 주문 줄에 넣은 단가: 앱엔 저장, 「엑셀에 줄 없음」으로 남는다(#97)."""
     a, _ = two_tenants
-    _load(a)
+    _load_orders(a)
     excel = FakeExcel({"주문장부": {1: {"A": "id"}}})
     helper = Helper(LocalServer(a.tenant), excel, {"orders": ORDERS})
     m = _paste(a, "[선우길] [오전 5:50] 상토 삼십포")
@@ -127,7 +134,7 @@ def test_price_for_row_deleted_from_excel_stays_as_mismatch(
 def test_price_keeps_update_only_on_open_change_write(two_tenants: tuple[Seat, Seat]) -> None:
     """열린 변경 일감의 줄을 새 단가로 갈아 끼워도 「있는 줄만」 표시는 남는다(#109)."""
     a, _ = two_tenants
-    _load(a)
+    _load_orders(a)
     _sheet(a, ("XL1", SHEET_ROW))
     m = _paste(a, "[박말순] [오전 9:00] 가축분퇴비 세포로 바꿔줘요")
     assert m.draft["kind"] == "change"
