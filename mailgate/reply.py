@@ -12,8 +12,10 @@ DB 없는 순수 함수다. 화면·웹훅·Outbox 처리기·주기 lookup 은 
 - `MARK_SENT` — 직접 보냄 표시.
 - `CUT` — 보내는 연결 메일함을 끊었다(대기 답장은 곧바로 실패, 이유 「연결 끊음」).
 
-다시 보내기의 예외 간선(`may_resend`): 서비스가 받지 않아 실패한 판(`rejected`)은 다시 보내지 않는다
-— 이유가 「연결 끊음」일 때만, **보내는 곳을 바꾼** 새 판으로 허용한다(같은 연결은 거부).
+다시 보내기의 예외 간선(`may_resend`): 서비스가 받지 않아 실패한 판(`rejected`)은 같은 주소로 다시
+보내지 않는다 — **주소를 고친** 새 판만 허용한다(반송처럼, 명세 #84 결정 2026-12-11). 이유가
+「연결 끊음」이면 주소 대신 **보내는 곳을 바꾼** 새 판으로 허용한다(같은 연결은 거부). 직접 보냄
+표시도 받지 않아 실패한 판에서 할 수 있다(어느 판에서 되는지는 부르는 쪽이 따진다).
 
 반송·수신 거부가 보냄 확인(`done`·lookup `sent`)보다 먼저 와도 된다: 보내는 중 → 반송, 그 뒤의
 보냄 확인은 그대로(오류 아님). 반송·수신 거부 뒤의 `unknown`(보냈는지 모름)도 반송이 더 확실하니
@@ -145,7 +147,7 @@ _EDGES: dict[Event, dict[ReplyState, ReplyState]] = {
     Looked("failed"): {_S.UNKNOWN: _S.FAILED},
     Looked("unknown"): {_S.UNKNOWN: _S.UNKNOWN},
     RESEND: {s: _S.QUEUED for s in (_S.FAILED, _S.UNKNOWN, *_BOUNCED_OR_COMPLAINED)},
-    MARK_SENT: {s: _S.SENT for s in (_S.UNKNOWN, *_BOUNCED_OR_COMPLAINED)},
+    MARK_SENT: {s: _S.SENT for s in (_S.FAILED, _S.UNKNOWN, *_BOUNCED_OR_COMPLAINED)},
     CUT: {_S.QUEUED: _S.FAILED},
 }
 
@@ -161,11 +163,13 @@ def reply_next(state: ReplyState, event: Event) -> ReplyState:
     return edges[state]
 
 
-def may_resend(state: ReplyState, *, rejected: bool, reason: str, same_outlet: bool) -> bool:
-    """다시 보내기를 받아들이나 — `RESEND` 간선이 있고, 서비스가 받지 않은 실패면
-    「연결 끊음」이면서 보내는 곳(길·연결)을 바꿨을 때만."""
+def may_resend(
+    state: ReplyState, *, rejected: bool, reason: str, same_outlet: bool, fixed: bool = False
+) -> bool:
+    """다시 보내기를 받아들이나 — `RESEND` 간선이 있고, 서비스가 받지 않은 실패면 「연결 끊음」은
+    보내는 곳(길·연결)을 바꿨을 때만, 그 밖은 받는 이 주소를 고쳤을(`fixed`) 때만."""
     if state not in _EDGES[RESEND]:
         return False
     if state is _S.FAILED and rejected:
-        return reason == CUT_REASON and not same_outlet
+        return not same_outlet if reason == CUT_REASON else fixed
     return True

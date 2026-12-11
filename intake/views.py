@@ -23,7 +23,6 @@ from connector.models import Job, Write
 from intake import ai, card_hooks, confirming, flows, mail_settings, report, services, shell
 from intake.config_flow import ConfigFlow
 from intake.models import FlowSettings, Handoff, MailHead, Message, Paste
-from mailgate.reply import CUT_REASON
 
 
 class PasteForm(forms.Form):
@@ -497,13 +496,12 @@ def _reply_reason(write: Write) -> str:
 def _reply_acts(write: Write, admin: bool) -> frozenset[str]:
     """답장 줄의 단추: `fix` 주소 고쳐 다시 보내기, `mark` 직접 보냄(표시), `resend` 같은 주소로
     다시 보내기, `sure` 「두 번 갈 수 있습니다」 확인 뒤 다시 보내기."""
-    status = write.status
-    if status in (Write.Status.BOUNCED, Write.Status.COMPLAINED):
-        return frozenset({"fix", "mark"})
-    if status == Write.Status.FAILED and (
-        not write.reply.rejected or write.reply.reason == CUT_REASON
-    ):
-        return frozenset({"resend"})
+    status, reply = write.status, write.reply
+    state = replies.state_of(write)
+    if replies.needs_fixed_address(state, rejected=reply.rejected, reason=reply.reason):
+        return frozenset({"fix", "mark"})  # 반송·수신 거부·서비스가 받지 않은 실패(#194)
+    if status == Write.Status.FAILED:
+        return frozenset({"resend"})  # 일시 실패·「연결 끊음」
     if status == Write.Status.UNKNOWN and admin and replies.decided(write):
         return frozenset({"mark", "sure"})
     return frozenset()

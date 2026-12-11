@@ -321,31 +321,34 @@ def resend(
 ) -> Write:
     """다시 보내기 — 늘 새 판(+1)·새 `Message-ID`·새 Outbox 행.
 
-    실패(일시)·알 수 없음은 같은 주소로, 반송·수신 거부는 고친 주소(`to`)로만. 서비스가 받지 않아
-    실패한 판(`rejected`)·막힌 주소는 거절. 알 수 없음은 24시간 뒤 관리자가 `sure` 로만.
+    실패(일시)·알 수 없음은 같은 주소로, 반송·수신 거부와 서비스가 받지 않아 실패한 판(`rejected`,
+    「연결 끊음」 빼고)은 고친 주소(`to`)로만(#194). 막힌 주소는 거절. 알 수 없음은 24시간 뒤
+    관리자가 `sure` 로만.
     """
     write = _open(message_id)
     reply, state = write.reply, state_of(write)
     now_out = outlet(write.message.paste.flow)
     same = (now_out["route"], now_out["connection_id"]) == (reply.route, reply.connection_id)
-    if not may_resend(state, rejected=reply.rejected, reason=reply.reason, same_outlet=same):
+    fixing = needs_fixed_address(state, rejected=reply.rejected, reason=reply.reason)
+    address = to.strip() if fixing else reply.to
+    if fixing and not is_address(address):
+        raise Refused("고친 받는 이 주소를 넣으세요.")
+    fixed = fixing and address.lower() != reply.to.lower()
+    if not may_resend(
+        state, rejected=reply.rejected, reason=reply.reason, same_outlet=same, fixed=fixed
+    ):
         if state is ReplyState.FAILED and reply.reason == CUT_REASON:
             raise Refused("끊은 연결로는 다시 보내지 않습니다. 보내는 곳을 바꾼 뒤 다시 보내세요.")
         if state is ReplyState.FAILED and reply.rejected:
-            raise Refused(f"메일 서비스가 받지 않아 다시 보내지 않습니다: {reply.reason}")
+            raise Refused(
+                f"메일 서비스가 받지 않은 주소입니다. 주소를 고쳐 보내세요: {reply.reason}"
+            )
         raise Refused("지금은 다시 보낼 수 없습니다.")
     if now_out["route"] == "customer" and not _connected(now_out["connection_id"]):
         raise Refused("보내는 곳 메일함 연결이 필요합니다. 메일함을 연결해 고른 뒤 다시 보내세요.")
-    if state is ReplyState.FAILED:
-        address = reply.to
-    elif state in (ReplyState.BOUNCED, ReplyState.COMPLAINED):
-        address = to.strip()
-        if not is_address(address):
-            raise Refused("고친 받는 이 주소를 넣으세요.")
-    elif state is ReplyState.UNKNOWN:
+    if state is ReplyState.UNKNOWN:
         _unknown_gate(write, admin=admin, sure=sure)
-        address = reply.to
-    else:
+    elif state not in (ReplyState.FAILED, ReplyState.BOUNCED, ReplyState.COMPLAINED):
         raise Refused("지금은 다시 보낼 수 없습니다.")
     if blocked(address) is not None:
         raise Refused(f"{address} 은(는) 반송·수신 거부로 막힌 주소입니다.")
@@ -368,13 +371,26 @@ def resend(
     return write
 
 
+def needs_fixed_address(state: ReplyState, *, rejected: bool, reason: str) -> bool:
+    """이 판은 주소를 고쳐서만 다시 보내나 — 반송·수신 거부, 서비스가 받지 않은 실패(「연결 끊음」
+    빼고). 화면의 [주소 고쳐 다시 보내기][직접 보냄]도 이것을 따른다(#194)."""
+    if state in (ReplyState.BOUNCED, ReplyState.COMPLAINED):
+        return True
+    return state is ReplyState.FAILED and rejected and reason != CUT_REASON
+
+
 @transaction.atomic
 def mark_sent(message_id: str, by: AbstractBaseUser, *, admin: bool = False) -> Write:
-    """「직접 보냄 표시」 — 반송·수신 거부는 누구나, 알 수 없음은 24시간 뒤 관리자만."""
+    """「직접 보냄 표시」 — 반송·수신 거부·서비스가 받지 않은 실패(#194)는 누구나, 알 수 없음은
+    24시간 뒤 관리자만."""
     write = _open(message_id)
     state = state_of(write)
+    reply = write.reply
     if state is ReplyState.UNKNOWN:
         _unknown_gate(write, admin=admin, sure=True)
+    elif state is ReplyState.FAILED:
+        if not needs_fixed_address(state, rejected=reply.rejected, reason=reply.reason):
+            raise Refused("지금은 직접 보냄으로 표시할 수 없습니다.")
     elif state not in (ReplyState.BOUNCED, ReplyState.COMPLAINED):
         raise Refused("지금은 직접 보냄으로 표시할 수 없습니다.")
     _apply(write, MARK_SENT)

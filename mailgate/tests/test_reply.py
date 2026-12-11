@@ -51,7 +51,7 @@ TABLE: dict[Event, tuple[ReplyState | None, ...]] = {
     Looked("failed"): (None, None, None, None, F, None, None),
     Looked("unknown"): (None, None, None, None, U, None, None),
     RESEND: (None, None, None, Q, Q, Q, Q),
-    MARK_SENT: (None, None, None, None, ST, ST, ST),
+    MARK_SENT: (None, None, None, ST, ST, ST, ST),  # 실패는 받지 않은 판만(부르는 쪽, #194)
     CUT: (F, None, None, None, None, None, None),  # 보내는 중이면 처리기가 「연결 끊음」으로 끝낸다
 }
 
@@ -79,25 +79,29 @@ def test_bounce_before_sent_confirmation(kind: DeliveryKind, confirm: Event) -> 
     assert reply_next(state, confirm) is state is (B if kind == "bounce" else C)
 
 
-# 예외 간선: (상태, rejected, 이유, 같은 보내는 곳) → 다시 보내기를 받아들이나.
+# 예외 간선: (상태, rejected, 이유, 같은 보내는 곳, 주소 고침) → 다시 보내기를 받아들이나.
+DENIED = "공급자가 요청을 거부했다(HTTP 403)"
 RESEND_TABLE = [
-    (F, False, LOST, True, True),  # 「연결 끊김」 8번째 실패 — 다시 연결 뒤 같은 연결로 다시
-    (F, False, "", True, True),
-    (F, True, "공급자가 요청을 거부했다(HTTP 403)", False, False),  # 받지 않음 — 어디로도 아니
-    (F, True, CUT_REASON, True, False),  # 끊은 연결 그대로는 거부
-    (F, True, CUT_REASON, False, True),  # 보내는 곳을 바꿨으면 허용
-    (U, False, "", True, True),
-    (B, False, "반송", True, True),
-    (Q, False, "", True, False),
-    (SG, False, "", True, False),
-    (ST, False, "", True, False),
+    (F, False, LOST, True, False, True),  # 「연결 끊김」 8번째 실패 — 다시 연결 뒤 같은 연결로 다시
+    (F, False, "", True, False, True),
+    (F, True, DENIED, True, False, False),  # 받지 않음 — 같은 주소로는 아니다
+    (F, True, DENIED, False, False, False),  # 보내는 곳만 바꿔도 아니다
+    (F, True, DENIED, True, True, True),  # 주소를 고쳤으면 허용(#194)
+    (F, True, CUT_REASON, True, False, False),  # 끊은 연결 그대로는 거부
+    (F, True, CUT_REASON, False, False, True),  # 보내는 곳을 바꿨으면 허용
+    (U, False, "", True, False, True),
+    (B, False, "반송", True, False, True),
+    (Q, False, "", True, False, False),
+    (SG, False, "", True, False, False),
+    (ST, False, "", True, False, False),
 ]
 
 
-@pytest.mark.parametrize(("state", "rejected", "reason", "same", "want"), RESEND_TABLE)
+@pytest.mark.parametrize(("state", "rejected", "reason", "same", "fixed", "want"), RESEND_TABLE)
 def test_resend_exception_edge(
-    state: ReplyState, rejected: bool, reason: str, same: bool, want: bool
+    state: ReplyState, rejected: bool, reason: str, same: bool, fixed: bool, want: bool
 ) -> None:
-    assert may_resend(state, rejected=rejected, reason=reason, same_outlet=same) is want
+    got = may_resend(state, rejected=rejected, reason=reason, same_outlet=same, fixed=fixed)
+    assert got is want
     if want:
         assert reply_next(state, RESEND) is Q
