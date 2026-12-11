@@ -136,7 +136,7 @@ def test_scenario_1_connect_outlook_and_gmail(admin: Seat, fakes: FakeProviders)
     assert "받기는 권한을 더해야 합니다" not in body and "받기 권한 더하기</button>" not in body
     assert line(admin, CS.mail).scopes  # 키트 줄에 허락 범위
     body = admin.client.get(admin.url(PAGE)).content.decode()
-    assert "data-focus" not in body  # 결과는 한 번만
+    assert " data-focus" not in body  # 결과는 한 번만
 
 
 def test_scenario_1_2_failures_say_why(admin: Seat, fakes: FakeProviders) -> None:
@@ -326,7 +326,7 @@ def test_save_error_focuses_the_first_wrong_mailbox_field(
     for extra, focused in cases:
         body = admin.client.post(admin.url(FLOW), post | extra).content.decode()
         assert focused in body, extra
-        assert body.count("data-focus") == 1 and body.count('role="alert"') == 1, extra
+        assert body.count(" data-focus") == 1 and body.count('role="alert"') == 1, extra
 
 
 def test_mailbox_route_folder_shows_up_front_and_survives_route_round_trip(

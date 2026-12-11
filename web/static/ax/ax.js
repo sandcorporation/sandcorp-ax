@@ -8,7 +8,7 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
-// 동작 뒤 초점은 web/base.html 끝의 인라인 스크립트가 옮긴다 — 이 파일은 늦게 올 수 있다(#202).
+// 동작 뒤 초점은 web/base.html 끝의 인라인 스크립트가 옮긴다 — 이 파일은 늦게 올 수 있다(이슈 202).
 
 // 처리를 바꾸면 그 처리에만 쓰는 칸(data-kinds)을 바로 보이거나 숨긴다.
 document.addEventListener("change", (event) => {
