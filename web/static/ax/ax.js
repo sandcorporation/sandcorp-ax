@@ -159,3 +159,40 @@ document.addEventListener("change", (event) => {
   note.textContent = view.hint;
   box.querySelector("[data-truncated]").hidden = !view.truncated;
 });
+
+// 장부 칸 맞추기: 종류를 바꾸면 그 시트의 모형 칸 후보를 바꾸고 고른 것을 비운다. 모형 칸을 고르면
+// 출처가 「관리자」가 된다. 머리 줄 번호를 바꾸면 그 시트를 다시 읽게 한다(고른 것·초점은 그대로).
+function ledgerSource(select) {
+  const badge = select.closest("li").querySelector("[data-source]");
+  badge.className = "sc-badge sc-badge--success";
+  badge.textContent = "관리자";
+  badge.hidden = !select.value;
+  select.removeAttribute("aria-invalid");
+}
+
+document.addEventListener("change", async (event) => {
+  const input = event.target;
+  const form = input.form;
+  if (!form || !form.hasAttribute("data-ledger-map")) return;
+  const sheet = input.closest("[data-sheet]");
+  if (input.hasAttribute("data-kind")) {
+    const fields = JSON.parse(document.getElementById("lm-model").textContent)[input.value] || [];
+    for (const select of sheet.querySelectorAll("[data-field]")) {
+      select.replaceChildren(new Option("맞추지 않음", ""), ...fields.map(([name, label]) => new Option(label, name)));
+      ledgerSource(select);
+    }
+    sheet.querySelector("[data-rows]").hidden = !input.value;
+    sheet.querySelector("[data-row]").disabled = !input.value;
+    sheet.querySelector("[data-id]").disabled = !input.value;
+  } else if (input.hasAttribute("data-field")) {
+    ledgerSource(input);
+  } else if (input.hasAttribute("data-row") && input.value && input.value !== input.dataset.row) {
+    const body = new FormData(form);
+    body.set("action", "reread");
+    const response = await fetch(window.location.href, { method: "POST", body, headers: { Accept: "application/json" } });
+    if (!response.ok) return;
+    const result = await response.json();
+    form.querySelector("[data-reading]").textContent = result.errors.join(" ") || result.status;
+    if (!result.errors.length) sheet.querySelector("[data-read-at]").textContent = "다시 읽는 중";
+  }
+});

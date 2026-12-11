@@ -180,7 +180,7 @@ def queue(paste: Paste, principal: Principal) -> Outbox | None:
     return outbox.enqueue(TOPIC, payload, idempotency_key=paste.pk, max_attempts=ATTEMPTS)
 
 
-def _principal(data: dict[str, Any]) -> Principal:
+def principal_from(data: dict[str, Any]) -> Principal:
     return Principal(**{**data, "scopes": frozenset(data.get("scopes", []))})
 
 
@@ -190,7 +190,7 @@ class SuggestHandler:
     def send(self, row: Outbox) -> None:
         paste = Paste.objects.filter(pk=row.payload["paste"]).first()
         if paste is not None:
-            suggest(paste, _principal(row.payload["principal"]))
+            suggest(paste, principal_from(row.payload["principal"]))
             ready(paste)
 
     def lookup(self, row: Outbox) -> outbox.Seen:

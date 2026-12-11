@@ -29,7 +29,7 @@ from intake.money import monthly_limit
 
 HELPER_STALE = timedelta(minutes=2)  # 도우미는 5초마다 온다 — 2분 안 오면 꺼짐
 NOTICE_KEY = "ax_notice"
-ADMIN_TABS = ("settings", "flow_settings", "mailbox", "report")
+ADMIN_TABS = ("settings", "flow_settings", "mailbox", "ledger_map", "report")
 
 
 @dataclass(frozen=True)
@@ -231,6 +231,9 @@ def _nav(
         )
         admin.append(
             NavItem("mailbox", "메일 연결", url("intake:mailbox"), mark="mail" if cut else "")
+        )
+        admin.append(
+            NavItem("ledger_map", "장부 칸 맞추기", url("intake:ledger_map"), icon="writes")
         )
     if can(request, "member.manage"):
         admin.append(NavItem("report", "보고서", url("intake:report")))

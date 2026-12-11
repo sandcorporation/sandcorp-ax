@@ -223,3 +223,23 @@ a.sc-chip.ax-seg-opt{text-decoration:none}
 .mb-fields>.sc-panel-title{margin:0}
 .mb-inlet{display:flex;flex-direction:column;gap:var(--space-3)}
 .mb-inlet[hidden]{display:none}
+/* 장부 칸 맞추기: 열 한 줄 = 장부 머리·모형 칸·출처, 좁으면 칸마다 한 덩이 */
+.lm-version{margin:var(--space-1) 0 0}
+.lm-note{margin-top:var(--space-3)}
+.lm-errors{margin:var(--space-1) 0 0;padding-left:1.2em}
+.lm-status{margin:var(--space-3) 0 0}
+.lm-status:empty{display:none}
+.lm-sheet{margin-top:var(--space-4)}
+.lm-head{display:flex;flex-direction:row;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:var(--space-2)}
+.lm-head .sc-panel-title{margin:0;overflow-wrap:anywhere;min-width:0}
+.lm-picks{display:flex;flex-direction:row;flex-wrap:wrap;gap:var(--space-3);align-items:flex-end}
+.lm-picks>.sc-field{flex:1 1 160px;min-width:0}
+.lm-rows{list-style:none;margin:0}
+.lm-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) 6rem;gap:var(--space-3);align-items:end;padding:var(--space-3) 0;border-bottom:1px solid var(--color-line)}
+.lm-row:last-child{border-bottom:0}
+.lm-cell{display:flex;flex-direction:column;gap:var(--space-1);min-width:0}
+.lm-cell .sc-select{width:100%}
+.lm-name{overflow-wrap:anywhere}
+.lm-cell:has(>span>[data-source][hidden]){visibility:hidden}
+.lm-foot{margin-top:var(--space-4)}
+@media (max-width:720px){.lm-row{grid-template-columns:minmax(0,1fr)}.lm-cell:has(>span>[data-source][hidden]){display:none}}

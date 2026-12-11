@@ -259,6 +259,7 @@ SANDCORP_KIT: dict[str, Any] = {
         "ROUTES": {
             "orders.fill": [f"anthropic:{_AI_MODEL}"],
             "intake.config_fill": [f"anthropic:{_AI_MODEL}"],
+            "intake.map_fill": [f"anthropic:{_AI_MODEL}"],
         },
         "MAX_TOKENS": 1024,
     },

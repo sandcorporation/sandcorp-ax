@@ -70,7 +70,11 @@ SANDCORP_KIT = {
     },
     "AI": {
         **SANDCORP_KIT["AI"],
-        "ROUTES": {"orders.fill": ["fake:test-model"], "intake.config_fill": ["fake:test-model"]},
+        "ROUTES": {
+            "orders.fill": ["fake:test-model"],
+            "intake.config_fill": ["fake:test-model"],
+            "intake.map_fill": ["fake:test-model"],
+        },
     },
     "USAGE": {"PRICES": {"fake:test-model": {"input": "1", "output": "1", "cached": "1"}}},
 }

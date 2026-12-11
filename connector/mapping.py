@@ -1,5 +1,9 @@
-"""장부 맞춤(`SheetBinding`·`ColumnMap`): 확인된 것 읽기(도우미가 받는 꼴 포함)와,
-도우미 설정의 `sheets` 옮기기."""
+"""장부 맞춤(`SheetBinding`·`ColumnMap`): 확인된 것 읽기(도우미가 받는 꼴 포함), AI 제안 담기,
+관리자의 확인, 도우미 설정의 `sheets` 옮기기.
+
+판이 0인 `SheetBinding` 과 `confirmed_at` 이 없는 `ColumnMap` 은 제안이다 — 화면의 고르기 상자를
+미리 채울 뿐 맞춤이 아니다.
+"""
 
 from __future__ import annotations
 
@@ -8,13 +12,14 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TypedDict
 
+from django.contrib.auth.models import User
 from django.db import transaction
 from django.db.models import Max
 from sandcorp_kit.core.clock import now
 
-from axhelper.excel import SheetMap
-from connector.common_model import FIELDS
-from connector.models import ColumnMap, SheetBinding
+from axhelper.excel import SheetMap, col_index
+from connector.common_model import FIELDS, KINDS
+from connector.models import ColumnMap, SheetBinding, SheetHeader
 
 _COLUMN = re.compile(r"[A-Z]{1,3}")
 
@@ -55,6 +60,186 @@ def sheets() -> dict[str, MappedSheet]:
     }
 
 
+def column_letter(index: int) -> str:
+    """0부터 세는 열 번호 → 열 글자."""
+    letters = ""
+    n = index + 1
+    while n:
+        n, rest = divmod(n - 1, 26)
+        letters = chr(ord("A") + rest) + letters
+    return letters
+
+
+def header_text(header: SheetHeader, column: str) -> str:
+    """읽은 머리 줄에서 그 열의 글. 없으면 빈 글."""
+    i = col_index(column) - 1
+    return str(header.values[i]) if i < len(header.values) else ""
+
+
+def headed_columns(header: SheetHeader) -> list[str]:
+    """머리 글이 있는 열들, 왼쪽부터."""
+    return [column_letter(i) for i, text in enumerate(header.values) if str(text).strip()]
+
+
+@transaction.atomic
+def drop_stale_proposals(headers: Mapping[str, SheetHeader]) -> None:
+    """읽은 머리 줄(탭 → 머리 줄)과 어긋난 제안(탭이 없거나 머리 줄 번호·글이 바뀜)을 지운다."""
+    for binding in SheetBinding.objects.filter(kind__in=KINDS, version=0):
+        header = headers.get(binding.tab)
+        maps = ColumnMap.objects.filter(kind=binding.kind, confirmed_at__isnull=True)
+        if (
+            header is None
+            or header.header_row != binding.header_row
+            or any(m.header != header_text(header, m.column) for m in maps)
+        ):
+            maps.delete()
+            binding.delete()
+    for binding in SheetBinding.objects.filter(kind__in=KINDS, version__gt=0):
+        header = headers.get(binding.tab)
+        if header is None:
+            continue
+        for m in ColumnMap.objects.filter(kind=binding.kind, confirmed_at__isnull=True):
+            if m.header != header_text(header, m.column):
+                m.delete()
+
+
+def proposed() -> bool:
+    """확인 전 제안이 남아 있는가."""
+    return (
+        SheetBinding.objects.filter(kind__in=KINDS, version=0).exists()
+        or ColumnMap.objects.filter(kind__in=KINDS, confirmed_at__isnull=True).exists()
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class Wanted:
+    """제안을 구할 탭 하나. `kind` 가 있으면 이미 확인한 맞춤의 빈 열만 구한다."""
+
+    header: SheetHeader
+    columns: tuple[str, ...]  # 열 글자
+    kind: str = ""
+
+
+def wanted(headers: Mapping[str, SheetHeader]) -> list[Wanted]:
+    """맞춤도 제안도 없는 탭과, 확인한 맞춤에서 아직 한 번도 고르지 않은 열이 있는 탭."""
+    bindings = list(SheetBinding.objects.all())
+    taken = {b.kind for b in bindings}
+    out: list[Wanted] = []
+    for tab, header in headers.items():
+        here = [b for b in bindings if b.tab == tab]
+        if not here:
+            columns = headed_columns(header)
+            if columns and not taken >= set(KINDS):
+                out.append(Wanted(header, tuple(columns)))
+            continue
+        for b in here:
+            if b.kind not in KINDS or b.version == 0 or b.header_row != header.header_row:
+                continue
+            maps = ColumnMap.objects.filter(kind=b.kind)
+            used = {m.column for m in maps} | {b.id_col}
+            columns = [c for c in headed_columns(header) if c not in used]
+            if columns and {f.name for f in FIELDS[b.kind]} - {m.model_field for m in maps}:
+                out.append(Wanted(header, tuple(columns), b.kind))
+    return out
+
+
+@transaction.atomic
+def propose(target: Wanted, kind: str, id_col: str, fields: Mapping[str, str]) -> int:
+    """AI 의 답(`fields` 는 열 글자 → 모형 칸)을 제안으로 담는다. 담은 칸 수를 돌려준다.
+
+    모형에 없는 종류·칸, 구하지 않은 열, 이미 쓰인 종류·칸은 버린다.
+    """
+    header = target.header
+    if kind not in KINDS or (target.kind and kind != target.kind):
+        return 0
+    if not target.kind:
+        if SheetBinding.objects.filter(kind=kind).exists():
+            return 0
+        if ColumnMap.objects.filter(kind=kind).exists():
+            return 0
+        SheetBinding.objects.create(
+            kind=kind,
+            tab=header.tab,
+            id_col=id_col if id_col in target.columns else "",
+            header_row=header.header_row,
+        )
+    known = {f.name for f in FIELDS[kind]}
+    used = set(ColumnMap.objects.filter(kind=kind).values_list("model_field", flat=True))
+    added = 0
+    for column, name in fields.items():
+        if column not in target.columns or name not in known or name in used:
+            continue
+        if not target.kind and column == id_col:
+            continue
+        ColumnMap.objects.create(
+            kind=kind,
+            column=column,
+            header=header_text(header, column),
+            model_field=name,
+            source=ColumnMap.Source.AI,
+        )
+        used.add(name)
+        added += 1
+    return added
+
+
+@dataclass(frozen=True, slots=True)
+class Column:
+    column: str
+    header: str
+    model_field: str  # 빈 글이면 맞추지 않음
+
+
+@dataclass(frozen=True, slots=True)
+class Choice:
+    """관리자가 화면에서 고른 탭 하나의 맞춤."""
+
+    tab: str
+    kind: str
+    header_row: int
+    id_col: str
+    columns: tuple[Column, ...]
+
+
+@transaction.atomic
+def confirm(choices: list[Choice], shown: set[str], user: User) -> int:
+    """고른 것을 확인된 맞춤으로 두고 판을 올린다. 새 판을 돌려준다.
+
+    화면에 보인 탭(`shown`)에 있었지만 이번에 고르지 않은 종류의 맞춤·제안은 지운다.
+    값 검사는 부르는 쪽이 한다. 고른 값이 담겨 있던 것과 같으면 출처를 그대로 둔다.
+    """
+    next_version, at = version() + 1, now()
+    kinds = {c.kind for c in choices}
+    gone = SheetBinding.objects.filter(kind__in=set(KINDS) - kinds, tab__in=shown)
+    ColumnMap.objects.filter(kind__in=list(gone.values_list("kind", flat=True))).delete()
+    gone.delete()
+    for choice in choices:
+        before = {
+            (m.column, m.model_field): m.source for m in ColumnMap.objects.filter(kind=choice.kind)
+        }
+        SheetBinding.objects.update_or_create(
+            kind=choice.kind,
+            defaults={
+                "tab": choice.tab,
+                "id_col": choice.id_col,
+                "header_row": choice.header_row,
+                "version": next_version,
+            },
+        )
+        ColumnMap.objects.filter(kind=choice.kind).delete()
+        for c in choice.columns:
+            ColumnMap.objects.create(
+                kind=choice.kind,
+                column=c.column,
+                header=c.header,
+                model_field=c.model_field,
+                source=before.get((c.column, c.model_field), ColumnMap.Source.ADMIN),
+                confirmed_by=user,
+                confirmed_at=at,
+            )
+    return next_version
+
+
 @dataclass(frozen=True, slots=True)
 class Imported:
     added: list[str] = field(default_factory=list)  # 옮긴 종류
@@ -71,7 +256,8 @@ def _letter(kind: str, raw: str) -> str:
 
 @transaction.atomic
 def import_sheets(sheets: Mapping[str, SheetMap]) -> Imported:
-    """도우미 설정의 `sheets` 를 확인된 맞춤(출처 「이전」)으로. 맞춤이 있는 종류는 덮지 않는다.
+    """도우미 설정의 `sheets` 를 확인된 맞춤(출처 「이전」)으로. 확인된 맞춤이 있는 종류는 덮지
+    않고, 제안만 있는 종류는 제안을 지우고 옮긴다.
 
     공용 모형 종류는 모형에 있는 칸만 옮기고, 그 밖(DB 업무)은 칸을 그대로 옮긴다.
     잘못된 값이면 `ValueError` — 아무것도 남기지 않는다.
@@ -80,11 +266,13 @@ def import_sheets(sheets: Mapping[str, SheetMap]) -> Imported:
     next_version, at = version() + 1, now()
     for kind, sheet in sheets.items():
         if (
-            SheetBinding.objects.filter(kind=kind).exists()
-            or ColumnMap.objects.filter(kind=kind).exists()
+            SheetBinding.objects.filter(kind=kind, version__gt=0).exists()
+            or ColumnMap.objects.filter(kind=kind, confirmed_at__isnull=False).exists()
         ):
             result.kept.append(kind)
             continue
+        SheetBinding.objects.filter(kind=kind).delete()
+        ColumnMap.objects.filter(kind=kind).delete()
         if len(kind) > 32 or not sheet.tab or len(sheet.tab) > 100:
             raise ValueError(f"{kind}: 종류 키는 32자, 탭 이름은 1~100자")
         known = {f.name for f in FIELDS[kind]} if kind in FIELDS else None
