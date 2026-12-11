@@ -21,7 +21,7 @@ from sandcorp_kit.mailbox.models import MailConnection
 from sandcorp_kit.perm.check import Allowed, check, current_principal
 from sandcorp_kit.usage.models import UsageLimit
 
-from connector import snapshots, writes
+from connector import replies, snapshots, writes
 from connector.models import Helper, Write
 from intake import flows, report, slack_link
 from intake.models import FlowSettings, LedgerEntry, Message
@@ -212,9 +212,12 @@ def mail_cut() -> bool:
 
 
 def mail_cut_stops_work() -> bool:
-    """켜진 업무가 끊긴 연결을 실제로 쓴다(#208)."""
-    ids = _cut_connections().values_list("pk", flat=True)
-    return FlowSettings.using_mailbox(ids).filter(enabled=True).exists()
+    """켜진 업무가 끊긴 연결을 실제로 쓰거나, 그 연결로 나갈 대기 답장이 남아 있다(#208,
+    #148-44 — 업무를 우리 발송으로 바꿨어도 옛 연결의 대기 답장은 다시 연결될 때까지 안 나간다)."""
+    ids = list(_cut_connections().values_list("pk", flat=True))
+    return FlowSettings.using_mailbox(ids).filter(enabled=True).exists() or any(
+        replies.waiting(i).exists() for i in ids
+    )
 
 
 def _nav(
@@ -345,6 +348,9 @@ def context(request: HttpRequest, tab: str, title: str = "") -> dict[str, Any]:
             if cut and can(request, "flow.manage")
             else ""
         ),
-        "mail_cut": cut and (can(request, "flow.manage") or mail_cut_stops_work()),
+        # 메일 연결 화면은 끊김을 카드가 말한다 — 같은 화면을 가리키는 띠를 또 두지 않는다(#148-36)
+        "mail_cut": cut
+        and tab != "mailbox"
+        and (can(request, "flow.manage") or mail_cut_stops_work()),
         "toast": request.session.pop(NOTICE_KEY, None),
     }

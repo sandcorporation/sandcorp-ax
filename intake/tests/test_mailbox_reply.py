@@ -339,7 +339,7 @@ def test_waiting_replies_counted_on_card_cut_dialog_and_alert(
 
     def counted() -> tuple[str, str]:
         with with_tenant(admin.tenant):
-            body = mailbox_alert._body(admin.tenant, line, "invalid_grant")
+            body = mailbox_alert._body(admin.tenant, line, "invalid_grant", fix=True, see=True)
         return admin.client.get(admin.url(PAGE)).content.decode(), body
 
     page, body = counted()  # 0통
@@ -352,7 +352,7 @@ def test_waiting_replies_counted_on_card_cut_dialog_and_alert(
     link = f'<a class="ax-link" href="{writes}"><span>{one}</span></a>'
     assert f"<p>{link}은 보내지 않고 실패로 남깁니다.</p>" in page
     assert "대기 답장 1통을 보내지 않습니다." in body
-    assert f"답장 상태: https://ax.example.test{writes}" in body
+    assert f": https://ax.example.test{writes}" in body and "답장 상태 · " in body
 
     _put(fakes, message_id="<q2@example.com>")
     assert _poll(admin).cases == 1

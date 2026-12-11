@@ -28,7 +28,7 @@ from accounts.testing import Seat, seat
 from connector.models import ReplyMail, Write
 from intake import mail_in, mail_settings, mailbox_in, mailbox_link
 from intake.mailbox_in import Polled
-from intake.models import FlowDef, FlowSettings, MailHead, Message
+from intake.models import FlowDef, FlowSettings, MailboxAlert, MailHead, Message
 from intake.tests.mailbox_kit import ASK, HELP, INBOX, PAGE, SALES
 from mailgate import inbound
 from mailgate.models import BlockedAddress, FilteredMail
@@ -311,6 +311,26 @@ def test_scenario_12_gap_refills_seven_days_and_warns(admin: Seat, fakes: FakePr
         assert mailbox_link.find(line.pk).gap_days == 8  # type: ignore[union-attr]
     body = admin.client.get(admin.url(PAGE)).content.decode()
     assert "8일 끊겨 일부 메일을 못 받았을 수 있습니다" in body
+
+
+def test_gap_days_ignore_a_break_older_than_the_last_receive(
+    admin: Seat, fakes: FakeProviders
+) -> None:
+    """옛 끊김 기록(다시 연결해 그 뒤에 받았다)은 다음 틈의 날수에 넣지 않는다(#148-38)."""
+    line = _linked(admin, fakes)
+    _flow(admin, line)
+    _poll(admin)
+    with with_tenant(admin.tenant):
+        MailboxAlert.objects.create(
+            connection_id=line.pk, reason="invalid_grant", at=T0 - timedelta(days=40), mailed=True
+        )
+    _tick(86400)
+    _poll(admin)  # 옛 끊김 뒤에도 받았다
+    _tick(8 * 86400)
+    fakes.expire_delta("help", ASK)
+    _poll(admin)
+    with with_tenant(admin.tenant):
+        assert mailbox_link.find(line.pk).gap_days == 8  # type: ignore[union-attr]
 
 
 def test_gap_days_match_broken_card_days_before_and_after_reconnect(

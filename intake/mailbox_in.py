@@ -140,7 +140,9 @@ def _poll_folder(
         page = service.delta(line, folder)
         if page.truncated:
             # 끊김 카드와 같은 시작점(끊긴 때)·같은 셈 — 끊긴 줄이 없으면 마지막 받기
-            start = broke_at(line.pk) or last_ok
+            broke = broke_at(line.pk)
+            # 마지막 받기 뒤 끊김만 센다 — 다시 연결해 받은 뒤의 옛 기록은 뺀다(#148-38)
+            start = broke if broke and (last_ok is None or broke > last_ok) else last_ok
             state.gap_days, state.gap_at = days_down(start, now()), now()
             state.save(update_fields=["gap_days", "gap_at"])
         for head in page.items:

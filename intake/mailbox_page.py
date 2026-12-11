@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from django.db import transaction
+from django.db.models import Count
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect
 from django.shortcuts import render
 from django.urls import reverse
@@ -90,42 +91,81 @@ def reason(c: Connection) -> str:
 
 
 @dataclass(frozen=True)
+class Link:
+    """대기 답장이 있는 업무 하나 — 이름·그 업무의 대기 수·그 업무 답장 상태 화면."""
+
+    name: str
+    count: int
+    url: str
+
+
+@dataclass(frozen=True)
 class Waiting:
-    """그 연결로 나갈 대기 답장 수와 그 답장 상태 화면(`url`, 볼 권한이 없으면 빈 글)."""
+    """그 연결로 나갈 대기 답장 수와 업무마다의 답장 상태 화면(`links`, 권한 없으면 빔)."""
 
     count: int = 0
-    url: str = ""
+    links: tuple[Link, ...] = ()
+
+    @property
+    def url(self) -> str:
+        """대기 답장이 한 업무에만 있을 때 그 화면(여럿이면 빈 글 — `links` 로 업무마다)."""
+        return self.links[0].url if len(self.links) == 1 else ""
 
 
 def waiting(connection_id: str, *, can_see: bool = True) -> Waiting:
-    """대기 답장(`replies.waiting` — 끊기·다시 연결과 같은 줄)의 수. 링크는 첫 줄 업무의
-    답장 상태 화면."""
+    """대기 답장(`replies.waiting` — 끊기·다시 연결과 같은 줄)의 수. 볼 수 있는 사람에게는 대기가
+    있는 업무마다 그 업무의 답장 상태 화면 링크(#148-42)."""
     rows = replies.waiting(connection_id)
     count = rows.count()
-    flow = rows.values_list("write__message__paste__flow", flat=True).first() if count else ""
-    if not (flow and can_see):
+    if not (count and can_see):
         return Waiting(count)
-    slug = current_tenant().slug
-    return Waiting(count, reverse("intake:flow_writes", kwargs={"slug": slug, "flow": flow}))
-
-
-def uses(connection_id: str) -> list[str]:
-    """그 연결을 쓰는 업무(「견적 문의 (받기·보내기) · 꺼짐」)."""
+    per = (
+        rows.order_by()
+        .values_list("write__message__paste__flow")
+        .annotate(n=Count("pk"))
+        .order_by("write__message__paste__flow")
+    )
     names = dict(FlowDef.objects.values_list("key", "name"))
+    slug = current_tenant().slug
+    return Waiting(
+        count,
+        tuple(
+            Link(
+                names.get(flow, flow),
+                n,
+                reverse("intake:flow_writes", kwargs={"slug": slug, "flow": flow}),
+            )
+            for flow, n in per
+            if flow
+        ),
+    )
+
+
+@dataclass(frozen=True)
+class Use:
+    """연결을 쓰는 업무 하나 — 「견적 문의 (받기·보내기) · 꺼짐」과 그 업무의 흐름 설정 자리."""
+
+    text: str
+    url: str
+
+
+def uses(connection_id: str) -> list[Use]:
+    """그 연결을 쓰는 업무. 이 화면을 보면(`flow.manage`) 흐름 설정도 열 수 있다(#148-24)."""
+    names = dict(FlowDef.objects.values_list("key", "name"))
+    base = reverse("intake:flow_settings", kwargs={"slug": current_tenant().slug})
     found = []
     for s in FlowSettings.using_mailbox([connection_id]).order_by("flow"):
         parts = [w for w, on in (("받기", s.mail_route == "mailbox"),
                                  ("보내기", s.reply_route == "customer")) if on]  # fmt: skip
-        found.append(
-            f"{names.get(s.flow, s.flow)} ({'·'.join(parts)}){'' if s.enabled else ' · 꺼짐'}"
-        )
+        text = f"{names.get(s.flow, s.flow)} ({'·'.join(parts)}){'' if s.enabled else ' · 꺼짐'}"
+        found.append(Use(text, f"{base}#ml-{s.flow}-h"))
     return found
 
 
 @dataclass(frozen=True)
 class Card:
     c: Connection
-    uses: list[str]
+    uses: list[Use]
     effects: list[Effect] = field(default_factory=list)  # 끊으면 생길 일(`plan`)
     waiting: Waiting = field(default_factory=Waiting)
 
