@@ -19,6 +19,19 @@ from orders import parser, reference
 PURPOSE = "orders.fill"
 PARTY = "party"  # 장부에 없을 수 있는 주문처의 칸
 
+THINKING = "off"
+ANSWER_TOKENS = 512
+"""주문 채우기의 출력 한도(#259). 짧은 JSON 추출이라 생각을 끈다(`THINKING`).
+
+- 실제 답(claude-haiku-5-5, 주문처 칸 하나)은 485 출력 토큰 중 생각 327·답 158 — 생각을 끄면
+  158 이고, 칸이 늘어도 줄마다 수십 토큰이라 512 면 세 배 넘게 남는다.
+- 생각을 끈 호출이라 키트 `AI["THINKING_RESERVE"]` 는 더해지지 않는다(켜면 512 + 그 값이 나간다).
+- 키트 `AI["MAX_TOKENS"]`(1024)는 판 params 에 `max_tokens` 가 없을 때만 쓰는 기본값이라
+  닿지 않는다.
+- 판은 첫 호출 때 DB 에 저장되어(`orders.fill@1`) 코드의 params 를 바꿔도 이미 있는 테넌트에는
+  닿지 않는다. 그래서 `THINKING` 은 부를 때(`AiAsk.thinking`) 넘기고, 512 는 그 판과 같은 값이다.
+"""
+
 prompts.default_prompt(
     PURPOSE,
     system=(
@@ -27,7 +40,7 @@ prompts.default_prompt(
         "이름·전화·주소를 옮기고, 그렇게 본 근거를 evidence 에 짧은 문장으로 쓴다."
     ),
     template=("메시지:\n{{ text }}\n\n{{ lists }}채울 칸:\n{{ blanks }}"),
-    params={"max_tokens": 512},
+    params={"max_tokens": ANSWER_TOKENS, "thinking": THINKING},
     output_schema={
         "type": "object",
         "properties": {
@@ -85,8 +98,9 @@ def _blank_text(draft: parser.Draft, wanted: list[str]) -> str:
             rows.append("- 주문처(party): 메시지에 적힌 이름·전화·주소와 근거")
             continue
         what, _, index = name.partition(":")
-        raw = draft.lines[int(index)].raw
-        rows.append(f"- {index}줄 {'품목' if what == 'item' else '수량'}: {raw}")
+        line = draft.lines[int(index)]
+        said = line.item if what == "item" and line.item else line.raw
+        rows.append(f"- {index}줄 {'품목' if what == 'item' else '수량'}: {said}")
     return "\n".join(rows)
 
 
@@ -200,7 +214,7 @@ def shortlist(ref: parser.Reference, draft: parser.Draft, wanted: list[str]) -> 
         if what != "item":
             continue
         line = draft.lines[int(index)]
-        query = _grams(line.raw)
+        query = _grams(line.item or line.raw)
         scored = ((_score((p.name, *p.aliases), query), p.code) for p in ref.products)
         known = [code for code in line.item_cands if ref.product(code)]
         found = list(dict.fromkeys([*known, *_top(scored, PRODUCT_LIMIT)]))[:PRODUCT_LIMIT]
@@ -250,4 +264,4 @@ def ask(draft: parser.Draft, skip: Iterable[str]) -> AiAsk | None:
     wanted = _answerable(wanted, short) + ([PARTY] if party else [])
     if not wanted:
         return None
-    return AiAsk(PURPOSE, _variables(ref, draft, wanted, short), wanted)
+    return AiAsk(PURPOSE, _variables(ref, draft, wanted, short), wanted, THINKING)
