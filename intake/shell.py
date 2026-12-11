@@ -246,6 +246,8 @@ def _nav(
             own.append(
                 NavItem("review", flow.review.label, url(flow.review.url), flow.review_count())
             )
+        if flow.directory:
+            own.append(NavItem("directory", flow.directory.label, url(flow.directory.url)))
         if own:
             groups.append(NavGroup(flow.label, own))
     admin = []

@@ -160,8 +160,9 @@ def test_old_handoff_loses_customer_and_text_line_and_state_stay(desk: tuple[Sea
     with with_tenant(a.tenant):
         h = Handoff.objects.create(
             message=write.message, at=T0, to="배송", customer="홍길동", text="상토 3포 보내 주세요",
-            reason="배송 문의", done_at=T0 + DAY, done_by=a.user,
+            reason="배송 문의", done_at=T0 + DAY, done_by=a.user, customer_code="C1",
         )  # fmt: skip
+        Message.objects.filter(pk=h.message_id).update(customer_code="C1")
 
     _run(a, T0 + 89 * DAY)
     with with_tenant(a.tenant):
@@ -172,6 +173,8 @@ def test_old_handoff_loses_customer_and_text_line_and_state_stay(desk: tuple[Sea
     with with_tenant(a.tenant):
         h.refresh_from_db()
         assert (h.customer, h.text) == ("", "")
+        # 거래처 코드는 본문이 아니라 장부 키라 남는다.
+        assert (h.customer_code, h.message.customer_code) == ("C1", "C1")
         assert (h.to, h.reason, h.at, h.done_at, h.done_by_id) == (
             "배송", "배송 문의", T0, T0 + DAY, a.user.pk
         )  # fmt: skip

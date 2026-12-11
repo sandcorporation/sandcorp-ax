@@ -22,9 +22,10 @@ from sandcorp_kit.core.context import current_tenant
 
 from connector import mapping, snapshots, writes
 from connector.models import Helper
+from intake import flows
 from intake import services as intake_services
 from intake.card_hooks import card_changed
-from intake.models import Message
+from intake.models import Handoff, Message
 from orders import judge, parser, reference, services
 from orders.models import Customer, OrderLine
 from proposals import services as proposals
@@ -188,7 +189,11 @@ def release(proposal: CustomerProposal, code: str, name: str) -> None:
             continue  # 버렸거나, 거래처를 기다리지 않고 끝난 건
         draft = parser.set_customer(ref, parser.draft_from_dict(message.draft), code, rows)
         message.draft = parser.draft_to_dict(draft)
-        message.save(update_fields=["draft"])
+        flows.save_draft(message, [])
+        # 거래처를 기다리던 건의 넘길 일은 코드 없이 만들어졌다.
+        Handoff.objects.filter(message=message, customer_code="").update(
+            customer_code=message.customer_code
+        )
         if message.state == Message.State.CONFIRMED:
             held.update(customer_code=code, customer_name=name)
             writes.enqueue(message.pk)

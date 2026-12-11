@@ -6,15 +6,27 @@ from typing import Any
 
 from django.db import transaction
 
+from connector import mapping
+from connector.models import ColumnMap
 from orders import parser
 from orders.models import Customer, Product, VagueWord
 
 
 def current() -> parser.Reference:
-    """문맥 테넌트의 기준 자료."""
+    """문맥 테넌트의 기준 자료. 거래처 추가 칸의 역할은 장부 맞춤에서 온다."""
+    roles = mapping.customer_roles()
     return parser.Reference(
+        twin_key=roles.get(ColumnMap.Role.TWIN, ""),
+        owner_key=roles.get(ColumnMap.Role.OWNER, ""),
         customers=tuple(
-            parser.Customer(c.code, c.name, c.kind, c.village, c.contact, c.phone, c.sales)
+            parser.Customer(
+                code=c.code,
+                name=c.name,
+                contact=c.contact,
+                phone=c.phone,
+                extra=tuple(c.extra.items()),
+                address=c.address,
+            )
             for c in Customer.objects.all()
         ),
         products=tuple(
@@ -35,6 +47,17 @@ def current() -> parser.Reference:
     )
 
 
+def _create_customer(c: parser.Customer) -> None:
+    Customer.objects.create(
+        code=c.code,
+        name=c.name,
+        contact=c.contact,
+        phone=c.phone,
+        address=c.address[: Customer._meta.get_field("address").max_length],
+        extra=dict(c.extra),
+    )
+
+
 @transaction.atomic
 def replace(data: dict[str, Any]) -> parser.Reference:
     """문맥 테넌트의 기준 자료를 JSON 꼴 자료로 통째로 바꾼다."""
@@ -43,10 +66,7 @@ def replace(data: dict[str, Any]) -> parser.Reference:
     Product.objects.all().delete()
     VagueWord.objects.all().delete()
     for c in ref.customers:
-        Customer.objects.create(
-            code=c.code, name=c.name, kind=c.kind, village=c.village,
-            contact=c.contact, phone=c.phone, sales=c.sales,
-        )  # fmt: skip
+        _create_customer(c)
     for p in ref.products:
         Product.objects.create(
             code=p.code, name=p.name, spec=p.spec, unit=p.unit, price=p.price,
@@ -68,10 +88,7 @@ def replace_part(part: str, rows: list[dict[str, Any]]) -> None:
     if part == "customers":
         Customer.objects.all().delete()
         for c in ref.customers:
-            Customer.objects.create(
-                code=c.code, name=c.name, kind=c.kind, village=c.village,
-                contact=c.contact, phone=c.phone, sales=c.sales,
-            )  # fmt: skip
+            _create_customer(c)
     elif part == "products":
         Product.objects.all().delete()
         for p in ref.products:

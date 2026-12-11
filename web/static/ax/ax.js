@@ -226,12 +226,51 @@ function ledgerSource(select) {
   badge.textContent = "관리자";
   badge.hidden = !select.value;
   select.removeAttribute("aria-invalid");
+  select.removeAttribute("aria-describedby");
+  ledgerExtra(select);
 }
+
+// 역할과 추가 칸 이름은 「추가 칸」을 고른 줄에만. 다른 칸으로 바꾸면 역할을 비운다.
+function ledgerExtra(select) {
+  const row = select.closest("li");
+  const extra = select.value === "extra";
+  const role = row.querySelector("[data-role]");
+  role.disabled = !extra;
+  if (!extra) {
+    role.value = "";
+    role.removeAttribute("aria-invalid");
+    role.removeAttribute("aria-describedby");
+  }
+  row.querySelector("[data-extra-name]").hidden = !extra;
+}
+
+// 확인 전 판 번호 — 확인된 맞춤과 같게 읽으면 지금 판(역할만 바꿀 때), 칸을 바꾸면 다음 판.
+function ledgerSignature(form) {
+  const parts = [];
+  for (const el of form.querySelectorAll("select, input")) {
+    if (el.name && !el.name.startsWith("role_") && el.name !== "action") parts.push(el.name + "=" + el.value);
+  }
+  return parts.join("&");
+}
+
+function ledgerVersion(form) {
+  const shown = form.querySelector("[data-version][data-same]");
+  if (!shown) return;
+  form.ledgerBase ??= ledgerSignature(form);
+  const now = Number(shown.dataset.this);
+  shown.textContent = ledgerSignature(form) === form.ledgerBase ? now : now + 1;
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  const form = document.querySelector("form[data-ledger-map]");
+  if (form) form.ledgerBase = ledgerSignature(form);
+});
 
 document.addEventListener("change", async (event) => {
   const input = event.target;
   const form = input.form;
   if (!form || !form.hasAttribute("data-ledger-map")) return;
+  queueMicrotask(() => ledgerVersion(form));
   const sheet = input.closest("[data-sheet]");
   if (input.hasAttribute("data-kind")) {
     const fields = JSON.parse(document.getElementById("lm-model").textContent)[input.value] || [];
@@ -239,11 +278,15 @@ document.addEventListener("change", async (event) => {
       select.replaceChildren(new Option("맞추지 않음", ""), ...fields.map(([name, label]) => new Option(label, name)));
       ledgerSource(select);
     }
+    for (const cell of sheet.querySelectorAll("[data-role-cell]")) cell.hidden = input.value !== "customers";
     sheet.querySelector("[data-rows]").hidden = !input.value;
     sheet.querySelector("[data-row]").disabled = !input.value;
     sheet.querySelector("[data-id]").disabled = !input.value;
   } else if (input.hasAttribute("data-field")) {
     ledgerSource(input);
+  } else if (input.hasAttribute("data-role")) {
+    input.removeAttribute("aria-invalid");
+    input.removeAttribute("aria-describedby");
   } else if (input.hasAttribute("data-row") && input.value && input.value !== input.dataset.row) {
     const body = new FormData(form);
     body.set("action", "reread");

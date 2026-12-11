@@ -1,0 +1,24 @@
+{% extends "web/app.html" %}
+{% block main %}
+<section class="ax-view" aria-labelledby="c-h">
+<div class="sc-page-head"><div><h1 id="c-h" class="sc-page-head-title">거래처</h1>{% if copy %}<p class="sc-page-head-sub">사본 읽은 때 <span class="ax-mono">{{ copy.read_at|date:"n/j H:i" }}</span></p>{% endif %}</div></div>
+{% if empty %}<section class="ax-empty" aria-labelledby="c-empty"><h2 id="c-empty" class="sc-panel-title">거래처 사본이 없습니다</h2>{% if can_map %}<p><a class="ax-link" href="{% url 'intake:ledger_map' slug=tenant.slug %}">장부 칸 맞추기</a></p>{% endif %}</section>
+{% else %}<form method="get" action="{% url 'orders:customers' slug=tenant.slug %}" role="search" class="ax-search">
+<div class="sc-field"><label class="sc-field-label" for="c-q">검색</label><input id="c-q" name="q" type="search" class="sc-input" value="{{ q }}" maxlength="100" autocomplete="off" placeholder="이름 · 코드 · 전화 · 담당자"{% if focus == "q" %} data-focus{% endif %}></div>
+<button type="submit" class="sc-btn sc-btn--secondary">검색</button>
+</form>
+<p class="ax-mono ax-count" role="status" tabindex="-1"{% if focus == "count" %} data-focus{% endif %}>{{ page.paginator.count }}곳</p>
+{% if rows %}<div class="sc-table-scroll">
+<table class="sc-table ax-cards">
+<caption>거래처</caption>
+<thead><tr><th scope="col">이름</th><th scope="col">코드</th><th scope="col">전화</th><th scope="col">담당자</th>{% for name in columns %}<th scope="col">{{ name }}</th>{% endfor %}</tr></thead>
+<tbody>
+{% for c, extras in rows %}<tr><td><a class="ax-link" href="{% url 'orders:customer_detail' slug=tenant.slug code=c.code %}">{{ c.name }}</a></td><td class="ax-mono">{{ c.code }}</td><td class="ax-cards-wide ax-mono" data-label="전화">{{ c.phone }}</td><td class="ax-cards-wide" data-label="담당자">{{ c.contact }}</td>{% for name, value in extras %}<td class="ax-cards-wide" data-label="{{ name }}"><span class="ax-cards-value">{{ value }}</span></td>{% endfor %}</tr>
+{% endfor %}</tbody>
+</table>
+</div>
+{% if page.has_other_pages %}<nav class="ax-actions" aria-label="쪽">{% if page.has_previous %}<a class="sc-btn sc-btn--secondary sc-btn--sm" href="?q={{ q|urlencode }}&amp;page={{ page.previous_page_number }}">이전 쪽</a>{% endif %}<span class="ax-mono ax-muted">{{ page.number }} / {{ page.paginator.num_pages }}쪽</span>{% if page.has_next %}<a class="sc-btn sc-btn--secondary sc-btn--sm" href="?q={{ q|urlencode }}&amp;page={{ page.next_page_number }}">다음 쪽</a>{% endif %}</nav>{% endif %}
+{% elif q %}<section class="ax-empty" aria-labelledby="c-none"><h2 id="c-none" class="sc-panel-title">「{{ q }}」에 맞는 거래처가 없습니다</h2><p><a class="ax-link" href="?cleared=1">검색어 지우기</a></p></section>{% endif %}
+{% endif %}
+</section>
+{% endblock %}

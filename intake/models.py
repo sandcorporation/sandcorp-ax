@@ -110,6 +110,8 @@ class Message(TenantScoped):
     # 흐름이 만든 초안. 틀이 읽는 칸: sender·at·kind·text·warnings·handoffs.
     draft = models.JSONField(default=dict)
     ai = models.JSONField(default=dict, blank=True)  # AI 후보 — 흐름이 정한 모양
+    # 초안에서 정해진 거래처(`Flow.customer_code`). 장부 키라 외래 키가 아니고 보관 기한에도 남는다.
+    customer_code = models.CharField(max_length=32, blank=True)
     decided_at = models.DateTimeField(null=True, blank=True)
     decided_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
@@ -120,6 +122,7 @@ class Message(TenantScoped):
         constraints = [  # noqa: RUF012 — Django Meta
             models.UniqueConstraint(fields=["paste", "position"], name="intake_message_position")
         ]
+        indexes = [models.Index(fields=["tenant", "customer_code"])]  # noqa: RUF012
 
     def __str__(self) -> str:
         return f"{self.paste_id}#{self.position}"
@@ -177,6 +180,7 @@ class Handoff(TenantScoped):
     at = models.DateTimeField(default=now)
     to = models.CharField(max_length=32)
     customer = models.CharField(max_length=100, blank=True)
+    customer_code = models.CharField(max_length=32, blank=True)
     text = models.TextField()
     reason = models.CharField(max_length=500)
     done_at = models.DateTimeField(null=True, blank=True)  # 처리함 표시
@@ -185,9 +189,11 @@ class Handoff(TenantScoped):
     )
 
     HELD = "보류"  # 확인할 건에서 보류한 건의 넘길 곳
+    ACK = "접수 확인"  # 넘길 일 목록에 보이지 않는 넘길 곳
 
     class Meta:
         ordering = ("-at", "-id")
+        indexes = [models.Index(fields=["tenant", "customer_code"])]  # noqa: RUF012
 
     def __str__(self) -> str:
         return f"{self.to}: {self.reason}"

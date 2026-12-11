@@ -30,7 +30,6 @@ def _proposal(name: str, state: State, day: int = 0) -> CustomerProposal:
     candidate = {
         "code": "C007",
         "name": "선우길",
-        "village": "솔내읍",
         "reasons": [f"전화 {PHONE} 이 C007 와 같음"],
     }
     with use_clock(FixedClock(T0 + day * DAY)):

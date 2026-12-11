@@ -28,7 +28,7 @@ T0 = datetime(2026, 4, 14, 0, 0, tzinfo=UTC)
 TOKEN_URL = "https://machines.example.test/token"
 _ISS = settings.AX_HELPER_ISSUER
 _IDP = HELPER_IDP
-CUSTOMERS = SheetMap(tab="거래처", id_col="A", columns={"name": "B", "village": "C"})
+CUSTOMERS = SheetMap(tab="거래처", id_col="A", columns={"name": "B", "address": "C"})
 
 
 @pytest.fixture

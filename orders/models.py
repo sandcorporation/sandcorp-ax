@@ -74,11 +74,10 @@ class UnitMemory(TenantScoped):
 class Customer(TenantScoped):
     code = models.CharField(max_length=32)
     name = models.CharField(max_length=100)
-    kind = models.CharField(max_length=32, blank=True)
-    village = models.CharField(max_length=100, blank=True)
     contact = models.CharField(max_length=100, blank=True)
     phone = models.CharField(max_length=32, blank=True)
-    sales = models.CharField(max_length=100, blank=True)
+    address = models.CharField(max_length=200, blank=True)
+    extra = models.JSONField(default=dict, blank=True)  # 고객사가 정한 추가 칸 {이름: 값}
 
     class Meta:
         ordering = ("code",)
