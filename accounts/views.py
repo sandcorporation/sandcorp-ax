@@ -9,9 +9,10 @@ from django.contrib.auth.views import redirect_to_login
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
+from sandcorp_kit.core.errors import NotFound
 from sandcorp_kit.core.models import Membership, Tenant
 from sandcorp_kit.perm.check import check, current_principal
-from sandcorp_kit.perm.roles import RoleProtected
+from sandcorp_kit.perm.roles import RoleProtected, find_membership
 from sandcorp_kit.usage.errors import LimitConflict
 from sandcorp_kit.usage.limits import MANAGE_SCOPE
 
@@ -233,3 +234,36 @@ def tenant_members(request: HttpRequest, slug: str) -> HttpResponse:
     }
     failed = form.errors or (limit_form is not None and limit_form.errors)
     return render(request, "accounts/members.html", context, status=400 if failed else 200)
+
+
+@member_page("member.manage")
+def tenant_roles(request: HttpRequest, slug: str) -> HttpResponse:
+    """설정 > 관리 역할(관리자만): 직원마다 「거래처 장부 쓰기」 주기·거두기."""
+    error, status = "", 200
+    if request.method == "POST":
+        try:
+            membership_id = int(request.POST.get("membership", ""))
+        except ValueError:
+            raise Http404 from None
+        allowed = bool(request.POST.get("allowed"))
+        try:
+            members.set_ledger_writer(current_principal(request), membership_id, allowed)
+        except NotFound:
+            raise Http404 from None
+        except members.StaffOnly as e:
+            error, status = f"저장하지 못했습니다 · {e}", 409
+        else:
+            email = find_membership(membership_id).user.email
+            word = "줌" if allowed else "거둠"
+            shell.notify(request, f"{email} · 거래처 장부 쓰기 {word}", focus=_spot(membership_id))
+            return HttpResponseRedirect(request.path, status=303)
+    context = shell.context(request, "settings") | {
+        "staff": [(s, _spot(s.membership_id)) for s in members.ledger_staff()],
+        "error": error,
+    }
+    return render(request, "accounts/roles.html", context, status=status)
+
+
+def _spot(membership_id: int) -> str:
+    """저장한 뒤 초점이 돌아갈 체크칸 이름."""
+    return f"writer-{membership_id}"

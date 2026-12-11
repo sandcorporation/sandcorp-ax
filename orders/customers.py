@@ -1,0 +1,365 @@
+"""주문 ↔ 새 거래처 제안(명세 #215 5·6절).
+
+받은 주문의 거래처를 모르면 제안을 만들거나 열린 제안에 묶고, 사람의 판단(같음·새 거래처·등록
+초안)을 전이(`proposals.services.apply`)한 뒤 묶인 주문을 따라가게 한다. 갈래는 `orders.judge`.
+
+묶인 주문이 확인될 때 제안이 아직 반영 전(`WAITING`)이면 확인 줄만 남기고 장부 쓰기는 미룬다.
+거래처 코드가 정해지면 `release` 가 확인한 줄에 코드를 채우고 그때 쓴다. 거래처를 장부에 넣고
+반영을 기다리는 일은 `orders.ledger_writes`.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Collection, Mapping
+from dataclasses import dataclass, field
+
+from django.contrib.auth.base_user import AbstractBaseUser
+from django.db import connection, transaction
+from django.db.models import QuerySet
+from django.utils import timezone
+from sandcorp_kit.core.clock import now
+from sandcorp_kit.core.context import current_tenant
+
+from connector import snapshots, writes
+from connector.models import Helper
+from intake import services as intake_services
+from intake.card_hooks import card_changed
+from intake.models import Message
+from orders import judge, parser, reference, services
+from orders.models import Customer, OrderLine
+from proposals import services as proposals
+from proposals.models import CustomerProposal, ProposalMessage
+from proposals.transitions import OPEN, Event, Rejected, State
+
+# 거래처가 장부에 반영되기 전 — 묶인 주문은 확인할 수 있지만 장부 쓰기는 미룬다.
+WAITING = (State.DRAFT, State.WRITING, State.AWAITING_COPY, State.STOPPED)
+
+
+def of(message_id: str) -> CustomerProposal | None:
+    link = ProposalMessage.objects.filter(message_id=message_id).select_related("proposal").first()
+    return link.proposal if link else None
+
+
+def waiting(message_id: str) -> CustomerProposal | None:
+    proposal = of(message_id)
+    return proposal if proposal and proposal.state in WAITING else None
+
+
+def lock(message_id: str) -> None:
+    """확인 전에 그 건의 제안을 잠근다. 판단 쪽과 같은 차례(제안 → 건)라 서로 기다리지 않고,
+    확인과 「같음」이 겹쳐도 장부 쓰기가 빠지지 않는다."""
+    ids = ProposalMessage.objects.filter(message_id=message_id).values("proposal_id")
+    list(CustomerProposal.objects.select_for_update().filter(pk__in=ids))
+
+
+def name_of(proposal: CustomerProposal) -> str:
+    return str(proposal.draft.get("name") or proposal.name_key)
+
+
+# ── 제안 만들기 ──────────────────────────────────────────────────────────────────────────
+
+
+def _party(message: Message, draft: parser.Draft) -> tuple[judge.Party, list[str]]:
+    """AI 가 뽑은 칸이 먼저, 없으면 보낸 사람과 본문의 전화번호. AI 근거 문장도 돌려준다."""
+    ai = message.ai if isinstance(message.ai, dict) else {}
+    found: Mapping[str, object] = ai.get("party") or {}
+    sender = "" if judge.find_phone(draft.sender) else draft.sender
+    evidence = found.get("evidence")
+    return (
+        judge.Party(
+            name=str(found.get("name") or sender).strip()[:100],
+            phone=str(
+                found.get("phone") or judge.find_phone(draft.text) or judge.find_phone(draft.sender)
+            )[:32],
+            address=str(found.get("address") or "")[:200],
+        ),
+        [str(s) for s in evidence] if isinstance(evidence, list) else [],
+    )
+
+
+def _ordered() -> list[judge.Ordered]:
+    """주문 사본의 (거래처, 품목, 날)."""
+    return [
+        judge.Ordered(
+            str(v.get("customer_code") or "").strip(),
+            str(v.get("code") or "").strip(),
+            str(v.get("received_at") or "")[:10],
+        )
+        for _, v in snapshots.rows("orders")
+    ]
+
+
+def _history(sender: str) -> list[judge.Confirmed]:
+    """같은 보낸 이의 확인한 건이 어느 거래처였나(90일)."""
+    if not sender:
+        return []
+    found = Message.objects.filter(
+        state=Message.State.CONFIRMED,
+        decided_at__gte=now() - judge.SENDER_MEMORY,
+        draft__sender=sender,
+    )
+    codes = OrderLine.objects.filter(message__in=found).exclude(customer_code="")
+    return [
+        judge.Confirmed(code, timezone.localdate(at))
+        for code, at in codes.values_list("customer_code", "message__decided_at")
+        if at is not None
+    ]
+
+
+def _serialize() -> None:
+    """같은 테넌트의 제안 만들기·코드 제안을 한 줄로 세운다(같은 새 손님이 동시에 와도 하나)."""
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT pg_advisory_xact_lock(hashtext(%s))", [f"proposals:{current_tenant().pk}"]
+        )
+
+
+@transaction.atomic
+def consider(message: Message) -> CustomerProposal | None:
+    """거래처를 모르는 주문이면 제안을 만들거나 같은 손님의 열린 제안에 묶는다."""
+    if ProposalMessage.objects.filter(message=message).exists():
+        return None
+    draft = parser.draft_from_dict(message.draft)
+    if draft.kind != "order" or draft.customer.code:
+        return None
+    party, said = _party(message, draft)
+    key = judge.name_key(party.name)
+    if not key:
+        return None
+    verdict = judge.judge(
+        reference.current(),
+        party,
+        products={line.code for line in draft.lines if line.code} | set(draft.mentioned_codes),
+        ordered=_ordered(),
+        history=_history(draft.sender),
+        today=timezone.localdate(now()),
+    )
+    if not verdict.same and draft.customer.candidates:
+        return None  # 동명 거래처 — 근거가 없으면 확인 카드의 후보에서 고른다
+    _serialize()
+    others = CustomerProposal.objects.select_for_update().filter(state__in=OPEN, name_key=key)
+    target = judge.bundle_into(
+        key, party.phone, [judge.OpenProposal(p.pk, p.name_key, p.phone) for p in others]
+    )
+    if target:
+        ProposalMessage.objects.create(proposal_id=target, message=message)
+        return CustomerProposal.objects.get(pk=target)
+    fields = {"name": party.name, "phone": party.phone, "address": party.address}
+    if not verdict.same:
+        fields["code"] = proposals.propose_code()
+    return proposals.propose(
+        name_key=key,
+        phone=judge.digits(party.phone),
+        messages=[message],
+        branch=CustomerProposal.Branch.SAME if verdict.same else CustomerProposal.Branch.NEW,
+        candidates=verdict.candidates,
+        evidence=[*verdict.reasons, *said],
+        draft=fields,
+    )
+
+
+@transaction.atomic
+def restored(message: Message) -> None:
+    """버린 건을 되살렸는데 그 제안이 버려졌으면 연결을 끊고 다시 판단한다(원장에 기록은 남는다)."""
+    ProposalMessage.objects.filter(message=message, proposal__state=State.DISCARDED).delete()
+    consider(message)
+
+
+# ── 사람의 판단 ──────────────────────────────────────────────────────────────────────────
+
+
+def linked(proposal: CustomerProposal) -> list[Message]:
+    ids = ProposalMessage.objects.filter(proposal=proposal).values("message_id")
+    return list(
+        Message.objects.select_for_update(of=("self",))
+        .select_related("paste")
+        .filter(pk__in=ids)
+        .order_by("pk")
+    )
+
+
+def release(proposal: CustomerProposal, code: str, name: str) -> None:
+    """거래처 코드가 정해졌다: 확인 전 주문은 그 코드를 고른 상태로, 확인해 둔 주문은 줄에 코드를
+    채우고 미뤄 둔 장부 쓰기를 만든다. 부른 쪽 트랜잭션에서 돈다."""
+    ref, rows = reference.current(), services.ledger_rows()
+    for message in linked(proposal):
+        held = _held(message)
+        if message.state not in Message.OPEN and not held.exists():
+            continue  # 버렸거나, 거래처를 기다리지 않고 끝난 건
+        draft = parser.set_customer(ref, parser.draft_from_dict(message.draft), code, rows)
+        message.draft = parser.draft_to_dict(draft)
+        message.save(update_fields=["draft"])
+        if message.state == Message.State.CONFIRMED:
+            held.update(customer_code=code, customer_name=name)
+            writes.enqueue(message.pk)
+        card_changed(message)
+
+
+def _held(message: Message) -> QuerySet[OrderLine]:
+    """거래처를 기다리며 장부에 아직 안 쓴 확인 줄."""
+    return OrderLine.objects.filter(message=message, customer_code="")
+
+
+@transaction.atomic
+def match(
+    proposal_id: str, code: str, *, by: AbstractBaseUser, scopes: Collection[str]
+) -> Rejected | None:
+    """같음·다른 거래처: 장부의 그 거래처로 맞춘다."""
+    found = Customer.objects.filter(code=code).first()
+    proposal, result = proposals.apply(
+        proposal_id, Event.MATCH, by=by, scopes=scopes, code=found.code if found else ""
+    )
+    if isinstance(result, Rejected):
+        return result
+    assert found is not None
+    release(proposal, found.code, found.name)
+    return None
+
+
+@transaction.atomic
+def new(proposal_id: str, *, by: AbstractBaseUser, scopes: Collection[str]) -> Rejected | None:
+    """새 거래처: 등록 초안으로. 코드 제안이 없으면 지금 채운다."""
+    _serialize()
+    proposal, result = proposals.apply(proposal_id, Event.NEW, by=by, scopes=scopes)
+    if isinstance(result, Rejected):
+        return result
+    if "code" not in proposal.draft:
+        proposal.draft = {**proposal.draft, "code": proposals.propose_code()}
+        proposal.save(update_fields=["draft"])
+    for message in linked(proposal):
+        card_changed(message)
+    return None
+
+
+@transaction.atomic
+def discard(proposal_id: str, *, by: AbstractBaseUser, scopes: Collection[str]) -> Rejected | None:
+    """버리기(되돌릴 수 없음): 묶인 주문도 버린다. 아직 장부에 안 쓴 확인 줄은 지운다."""
+    proposal, result = proposals.apply(proposal_id, Event.DISCARD, by=by, scopes=scopes)
+    if isinstance(result, Rejected):
+        return result
+    for message in linked(proposal):
+        waited, _ = _held(message).delete()
+        if message.state in Message.OPEN or waited:
+            intake_services.drop(message.pk, by)
+    return None
+
+
+def has_helper() -> bool:
+    return Helper.objects.exists()
+
+
+# ── 확인 카드 ────────────────────────────────────────────────────────────────────────────
+
+FIELDS = ("name", "code", "phone", "address")  # 등록 초안의 거래처 칸
+
+
+@dataclass(frozen=True)
+class Form:
+    """거절된 거래처 폼: 칸별 오류, 칸이 없는 오류(`head`), 사람이 적은 값."""
+
+    errors: Mapping[str, str] = field(default_factory=dict)
+    head: str = ""
+    posted: Mapping[str, str] = field(default_factory=dict)
+
+    @property
+    def focus(self) -> str:
+        """초점을 옮길 첫 오류 칸."""
+        return next(iter(self._wrong()), "")
+
+    @property
+    def alert(self) -> str:
+        """머리 알림 한 줄: `head`, 없으면 칸 오류를 화면 차례로 이은 것."""
+        return self.head or " · ".join(self.errors[name] for name in self._wrong())
+
+    def _wrong(self) -> list[str]:
+        """오류가 있는 칸, 화면 차례대로."""
+        order = ("candidate", "other", "same_code", *FIELDS)
+        return [name for name in order if name in self.errors]
+
+
+def check_fields(proposal_id: str, values: Mapping[str, str]) -> dict[str, str]:
+    """장부에 새 줄이 되기 전 검사: 이름·코드는 필수, 코드는 아직 없는 것."""
+    errors: dict[str, str] = {}
+    if not values.get("name"):
+        errors["name"] = "이름을 적으세요"
+    code = values.get("code", "")
+    if not code:
+        errors["code"] = "코드를 적으세요"
+    elif proposals.code_taken(code, proposal_id):
+        errors["code"] = f"코드 {code} 는 이미 있습니다"
+    return errors
+
+
+@dataclass(frozen=True)
+class Panel:
+    """확인 카드의 거래처 부분."""
+
+    proposal: CustomerProposal
+    bundled: int  # 묶인 건 수
+
+    @property
+    def name(self) -> str:
+        return name_of(self.proposal)
+
+    @property
+    def proposed(self) -> bool:
+        return self.proposal.state == State.PROPOSED
+
+    @property
+    def drafting(self) -> bool:
+        return self.proposal.state == State.DRAFT
+
+    @property
+    def state_label(self) -> str:
+        return State(self.proposal.state).label
+
+    @property
+    def only(self) -> judge.Candidate | None:
+        found = self.proposal.candidates
+        return found[0] if len(found) == 1 else None
+
+    @property
+    def sentence(self) -> str:
+        found = self.proposal.candidates
+        if self.only:
+            name = self.only["name"]
+            return f"{name}({self.only['code']}){_gwa(name)} 같음"
+        return f"후보 {len(found)}곳" if found else "새 거래처"
+
+    @property
+    def same_label(self) -> str:
+        """「같음」 단추의 낭독 이름."""
+        if not self.only:
+            return "고른 거래처와 같음"
+        name = self.only["name"]
+        return f"{name}{_gwa(name)} 같음"
+
+    @property
+    def evidence(self) -> list[str]:
+        mine = self.only["reasons"] if self.only else []
+        return [*mine, *self.proposal.evidence]
+
+
+def _gwa(word: str) -> str:
+    last = word[-1:]
+    if "가" <= last <= "힣":
+        return "과" if (ord(last) - ord("가")) % 28 else "와"
+    return "와"
+
+
+def panels(message_ids: Collection[str]) -> dict[str, Panel]:
+    """열린 제안에 묶인 건마다 카드의 거래처 부분."""
+    links = list(
+        ProposalMessage.objects.filter(
+            message_id__in=list(message_ids), proposal__state__in=OPEN
+        ).select_related("proposal")
+    )
+    if not links:
+        return {}
+    counts: dict[str, int] = {}
+    bundled = ProposalMessage.objects.filter(
+        proposal_id__in=[x.proposal_id for x in links]
+    ).exclude(message__state=Message.State.SKIPPED)
+    for proposal_id in bundled.values_list("proposal_id", flat=True):
+        counts[proposal_id] = counts.get(proposal_id, 0) + 1
+    return {x.message_id: Panel(x.proposal, counts.get(x.proposal_id, 0)) for x in links}

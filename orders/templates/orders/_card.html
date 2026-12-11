@@ -3,7 +3,8 @@
 <label class="sc-field-label" for="{{ m.id }}-kind">처리</label>
 <select id="{{ m.id }}-kind" name="kind" class="sc-select">{% for k, label in kinds.items %}<option value="{{ k }}"{% if k == d.kind %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
 </div>
-{% if not card.extra.customer_options %}<div class="sc-field">
+{% if card.extra.customer and d.kind == "order" %}<input type="hidden" name="customer" value="">
+{% elif not card.extra.customer_options %}<div class="sc-field">
 <label class="sc-field-label" for="{{ m.id }}-customer">거래처 <span class="ax-req" aria-hidden="true">*</span></label>
 <select id="{{ m.id }}-customer" name="customer" class="sc-select"{% if "customer" in card.missing %} aria-invalid="true"{% endif %}{% if d.customer.reason %} aria-describedby="{{ m.id }}-customer-why"{% endif %}>
 <option value="">—</option>
@@ -13,7 +14,7 @@
 </div>{% endif %}
 </div>
 
-{% if card.extra.customer_options %}{% with opts=card.extra.customer_options %}
+{% if card.extra.customer and d.kind == "order" %}{% elif card.extra.customer_options %}{% with opts=card.extra.customer_options %}
 <fieldset class="ax-box"{% if "customer" in card.missing %} aria-invalid="true"{% endif %}{% if d.customer.reason %} aria-describedby="{{ m.id }}-customer-why"{% endif %}>
 <legend class="sc-field-label">거래처 후보 · {{ opts|length }}건</legend>
 {% for c in opts %}<label class="ax-opt" for="{{ m.id }}-cust-{{ forloop.counter0 }}"><input type="radio" id="{{ m.id }}-cust-{{ forloop.counter0 }}" name="customer" value="{{ c }}"{% if c == d.customer.code %} checked{% endif %}><span style="min-width: 0"><span class="ax-opt-l">{{ ref|customer_label:c }}</span><span class="ax-opt-n">{% if c in m.ai.customer %}AI 후보{% else %}같은 이름{% endif %}</span></span></label>

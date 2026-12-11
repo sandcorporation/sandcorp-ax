@@ -12,14 +12,22 @@ from decimal import Decimal
 from typing import Any
 
 from django.contrib.auth.base_user import AbstractBaseUser
-from django.http import QueryDict
+from django.http import HttpRequest, QueryDict
 
 from axhelper.loop import norm
 from connector import snapshots, writes
-from intake import flows
+from intake import flows, shell
 from intake.models import Message
-from orders import ai, dispatch, parser, reference, services
+from orders import ai, customers, dispatch, ledger_writes, parser, reference, services
 from orders.models import OrderLine
+from proposals.models import CustomerProposal
+from proposals.services import WRITE_SCOPE
+
+
+def _pending(message: Message) -> str:
+    """거래처 대기면 그 새 거래처 이름."""
+    proposal = customers.waiting(message.pk)
+    return customers.name_of(proposal) if proposal else ""
 
 
 @dataclass(frozen=True)
@@ -226,9 +234,12 @@ class OrderFlow(flows.Flow):
     kind_tones = {"change": "warning", "cancel": "warning"}  # noqa: RUF012
     output = flows.Slot("orders:dispatch", "배차표")
     review = flows.Slot("orders:prices", "단가 확인 필요")
+    extra_writes = flows.Slot("orders:customer_writes", "거래처")
+    extra_writes_scope = WRITE_SCOPE
     card_actions_template = "orders/_card_actions.html"
-    sheets = {"customers": "거래처", "products": "품목", services.SHEET: "주문장부"}  # noqa: RUF012
+    sheets = ("customers", "products", services.SHEET)
     write_sheet = services.SHEET
+    write_label = "주문장부"
 
     def drafts(self, text: str, today: str) -> list[tuple[str, dict[str, Any]]]:
         return [(d.original, parser.draft_to_dict(d)) for d in services.parse(text, today)]
@@ -241,6 +252,7 @@ class OrderFlow(flows.Flow):
         by_id = {r.id: r for r in rows}
         index = LinkIndex(ref, rows)
         picks = dispatch.picks()
+        panels = customers.panels([m.pk for m in messages])
         out: list[flows.Card] = []
         for message in messages:
             if failed and failed.message.pk == message.pk:
@@ -249,12 +261,15 @@ class OrderFlow(flows.Flow):
                 card = flows.Card(message, services.current_draft(message))
             draft: parser.Draft = card.draft
             card.extra["ref"] = ref
+            if panel := panels.get(message.pk):
+                card.extra["customer"] = panel
+                card.extra["panel"] = "orders/_customer.html"
             card.extra["line_miss"] = {
                 i: {f.split(".", 1)[1] for f in card.missing if f.startswith(f"line{i}.")}
                 for i in range(len(draft.lines))
             }
-            customers = [*(card.message.ai or {}).get("customer", []), *draft.customer.candidates]
-            card.extra["customer_options"] = list(dict.fromkeys(customers))
+            options = [*(card.message.ai or {}).get("customer", []), *draft.customer.candidates]
+            card.extra["customer_options"] = list(dict.fromkeys(options))
             card.extra["picker"] = _link_picker(index, draft, card.extra["customer_options"])
             card.extra["duplicates"] = {
                 d.line: d.rows for d in parser.find_duplicates(ref, draft, rows)
@@ -283,7 +298,7 @@ class OrderFlow(flows.Flow):
 
     def confirm(self, message: Message, post: QueryDict, by: AbstractBaseUser) -> flows.Confirmed:
         try:
-            return services.confirm(message, edits(post), by)
+            return services.confirm(message, edits(post), by, pending=_pending(message))
         except parser.MissingFields as e:
             raise flows.Missing([{"field": m["field"], "msg": m["msg"]} for m in e.missing]) from e
 
@@ -313,7 +328,8 @@ class OrderFlow(flows.Flow):
         draft = services.apply_edits(
             services.current_draft(message), edits(self.confirm_form(message))
         )
-        found = parser.validate(reference.current(), draft, services.ledger_rows())
+        ref, draft = services.with_pending(reference.current(), draft, _pending(message))
+        found = parser.validate(ref, draft, services.ledger_rows())
         return [{"field": m["field"], "msg": m["msg"]} for m in found]
 
     def headline(self, message: Message) -> str:
@@ -348,12 +364,52 @@ class OrderFlow(flows.Flow):
         message.save(update_fields=["draft", "ai"])
         return True
 
+    def on_ready(self, message: Message) -> None:
+        customers.consider(message)
+
+    def on_restore(self, message: Message) -> None:
+        customers.restored(message)
+
+    def lock_confirm(self, message_id: str) -> None:
+        customers.lock(message_id)
+
+    def write_held(self, message: Message) -> bool:
+        """거래처 대기: 거래처 코드 없이 확인한 줄은 거래처가 장부에 반영된 뒤에 쓴다."""
+        return (
+            customers.waiting(message.pk) is not None
+            and OrderLine.objects.filter(message=message, customer_code="").exists()
+        )
+
+    def card_context(self, request: HttpRequest, card: flows.Card) -> dict[str, Any]:
+        panel: customers.Panel | None = card.extra.get("customer")
+        if panel is None:
+            return {}
+        form: customers.Form = getattr(request, "ax_customer", None) or customers.Form()
+        return {
+            "can_write": shell.can(request, WRITE_SCOPE),
+            "has_helper": customers.has_helper(),
+            "cf": form,
+            "fields": {
+                "name": panel.name,
+                "code": "",
+                "phone": "",
+                "address": "",
+                **panel.proposal.draft,
+                **form.posted,
+            },
+        }
+
     def write_rows(self, ids: Sequence[str]) -> list[dict[str, Any]]:
         return write_lines(list(OrderLine.objects.filter(ref__in=list(ids)).order_by("ref")))
 
     def on_snapshot(self, sheet: str, rows: list[dict[str, Any]]) -> None:
         if sheet in ("customers", "products"):
             reference.replace_part(sheet, rows)
+        if sheet == "customers":  # 기다리던 새 거래처 줄이 보이는가
+            ledger_writes.on_copy()
+
+    def extra_writes_count(self) -> int:
+        return CustomerProposal.objects.filter(state__in=customers.WAITING).count()
 
     def review_count(self) -> int:
         return sum(1 for r in services.ledger_rows() if parser.needs_price(r))
@@ -431,4 +487,4 @@ class OrderFlow(flows.Flow):
         return ai.ask(parser.draft_from_dict(message.draft), skip)
 
     def ai_found(self, ask: flows.AiAsk, answer: object) -> dict[str, Any]:
-        return ai.candidates(reference.current(), ask.wanted, answer)
+        return ai.candidates(reference.current(), ask.wanted, answer, ask.variables["text"])

@@ -37,6 +37,7 @@ INSTALLED_APPS = [
     "connector",
     "mailgate",
     "slack",
+    "proposals",
 ]
 
 MIDDLEWARE = [
@@ -133,9 +134,13 @@ ROLES = {
             # 메일 계정 연결(키트 `kit_mailbox`) — 메일 연결 화면.
             "mailbox.manage",
             "mailbox.read",
+            # 새 거래처를 거래처 장부에 넣기(확인함 등록 초안).
+            "ledger_customer.write",
         ],
     },
     "staff": {"name": "직원", "scopes": ["intake.*"]},
+    # 직원에게 따로 주고 거두는 역할. 관리자·소유자는 자기 역할에 이 스코프가 있어 거둘 수 없다.
+    "ledger_writer": {"name": "거래처 장부 쓰기", "scopes": ["ledger_customer.write"]},
     # 연결 도우미 기계 자격(사람 아님). 도우미 끝점만.
     "helper": {"name": "연결 도우미", "scopes": ["helper.run"]},
 }
@@ -259,6 +264,7 @@ SANDCORP_KIT: dict[str, Any] = {
         "ROUTES": {
             "orders.fill": [f"anthropic:{_AI_MODEL}"],
             "intake.config_fill": [f"anthropic:{_AI_MODEL}"],
+            "intake.map_fill": [f"anthropic:{_AI_MODEL}"],
         },
         "MAX_TOKENS": 1024,
     },

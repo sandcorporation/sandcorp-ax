@@ -1,0 +1,15 @@
+{% extends "web/app.html" %}
+{% load ax %}
+{% block main %}
+<div class="sc-page-head"><div><h1 class="sc-page-head-title">설정</h1><p class="sc-page-head-sub">관리 역할</p></div></div>
+{% include "accounts/_settings_tabs.html" with here="roles" %}
+{% if error %}<div class="sc-alert sc-alert--error ax-alert" role="alert" tabindex="-1" data-focus><span>{{ error }}</span></div>{% endif %}
+<section class="sc-panel" aria-labelledby="r-h">
+<div class="sc-panel-section"><h2 id="r-h" class="sc-panel-title">거래처 장부 쓰기</h2></div>
+<div class="sc-panel-section">
+{% if staff %}<ul class="sc-list ax-people" aria-label="거래처 장부 쓰기">
+{% for s, spot in staff %}<li><span class="sc-topbar-avatar" aria-hidden="true">{{ s.email|initial }}</span><span class="ax-grow sc-list-title">{{ s.email }}</span><form method="post" class="ax-inline">{% csrf_token %}<input type="hidden" name="membership" value="{{ s.membership_id }}"><label class="ax-grant"><input type="checkbox" name="allowed" value="1" data-submit aria-label="{{ s.email }} 거래처 장부 쓰기"{% if s.writes_ledger %} checked{% endif %}{% if toast.focus == spot %} data-focus{% endif %}><span aria-hidden="true">{% if s.writes_ledger %}쓰기 있음{% else %}쓰기 없음{% endif %}</span></label><noscript><button type="submit" class="sc-btn sc-btn--secondary sc-btn--sm" aria-label="{{ s.email }} 저장">저장</button></noscript></form></li>
+{% endfor %}</ul>{% else %}<p class="ax-hint">직원이 없습니다.</p>{% endif %}
+</div>
+</section>
+{% endblock %}

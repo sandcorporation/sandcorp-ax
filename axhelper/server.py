@@ -17,6 +17,8 @@ Transport = Callable[[str, str, bytes, dict[str, str]], tuple[int, bytes]]
 
 
 class Poster(Protocol):
+    def get(self, path: str) -> Any: ...
+
     def post(self, path: str, data: dict[str, Any], *, compress: bool = False) -> Any: ...
 
 
@@ -24,6 +26,7 @@ class ServerError(Exception):
     def __init__(self, status: int, body: bytes) -> None:
         super().__init__(f"{status}: {body[:200]!r}")
         self.status = status
+        self.reason = f"{status}: {body[:200].decode(errors='replace')}"
 
 
 @dataclass
@@ -57,17 +60,23 @@ class Server:
         self._until = self.clock() + max(int(got.get("expires_in", 600)) - 30, 0)
         return self._token
 
+    def get(self, path: str) -> Any:
+        return self._send("GET", path, b"", {})
+
     def post(self, path: str, data: dict[str, Any], *, compress: bool = False) -> Any:
         raw = json.dumps(data, ensure_ascii=False, default=str).encode()
+        if compress:
+            return self._send("POST", path, gzip.compress(raw), {"Content-Encoding": "gzip"})
+        return self._send("POST", path, raw, {})
+
+    def _send(self, method: str, path: str, raw: bytes, extra: dict[str, str]) -> Any:
         headers = {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {self._bearer()}",
             "X-Helper-Version": __version__,
+            **extra,
         }
-        if compress:
-            raw = gzip.compress(raw)
-            headers["Content-Encoding"] = "gzip"
-        status, body = self.transport("POST", self.base + path, raw, headers)
+        status, body = self.transport(method, self.base + path, raw, headers)
         if status == 401:
             self._token = ""  # 자격이 꺼졌거나 토큰이 끝났다 — 다음에 새로 받는다
         if status >= 400:

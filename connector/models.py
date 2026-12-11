@@ -1,7 +1,8 @@
-"""연결 도우미 쪽 자료: 일감, 엑셀을 읽은 사본(시트별 줄), 도우미가 마지막으로 온 때."""
+"""연결 도우미 쪽 자료: 일감, 엑셀을 읽은 사본(시트별 줄), 장부 맞춤, 도우미가 마지막으로 온 때."""
 
 from __future__ import annotations
 
+from django.conf import settings
 from django.db import models
 from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.ids import new_ulid
@@ -11,7 +12,7 @@ from sandcorp_kit.core.models import TenantScoped
 class Snapshot(TenantScoped):
     """시트 하나의 마지막 사본. 읽은 시각은 서버 시각이다."""
 
-    sheet = models.CharField(max_length=16)  # 흐름이 정한 시트 키(`Flow.sheets`)
+    sheet = models.CharField(max_length=32)  # 종류 키(`SheetBinding.kind`)
     read_at = models.DateTimeField()
     digest = models.CharField(max_length=64)
     row_count = models.PositiveIntegerField(default=0)
@@ -42,12 +43,88 @@ class SnapshotRow(TenantScoped):
         return f"{self.snapshot_id}:{self.row}"
 
 
+class SheetBinding(TenantScoped):
+    """종류 하나가 장부의 어느 탭인가. `version`(판)은 0 이면 확인 전, 1 이상이면 확인됨.
+
+    확인된 것이 있는 종류의 사본만 받는다(`connector.snapshots.receive`).
+    """
+
+    kind = models.CharField(max_length=32)  # 공용 모형 종류(`common_model.KINDS`)나 DB 업무 키
+    tab = models.CharField(max_length=100)
+    id_col = models.CharField(max_length=3)  # 열 글자
+    header_row = models.PositiveIntegerField(default=1)
+    version = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        constraints = [  # noqa: RUF012 — Django Meta
+            models.UniqueConstraint(fields=["tenant", "kind"], name="connector_sheetbinding_kind")
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.kind}={self.tab}#{self.version}"
+
+
+class ColumnMap(TenantScoped):
+    """장부의 열 하나 ↔ 모형 칸. `confirmed_at` 이 비면 제안일 뿐 맞춤이 아니다.
+
+    `model_field` 가 빈 글이면 맞추지 않은 열이다 — 그 값은 사본에 넣지 않는다.
+    """
+
+    class Source(models.TextChoices):
+        AI = "ai", "AI 제안"
+        ADMIN = "admin", "관리자"
+        MIGRATED = "migrated", "이전"
+
+    kind = models.CharField(max_length=32)
+    header = models.CharField(max_length=200, blank=True)  # 장부 머리(「이전」은 빈 글)
+    column = models.CharField(max_length=3)  # 열 글자
+    model_field = models.CharField(max_length=64, blank=True)
+    source = models.CharField(max_length=16, choices=Source.choices)
+    confirmed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
+    confirmed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [  # noqa: RUF012 — Django Meta
+            models.UniqueConstraint(
+                fields=["tenant", "kind", "column"], name="connector_columnmap_column"
+            ),
+            models.UniqueConstraint(
+                fields=["tenant", "kind", "model_field"],
+                condition=~models.Q(model_field=""),
+                name="connector_columnmap_field",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.kind}.{self.column}→{self.model_field}"
+
+
+class SheetHeader(TenantScoped):
+    """도우미가 읽은 탭 하나의 머리 줄."""
+
+    tab = models.CharField(max_length=100)
+    header_row = models.PositiveIntegerField()
+    values = models.JSONField(default=list)  # 열 차례대로의 머리 글
+    read_at = models.DateTimeField()
+
+    class Meta:
+        constraints = [  # noqa: RUF012 — Django Meta
+            models.UniqueConstraint(fields=["tenant", "tab"], name="connector_sheetheader_tab")
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.tab}:{self.header_row}"
+
+
 class Job(TenantScoped):
     """도우미가 끌어가는 일감. 상태 쓰기는 `connector.jobs.MACHINE` 의 간선으로만."""
 
     class Kind(models.TextChoices):
         READ = "read", "지금 읽기"
         WRITE = "write", "엑셀 쓰기"
+        HEADER = "header", "머리 줄 읽기"
 
     class Status(models.TextChoices):
         OPEN = "open", "대기"

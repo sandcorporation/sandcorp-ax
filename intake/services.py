@@ -137,6 +137,18 @@ def skip(message_id: str, by: AbstractBaseUser) -> None:
 
 
 @transaction.atomic
+def drop(message_id: str, by: AbstractBaseUser) -> None:
+    """흐름이 건을 버린다 — 확인했지만 아직 쓰지 않은 건도(부른 쪽이 그 확인 결과를 치운다)."""
+    _step(
+        message_id,
+        by,
+        from_=(*Message.OPEN, Message.State.CONFIRMED),
+        to=Message.State.SKIPPED,
+        action=LedgerEntry.Action.SKIPPED,
+    )
+
+
+@transaction.atomic
 def hold(message_id: str, by: AbstractBaseUser) -> None:
     """보류 — 확인할 건에 남아 나중에 확인한다."""
     _step(
@@ -179,6 +191,8 @@ def restore(message_id: str, by: AbstractBaseUser) -> None:
         to=Message.State.PENDING,
         action=LedgerEntry.Action.RESTORED,
     )
+    message = Message.objects.select_related("paste").get(pk=message_id)
+    flows.of(message).on_restore(message)
 
 
 # ── 건당 확인 시간 ───────────────────────────────────────────────────────────────────────

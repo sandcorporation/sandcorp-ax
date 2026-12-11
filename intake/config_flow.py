@@ -75,10 +75,8 @@ class ConfigFlow(flows.Flow):
             self.writes_label = "답장 상태"
             self.icon = "reply"
         if target == FlowDef.Target.EXCEL:
-            self.sheets = {self.key: self.label}
-            self.write_sheet = self.key
-        else:
-            self.sheets, self.write_sheet = {}, ""
+            self.sheets, self.write_sheet = (self.key,), self.key
+            self.write_label = self.label
 
     @property
     def kind_field(self) -> flows.Field | None:

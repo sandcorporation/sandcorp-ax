@@ -1,4 +1,5 @@
-"""주문 흐름이 AI 단계에 묻는 것: 파서가 비운 칸(거래처·품목·수량)과 기준 자료에 있는 후보.
+"""주문 흐름이 AI 단계에 묻는 것: 파서가 비운 칸(거래처·품목·수량)과 기준 자료에 있는 후보,
+그리고 거래처를 모르는 주문이면 글에 적힌 주문처(이름·전화·주소)와 근거 문장.
 
 묻기·한도·비용 기록은 틀(`intake.ai`)이 한다.
 """
@@ -16,12 +17,14 @@ from intake.flows import AiAsk
 from orders import parser, reference
 
 PURPOSE = "orders.fill"
+PARTY = "party"  # 장부에 없을 수 있는 주문처의 칸
 
 prompts.default_prompt(
     PURPOSE,
     system=(
         "농자재 도매상의 주문 메시지에서 비어 있는 칸만 채운다. 거래처·품목은 주어진 후보의 "
-        "코드만 쓴다. 확실하지 않으면 null."
+        "코드만 쓴다. 확실하지 않으면 null. 주문처를 물으면 party 에 메시지에 적힌 글자 그대로 "
+        "이름·전화·주소를 옮기고, 그렇게 본 근거를 evidence 에 짧은 문장으로 쓴다."
     ),
     template=("메시지:\n{{ text }}\n\n{{ lists }}채울 칸:\n{{ blanks }}"),
     params={"max_tokens": 512},
@@ -29,6 +32,15 @@ prompts.default_prompt(
         "type": "object",
         "properties": {
             "customer": {"type": ["string", "null"]},
+            "party": {
+                "type": ["object", "null"],
+                "properties": {
+                    "name": {"type": ["string", "null"]},
+                    "phone": {"type": ["string", "null"]},
+                    "address": {"type": ["string", "null"]},
+                    "evidence": {"type": "array", "items": {"type": "string"}},
+                },
+            },
             "lines": {
                 "type": "array",
                 "items": {
@@ -69,10 +81,38 @@ def _blank_text(draft: parser.Draft, wanted: list[str]) -> str:
         if name == "customer":
             rows.append("- 거래처")
             continue
+        if name == PARTY:
+            rows.append("- 주문처(party): 메시지에 적힌 이름·전화·주소와 근거")
+            continue
         what, _, index = name.partition(":")
         raw = draft.lines[int(index)].raw
         rows.append(f"- {index}줄 {'품목' if what == 'item' else '수량'}: {raw}")
     return "\n".join(rows)
+
+
+def _party(answer: object, text: str) -> dict[str, Any]:
+    """모델이 뽑은 주문처 칸 가운데 메시지에 실제로 있는 것만(지어낸 값은 버린다)."""
+    if not isinstance(answer, dict):
+        return {}
+    plain, numbers = "".join(text.split()), re.sub(r"\D", "", text)
+    found: dict[str, Any] = {}
+    for key, limit in (("name", 100), ("phone", 32), ("address", 200)):
+        value = answer.get(key)
+        if not isinstance(value, str) or not value.strip():
+            continue
+        if key == "phone":
+            digits = re.sub(r"\D", "", value)
+            there = bool(digits) and digits in numbers
+        else:
+            there = "".join(value.split()) in plain
+        if there:
+            found[key] = value.strip()[:limit]
+    evidence = answer.get("evidence")
+    if found and isinstance(evidence, list):
+        said = [s.strip()[:200] for s in evidence if isinstance(s, str) and s.strip()]
+        if said:
+            found["evidence"] = said[:3]
+    return found
 
 
 def _number(value: object) -> parser.Number | None:
@@ -81,8 +121,10 @@ def _number(value: object) -> parser.Number | None:
     return int(value) if float(value).is_integer() else float(value)
 
 
-def candidates(ref: parser.Reference, wanted: list[str], answer: object) -> dict[str, Any]:
-    """모델 답에서 물은 칸의, 기준 자료에 있는 값만 남긴다."""
+def candidates(
+    ref: parser.Reference, wanted: list[str], answer: object, text: str = ""
+) -> dict[str, Any]:
+    """모델 답에서 물은 칸의, 기준 자료에 있는 값만 남긴다. 주문처는 메시지 `text` 에 있는 값만."""
     found: dict[str, Any] = {}
     if not isinstance(answer, dict):
         return found
@@ -105,6 +147,8 @@ def candidates(ref: parser.Reference, wanted: list[str], answer: object) -> dict
             lines[str(index)] = one
     if lines:
         found["lines"] = lines
+    if PARTY in wanted and (party := _party(answer.get(PARTY), text)):
+        found[PARTY] = party
     return found
 
 
@@ -201,7 +245,9 @@ def ask(draft: parser.Draft, skip: Iterable[str]) -> AiAsk | None:
         return None
     ref = reference.current()
     short = shortlist(ref, draft, wanted)
-    wanted = _answerable(wanted, short)
+    # 거래처 칸이 비었고 같은 이름도 없으면 새 거래처일 수 있다 — 후보가 없어도 주문처를 묻는다.
+    party = "customer" in wanted and not draft.customer.candidates
+    wanted = _answerable(wanted, short) + ([PARTY] if party else [])
     if not wanted:
         return None
     return AiAsk(PURPOSE, _variables(ref, draft, wanted, short), wanted)

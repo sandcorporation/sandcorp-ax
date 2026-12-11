@@ -69,6 +69,7 @@
 <figcaption class="ax-pane-h"><span class="sc-field-label">원문</span><span class="ax-muted" style="font-size: var(--text-xs)">{{ flow_def.source_label }}{% if d.at %} · <span class="ax-mono">{{ d.at }}</span>{% endif %}</span></figcaption>
 <blockquote class="ax-raw" style="margin: 0">{{ d.text|highlight:raw }}</blockquote>
 </figure>
+{% if card.extra.panel %}<div class="ax-draft">{% include card.extra.panel %}{% endif %}
 <form method="post" class="ax-draft" action="{% url 'intake:decide' slug=tenant.slug message_id=m.id %}" aria-label="초안">
 {% csrf_token %}
 <div class="ax-pane-h" style="margin: 0"><span class="sc-field-label">초안</span><span class="sc-badge sc-badge--neutral">{{ flow_def.label }} 칸</span></div>
@@ -82,6 +83,7 @@
 <button type="submit" name="action" value="skip" class="sc-btn sc-btn--danger sc-btn--sm ax-push" formnovalidate>버리기</button>
 </div>
 </form>
+{% if card.extra.panel %}</div>{% endif %}
 </div>
 </div>
 {% endif %}

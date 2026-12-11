@@ -11,6 +11,7 @@ from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat, seat
 from connector import snapshots
+from connector.testing import bind_all
 from intake.models import Message
 from orders import reference
 from orders.tests.test_confirm_box import _form
@@ -24,6 +25,7 @@ BATCH = "[선우길] [오전 5:50] 상토 삼십포\n[반영순] [오전 7:02] �
 @pytest.fixture
 def staff(transactional_db: None) -> Seat:
     s = seat("alpha", role="staff")
+    bind_all(s.tenant, "orders")
     with with_tenant(s.tenant):
         reference.replace(json.loads(DATA.read_text()))
     return s
