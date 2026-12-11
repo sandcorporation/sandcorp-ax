@@ -132,7 +132,7 @@ def test_scenario_2_inquiry_then_on_with_copy(admin: Seat) -> None:
     # Reply-To 는 보낸 계정과 왜 다른지 한 줄로(#195) — 길 뜻 줄과 같은 말
     hint = mail_settings.REPLY_TO_HINT
     assert (
-        f'<dt>Reply-To</dt><dd><span class="ax-mono">help@example.com</span>'
+        f'<dt>답장 받는 주소</dt><dd><span class="ax-mono">help@example.com</span>'
         f'<span class="sc-field-hint">{hint}</span></dd>'
     ) in body
     assert all(hint in mail_settings.ROUTE_HINTS[k] for k in ("ours", "customer"))

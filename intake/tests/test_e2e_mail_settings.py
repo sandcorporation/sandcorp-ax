@@ -134,7 +134,7 @@ def test_keyboard_only_mail_panel_at_390px(
         "한 줄에 하나 · 이 주소에서 전달한 메일은 고객 칸 없이 건이 됨"
     )
     folder = form.get_by_role("combobox", name="폴더")
-    expect(folder).to_be_hidden()  # 자동 전달으로 받는 동안
+    expect(folder).to_be_hidden()  # 자동 전달로 받는 동안
     form.get_by_role("radio", name="자동 전달").focus()
     page.keyboard.press("ArrowDown")
     expect(form.get_by_role("radio", name="연결 메일함")).to_be_focused()

@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 from sandcorp_kit.core.clock import now
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat, assert_isolated, seat
@@ -315,6 +317,21 @@ def test_skipping_every_bundled_order_closes_the_proposal(two_tenants: tuple[Sea
     assert a.client.post(a.url(f"m/{first.pk}/"), {"action": "restore"}).status_code == 303
     with with_tenant(a.tenant):
         assert CustomerProposal.objects.exclude(state="discarded").count() == 1
+
+
+def test_skipping_locks_the_proposal_before_the_order_like_confirming(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    """버리기와 확인이 거꾸로 잠그면 서로 기다린다 — 둘 다 제안 → 건 차례."""
+    a, _ = two_tenants
+    _load(a)
+    first, _second = _two(a)
+    with CaptureQueriesContext(connection) as queries:
+        assert a.client.post(a.url(f"m/{first.pk}/"), {"action": "skip"}).status_code == 303
+    locks = [q["sql"] for q in queries if "FOR UPDATE" in q["sql"]]
+    proposal = next(i for i, q in enumerate(locks) if 'FROM "proposals_customerproposal"' in q)
+    order = next(i for i, q in enumerate(locks) if 'FROM "intake_message"' in q)
+    assert proposal < order
 
 
 def test_skipping_every_bundled_order_closes_a_draft_too(

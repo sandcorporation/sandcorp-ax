@@ -57,7 +57,7 @@ ROUTE_HINTS = {
     "forward": "문의 메일함의 자동 전달로 받습니다",
     "mailbox": "연결한 메일함의 폴더에서 바로 가져옵니다",
     "ours": f"서비스 발송 주소에서 나갑니다 · {REPLY_TO_HINT}",
-    "customer": f"연결한 연결한 메일 계정에서 나갑니다 · {REPLY_TO_HINT}",
+    "customer": f"연결한 메일 계정에서 나갑니다 · {REPLY_TO_HINT}",
 }
 MAILBOX_ROUTES = frozenset({"mailbox", "customer"})
 """메일 연결(키트 `mailbox`)로만 쓰는 길 — 받기 `mailbox`·보내기 `customer`."""
@@ -271,7 +271,7 @@ class MailPanel:
         return [
             ("보낸 이 이름", current_tenant().name, False, ""),
             ("보낸 계정", self.sent_account, True, ""),
-            ("Reply-To", self.settings.inquiry_address or "—", True, REPLY_TO_HINT),
+            ("답장 받는 주소", self.settings.inquiry_address or "—", True, REPLY_TO_HINT),
             ("하루 상한", f"{DAILY_LIMIT}통", False, ""),
             ("본문 보관", f"{KEEP_DAYS}일", False, ""),
         ]
@@ -302,7 +302,7 @@ def last_forward(flow_key: str, address: InboundAddress | None) -> datetime | No
 
 
 def not_forwarded(flow_key: str, settings: FlowSettings) -> bool:
-    """자동 전달으로 받는데 지금 받는 주소로 아직 아무것도 오지 않았나 — 켜기 알림에 함께 말한다."""
+    """자동 전달로 받는데 지금 받는 주소로 아직 아무것도 오지 않았나 — 켜기 알림에 함께 말한다."""
     if settings.mail_route == "mailbox":
         return False
     return last_forward(flow_key, inbound.active(flow_key)) is None

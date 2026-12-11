@@ -152,7 +152,7 @@ def test_scenario_6_same_connection_replies_in_same_thread(admin: Seat, server: 
     panel = admin.client.get(admin.url(FLOW)).content.decode()
     assert (
         f'<dt>보낸 계정</dt><dd><span class="ax-mono">{HELP.mail} · Outlook</span></dd>'
-        f'<dt>Reply-To</dt><dd><span class="ax-mono">{HELP.mail}</span>'
+        f'<dt>답장 받는 주소</dt><dd><span class="ax-mono">{HELP.mail}</span>'
         f'<span class="sc-field-hint">{REPLY_TO_HINT}</span></dd>'
     ) in panel
 
