@@ -18,6 +18,7 @@ from sandcorp_kit.core.scopes import has_scope
 
 from connector import jobs
 from connector.models import Job, SnapshotRow
+from intake import korean
 from intake.models import LedgerEntry, Message
 from proposals.models import CustomerProposal, ProposalMessage
 from proposals.transitions import (
@@ -127,7 +128,9 @@ def apply(
         if not (code and _in_open(code, proposal.pk)):
             raise
         proposal.refresh_from_db()
-        return proposal, Rejected(Refusal.DUPLICATE_CODE, f"코드 {code} 는 이미 있습니다")
+        return proposal, Rejected(
+            Refusal.DUPLICATE_CODE, f"코드 {code}{korean.eun(code)} 이미 있습니다"
+        )
     LedgerEntry.objects.create(
         at=proposal.updated_at,
         action=LedgerEntry.Action.PROPOSAL_MOVED,

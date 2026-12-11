@@ -1,2 +1,2 @@
-<dl class="ax-kv" aria-label="{{ name }} 장부에 적을 칸"><dt>코드</dt><dd class="ax-mono">{{ code|default:"—" }}</dd><dt>이름</dt><dd>{{ name }}</dd><dt>전화</dt><dd>{{ draft.phone|default:"—" }}</dd><dt>주소</dt><dd>{{ draft.address|default:"—" }}</dd></dl>
+<dl class="ax-kv" role="group" aria-label="{{ name }} 장부에 적을 칸"><dt>코드</dt><dd class="ax-mono">{{ code|default:"—" }}</dd><dt>이름</dt><dd>{{ name }}</dd>{% if "phone" not in unmapped %}<dt>전화</dt><dd>{{ draft.phone|default:"—" }}</dd>{% endif %}{% if "address" not in unmapped %}<dt>주소</dt><dd>{{ draft.address|default:"—" }}</dd>{% endif %}</dl>
 {% if state == "awaiting_copy" %}<p>엑셀 거래처 탭에 코드 {{ code }} 로 적으면 맞춥니다</p>{% endif %}

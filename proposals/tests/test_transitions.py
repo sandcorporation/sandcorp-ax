@@ -146,7 +146,7 @@ def test_duplicate_code_is_refused(state: State, event: Event, where: str) -> No
     ctx = _passing(event)
     ctx = replace(ctx, code_in_copy=where == "code_in_copy", code_in_open=where == "code_in_open")
     got = next_state(state, event, ctx)
-    assert got == Rejected(Refusal.DUPLICATE_CODE, "코드 C0042 는 이미 있습니다")
+    assert got == Rejected(Refusal.DUPLICATE_CODE, "코드 C0042는 이미 있습니다")
 
 
 # 사람이 장부에 넣은 코드를 적는 사건 — 사본에 있는 것이 정상이다.
@@ -158,7 +158,7 @@ def test_code_already_in_the_ledger_skips_the_copy_check_but_not_open_proposals(
     in_copy = next_state(state, event, replace(ctx, code_in_copy=True))
     assert in_copy == Move(S.AWAITING_COPY, Ord.HELD)
     in_open = next_state(state, event, replace(ctx, code_in_open=True))
-    assert in_open == Rejected(Refusal.DUPLICATE_CODE, "코드 C0042 는 이미 있습니다")
+    assert in_open == Rejected(Refusal.DUPLICATE_CODE, "코드 C0042는 이미 있습니다")
 
 
 def test_matching_an_existing_customer_does_not_check_duplicates() -> None:

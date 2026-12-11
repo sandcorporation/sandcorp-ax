@@ -46,8 +46,8 @@ def customer(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
         request.ax_customer = form  # type: ignore[attr-defined]
         return intake_views.page_at(request, message_id, status)
 
-    def done(text: str, url: str = back) -> HttpResponse:
-        shell.notify(request, text, focus=True)
+    def done(text: str, url: str = back, focus: bool | str = True) -> HttpResponse:
+        shell.notify(request, text, focus=focus)
         return HttpResponseRedirect(url, status=303)
 
     def rejected(result: Rejected, posted: dict[str, str]) -> HttpResponse:
@@ -59,7 +59,12 @@ def customer(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
         return refuse(customers.Form(head=result.reason, posted=posted), status)
 
     step = request.POST.get("step", "")
-    values = {name: request.POST.get(name, "").strip()[:200] for name in customers.FIELDS}
+    unmapped = customers.unmapped_fields()  # 화면에 칸이 없는 것은 초안 값을 그대로 둔다
+    values = {
+        name: request.POST.get(name, "").strip()[:200]
+        for name in customers.FIELDS
+        if name not in unmapped
+    }
     if step in MATCH_STEPS:
         field = MATCH_STEPS[step]
         found = Customer.objects.filter(code=request.POST.get(field, "")).first()
@@ -71,7 +76,7 @@ def customer(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
     if step == "new":
         if result := customers.new(proposal.pk, by=by, scopes=scopes):
             return rejected(result, {})
-        return done("등록 초안을 만들었습니다.")
+        return done("등록 초안을 만들었습니다.", focus="customer")  # 폼이 접힌 화면 아래에 있다
     if step == "discard":
         if result := customers.discard(proposal.pk, by=by, scopes=scopes):
             return rejected(result, {})
@@ -91,8 +96,8 @@ def customer(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
     if result := send(proposal.pk, values, by=by, scopes=scopes):
         return rejected(result, values)
     if step == "write":
-        return done(f"코드 {values['code']} 를 장부에 쓰는 중입니다.")
-    return done(f"코드 {values['code']} 가 장부에 보이면 맞춥니다.")
+        return done(f"코드 {values['code']}{korean.eul(values['code'])} 장부에 쓰는 중입니다.")
+    return done(f"코드 {values['code']}{korean.i(values['code'])} 장부에 보이면 맞춥니다.")
 
 
 @member_page("intake.paste")

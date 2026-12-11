@@ -54,7 +54,7 @@
 </div>
 {% else %}
 <div class="sc-panel-section ax-dt-head">
-<h2 id="dt-h" class="ax-dt-title" tabindex="-1"{% if toast.focus or from_list %} data-focus{% endif %}><span class="ax-muted" style="font-size: 0.8125rem; font-weight: 500; margin-right: 6px"><span class="ax-mono">{{ current.no }}</span>번</span>{{ current.name }}</h2>
+<h2 id="dt-h" class="ax-dt-title" tabindex="-1"{% if toast.focus and toast.focus != "customer" or from_list %} data-focus{% endif %}><span class="ax-muted" style="font-size: 0.8125rem; font-weight: 500; margin-right: 6px"><span class="ax-mono">{{ current.no }}</span>번</span>{{ current.name }}</h2>
 {% if kind_label %}<span class="sc-badge sc-badge--{{ kind_tone }}">{{ kind_label }}</span>{% endif %}
 {% if m.state == "held" %}<span class="sc-badge sc-badge--warning ax-dot">보류</span>{% endif %}
 <span class="ax-dt-meta ax-mono">{{ m.paste.pasted_at|date:"n/j H:i" }}</span>

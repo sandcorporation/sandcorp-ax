@@ -114,6 +114,8 @@ def _step(
     )
     if decided:
         _close_held(message, by)
+    if to == Message.State.SKIPPED:
+        flows.of(message).on_skip(message, by)
     card_changed(message)
 
 

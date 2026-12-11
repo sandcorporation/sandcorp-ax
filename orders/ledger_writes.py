@@ -113,14 +113,17 @@ def _await_copy(
 
 def _send(proposal: CustomerProposal) -> None:
     """제안의 코드·초안으로 거래처 새 줄 일감을 만들어 제안에 맨다. 장부에 열이 없는 칸은
-    초안에서도 빼서, 쓴 것처럼 보이지 않게 한다."""
+    일감에서만 뺀다 — 초안 값은 그대로 두어, 열이 생기면 다시 쓸 수 있다."""
     unmapped = customers.unmapped_fields()
-    proposal.draft = {k: v for k, v in proposal.draft.items() if k not in unmapped}
     cells = {"name": customers.name_of(proposal)}
-    cells |= {k: str(v) for k in ("phone", "address") if (v := proposal.draft.get(k))}
+    cells |= {
+        k: str(v)
+        for k in ("phone", "address")
+        if k not in unmapped and (v := proposal.draft.get(k))
+    }
     line = {"id": proposal.waiting_code, "new_only": True, "cells": cells}
     proposal.job = jobs.create(Job.Kind.WRITE, {"sheet": proposals.SHEET, "lines": [line]})
-    proposal.save(update_fields=["draft", "job"])
+    proposal.save(update_fields=["job"])
     _redraw(proposal)
 
 

@@ -8,12 +8,15 @@ from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.core.models import Membership
 
 from accounts.testing import Seat, seat
+from axhelper.excel import SheetMap
 from connector import api
 from connector.models import Write
+from connector.testing import bind
 from intake.models import Message
 from orders.tests.test_customers import (
     _confirm,
     _fresh,
+    _load,
     _page,
     _proposal,
     _state,
@@ -136,10 +139,13 @@ def test_unconfirmed_orders_are_not_shown_as_sent_once_the_customer_is_in(
     _copy(a, "C100")
     page = _screen(a)
     assert _rows(page) == ["들녘농원 거래처 쓰기, 반영됨"]
+    assert "오늘 반영됨</dt>" in page and 'title="끝나지 않은 쓰기 0"' in page
     assert "묶인 주문 2 · 확인 전</summary>" in page and "나감" not in page
 
     assert _confirm(a, _fresh(a, first)).status_code == 303
-    assert "묶인 주문 2 · 나감 1 · 확인 전 1" in _screen(a)
+    page = _screen(a)
+    assert "묶인 주문 2 · 나감 1 · 확인 전 1" in page
+    assert ">나감</span>" in page and ">확인 전</span>" in page  # 펼치면 건마다 상태
     with with_tenant(a.tenant):
         Write.objects.filter(message=first).update(status=Write.Status.DONE)
     assert "완료 1" in _screen(a)
@@ -162,7 +168,7 @@ def test_waiting_code_can_be_fixed(two_tenants: tuple[Seat, Seat]) -> None:
         mine = CustomerProposal.objects.get(state="awaiting_copy").pk
     data = {"action": "fix", "proposal": mine, "code": "C200"}
     taken = a.client.post(a.url("writes/customers/"), data)
-    assert taken.status_code == 409 and "코드 C200 는 이미 있습니다" in taken.content.decode()
+    assert taken.status_code == 409 and "코드 C200은 이미 있습니다" in taken.content.decode()
     assert a.client.post(a.url("writes/customers/"), data | {"code": "C101"}).status_code == 303
     with with_tenant(a.tenant):
         assert CustomerProposal.objects.get(pk=mine).waiting_code == "C101"
@@ -238,3 +244,23 @@ def test_waiting_customer_shows_what_to_write_in_the_ledger(
     for page in (_screen(a), _page(a, first)):
         entry = page[page.index('aria-label="들녘농원 장부에 적을 칸"') :].split("</dl>")[0]
         assert "<dt>전화</dt><dd>—</dd><dt>주소</dt><dd>—</dd>" in entry
+
+
+def test_ledger_entry_leaves_out_columns_the_ledger_lacks(two_tenants: tuple[Seat, Seat]) -> None:
+    a, _ = two_tenants
+    _load(a)
+    bind(a.tenant, {"customers": SheetMap(tab="거래처", id_col="A", columns={"name": "B"})})
+    first, _second = _two(a)
+    assert _step(a, first, "new").status_code == 303
+    assert _step(a, first, "later", name="들녘농원", code="C100").status_code == 303
+    for page in (_screen(a), _page(a, first)):
+        entry = page[page.index('aria-label="들녘농원 장부에 적을 칸"') :].split("</dl>")[0]
+        assert "<dt>이름</dt>" in entry and "<dt>전화</dt>" not in entry
+        assert "<dt>주소</dt>" not in entry
+        assert 'role="group" aria-label="들녘농원 장부에 적을 칸"' in page
+
+
+def test_every_write_status_has_a_word_for_the_bound_orders() -> None:
+    from orders.customer_writes_page import SENT
+
+    assert set(SENT) == set(Write.Status)

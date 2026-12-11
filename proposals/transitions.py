@@ -12,6 +12,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 
+from intake import korean
+
 
 class State(StrEnum):
     PROPOSED = "proposed"
@@ -185,7 +187,9 @@ def _check(state: State, event: Event, ctx: Context) -> Rejected | None:
     if (event in _NEW_CODE and (ctx.code_in_copy or ctx.code_in_open)) or (
         event in _IN_LEDGER and ctx.code_in_open
     ):
-        return Rejected(Refusal.DUPLICATE_CODE, f"코드 {ctx.code} 는 이미 있습니다")
+        return Rejected(
+            Refusal.DUPLICATE_CODE, f"코드 {ctx.code}{korean.eun(ctx.code)} 이미 있습니다"
+        )
     if event is E.RESEND and ctx.stop_reason in (EXISTS, TWO_ROWS):
         return Rejected(
             Refusal.USE_MANUAL,

@@ -18,7 +18,7 @@
 </fieldset>
 {% elif c.only %}<input type="hidden" name="candidate" value="{{ c.only.code }}">{% endif %}
 {% if c.evidence %}<ul aria-label="근거">{% for e in c.evidence %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
-<dl class="ax-kv" aria-label="뽑은 칸"><dt>이름</dt><dd>{{ fields.name|default:"—" }}</dd><dt>전화</dt><dd>{{ fields.phone|default:"—" }}</dd><dt>주소</dt><dd>{{ fields.address|default:"—" }}</dd></dl>
+<dl class="ax-kv" role="group" aria-label="뽑은 칸"><dt>이름</dt><dd>{{ fields.name|default:"—" }}</dd><dt>전화</dt><dd>{{ fields.phone|default:"—" }}</dd><dt>주소</dt><dd>{{ fields.address|default:"—" }}</dd></dl>
 <div class="ax-actions" role="group" aria-labelledby="cust-prop">
 {% if c.proposal.candidates %}<button type="submit" name="step" value="same" class="sc-btn sc-btn--sm" aria-label="{{ c.same_label }}">같음</button>{% endif %}
 <button type="submit" name="step" value="new" class="sc-btn sc-btn--sm{% if c.proposal.candidates %} sc-btn--secondary{% endif %}">새 거래처</button>
@@ -38,7 +38,7 @@
 {% elif not has_helper %}<div role="status" class="sc-alert ax-alert ax-alert--warning">{% include "web/_icon.html" with name="warn" %}<span>도우미 없음 · 장부에 등록한 뒤 다시 맞추기</span></div>{% endif %}
 <div class="sc-field">
 <label class="sc-field-label" for="cust-name">이름 <span class="ax-req" aria-hidden="true">*</span></label>
-<input id="cust-name" name="name" class="sc-input" value="{{ fields.name }}" maxlength="100" aria-required="true"{% if not can_write %} readonly{% endif %}{% if cf.errors.name %} aria-invalid="true" aria-describedby="cust-name-e"{% endif %}{% if cf.focus == "name" %} autofocus{% endif %}>
+<input id="cust-name" name="name" class="sc-input" value="{{ fields.name }}" maxlength="100" aria-required="true"{% if not can_write %} readonly{% endif %}{% if cf.errors.name %} aria-invalid="true" aria-describedby="cust-name-e"{% endif %}{% if cf.focus == "name" %} autofocus{% endif %}{% if toast.focus == "customer" and not cf.focus %} data-focus{% endif %}>
 {% if cf.errors.name %}<p id="cust-name-e" role="alert" class="sc-field-error">{{ cf.errors.name }}</p>{% endif %}
 </div>
 <div class="sc-field">
@@ -65,7 +65,7 @@
 </div>
 </details>
 {% if can_write %}<details class="ax-push">
-<summary class="sc-btn sc-btn--danger sc-btn--sm">버리기</summary>
+<summary class="sc-btn sc-btn--secondary sc-btn--sm">버리기</summary>
 <div>
 <p>버리면 묶인 주문 {{ c.bundled }}건도 버립니다. 되돌릴 수 없습니다.</p>
 <button type="submit" name="step" value="discard" class="sc-btn sc-btn--danger sc-btn--sm">묶인 주문까지 버리기</button>

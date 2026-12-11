@@ -22,7 +22,7 @@ from sandcorp_kit.core.context import current_tenant
 
 from connector import mapping, snapshots, writes
 from connector.models import Helper
-from intake import flows
+from intake import flows, korean
 from intake import services as intake_services
 from intake.card_hooks import card_changed
 from intake.models import Handoff, Message
@@ -143,7 +143,14 @@ def consider(message: Message) -> CustomerProposal | None:
         key, party.phone, [judge.OpenProposal(p.pk, p.name_key, p.phone) for p in others]
     )
     if target:
+        earlier = list(
+            Message.objects.filter(
+                pk__in=ProposalMessage.objects.filter(proposal_id=target).values("message_id")
+            ).exclude(pk=message.pk)
+        )
         ProposalMessage.objects.create(proposal_id=target, message=message)
+        for other in earlier:
+            card_changed(other)  # 먼저 올린 카드의 「묶인 건 N」이 바뀐다
         return CustomerProposal.objects.get(pk=target)
     fields = {"name": party.name, "phone": party.phone, "address": party.address}
     if not verdict.same:
@@ -157,6 +164,22 @@ def consider(message: Message) -> CustomerProposal | None:
         evidence=[*verdict.reasons, *said],
         draft=fields,
     )
+
+
+def skipped(message: Message, by: AbstractBaseUser) -> None:
+    """묶인 건을 모두 버렸으면 아직 열린 제안(제안·초안)은 닫는다. 쓰기에 들어간 제안은 둔다."""
+    mine = ProposalMessage.objects.filter(message=message).values("proposal_id")
+    for proposal in CustomerProposal.objects.select_for_update().filter(
+        pk__in=mine, state__in=(State.PROPOSED, State.DRAFT)
+    ):
+        others = Message.objects.filter(
+            pk__in=ProposalMessage.objects.filter(proposal=proposal).values("message_id")
+        )
+        if not others.exclude(state=Message.State.SKIPPED).exists():
+            proposals.apply(proposal.pk, Event.DISCARD, by=by, scopes=[proposals.WRITE_SCOPE])
+        else:
+            for other in linked(proposal):
+                card_changed(other)
 
 
 @transaction.atomic
@@ -297,7 +320,7 @@ def check_fields(proposal_id: str, values: Mapping[str, str]) -> dict[str, str]:
     if not code:
         errors["code"] = "코드를 적으세요"
     elif proposals.code_taken(code, proposal_id):
-        errors["code"] = f"코드 {code} 는 이미 있습니다"
+        errors["code"] = f"코드 {code}{korean.eun(code)} 이미 있습니다"
     return errors
 
 
@@ -334,7 +357,7 @@ class Panel:
         found = self.proposal.candidates
         if self.only:
             name = self.only["name"]
-            return f"{name}({self.only['code']}){_gwa(name)} 같음"
+            return f"{name}({self.only['code']}){korean.gwa(name)} 같음"
         return f"후보 {len(found)}곳" if found else "새 거래처"
 
     @property
@@ -343,19 +366,12 @@ class Panel:
         if not self.only:
             return "고른 거래처와 같음"
         name = self.only["name"]
-        return f"{name}{_gwa(name)} 같음"
+        return f"{name}{korean.gwa(name)} 같음"
 
     @property
     def evidence(self) -> list[str]:
         mine = self.only["reasons"] if self.only else []
         return [*mine, *self.proposal.evidence]
-
-
-def _gwa(word: str) -> str:
-    last = word[-1:]
-    if "가" <= last <= "힣":
-        return "과" if (ord(last) - ord("가")) % 28 else "와"
-    return "와"
 
 
 def panels(message_ids: Collection[str]) -> dict[str, Panel]:

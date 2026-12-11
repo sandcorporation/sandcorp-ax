@@ -16,11 +16,13 @@ from connector import mapping
 from connector.models import ColumnMap, Snapshot
 from intake import flows, shell
 from intake.models import Handoff, Message
-from orders import parser, services
+from orders import customers, parser, reference, services
 from orders.flow import qty_text
 from orders.models import Customer
 
 PAGE_SIZE = 100
+EMPTY_CELL = "사본에 값 없음"
+NO_COLUMN = "장부에 열 없음"
 RECENT = 20  # 상세의 주문·건·넘길 일마다 보이는 줄 수
 EXTRA_COLUMNS = 5  # 목록에 보이는 추가 칸 수
 PHONE_DIGITS = 4  # 검색어의 숫자가 이만큼은 돼야 전화로 찾는다
@@ -105,11 +107,12 @@ def _day(value: str) -> str:
 def recent_orders(code: str) -> list[dict[str, str]]:
     """장부에서 그 거래처의 줄, 받은 날이 늦은 것부터."""
     mine = (r for r in services.ledger_rows() if r.customer_code == code)
+    ref = reference.current()
     return [
         {
             "received": _day(r.received_at),
             "qty": f"{qty_text(r.qty)}{r.unit}",
-            "item": r.item_raw,
+            "item": parser.row_item_label(ref, r),  # 원문 줄 전체가 아니라 품목 이름
             "delivery": _day(r.delivery_date),
             "round": r.seq or "—",
         }
@@ -146,8 +149,16 @@ def fields(customer: Customer) -> list[tuple[str, str, str]]:
         ("주소", customer.address),
         ("담당자", customer.contact),
     ]
-    return [(label, value, "") for label, value in fixed] + [
-        (name, customer.extra.get(name, ""), roles.get(name, "")) for name in names
+    unmapped = customers.unmapped_fields()
+    keys = {"전화": "phone", "주소": "address"}
+
+    def shown(label: str, value: str) -> str:
+        if value:
+            return value
+        return NO_COLUMN if keys.get(label) in unmapped else EMPTY_CELL
+
+    return [(label, shown(label, value), "") for label, value in fixed] + [
+        (name, customer.extra.get(name) or EMPTY_CELL, roles.get(name, "")) for name in names
     ]
 
 
@@ -175,4 +186,5 @@ def customer_detail(request: HttpRequest, slug: str, code: str) -> HttpResponse:
     }
     if customer:
         context |= {"fields": fields(customer), "orders": recent_orders(code)}
+    context["copy"] = Snapshot.objects.filter(sheet="customers").first()
     return render(request, "orders/customer_detail.html", context)

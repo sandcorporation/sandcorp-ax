@@ -17,6 +17,7 @@ from sandcorp_kit.core.models import Tenant
 from accounts.testing import Seat
 from connector import jobs
 from connector.models import Job, Snapshot, SnapshotRow
+from intake import korean
 from intake.models import LedgerEntry, Message, Paste
 from proposals import services
 from proposals.models import CustomerProposal
@@ -135,7 +136,9 @@ def test_code_must_be_new_except_when_a_person_put_it_in_the_ledger(
         assert services.propose_code() == "C0008"  # 초안 코드도
         for taken in ("C0001", "C0003"):  # 사본, 열린 제안
             got = _do(second, Event.WRITE, code=taken)
-            assert got == Rejected(Refusal.DUPLICATE_CODE, f"코드 {taken} 는 이미 있습니다")
+            assert got == Rejected(
+                Refusal.DUPLICATE_CODE, f"코드 {taken}{korean.eun(taken)} 이미 있습니다"
+            )
         assert services.code_taken("C0001")
         assert not services.code_taken("C0003", first.pk)
         assert not services.code_taken("C0100")
@@ -282,7 +285,7 @@ def test_two_proposals_taking_one_code_at_once(two_tenants: tuple[Seat, Seat]) -
         lambda: _do(first, Event.WRITE, code="C0042"),
         lambda: _do(second, Event.WRITE, code="C0042"),
     )
-    assert late == Rejected(Refusal.DUPLICATE_CODE, "코드 C0042 는 이미 있습니다")
+    assert late == Rejected(Refusal.DUPLICATE_CODE, "코드 C0042는 이미 있습니다")
     with with_tenant(a.tenant):
         assert (_fresh(second).state, _fresh(second).waiting_code) == ("proposed", "")
 

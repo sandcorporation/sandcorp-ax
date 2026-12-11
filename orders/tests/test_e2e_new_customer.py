@@ -38,6 +38,8 @@ def test_new_customer_draft_by_keyboard_on_a_phone(
     page.keyboard.press("Enter")
     name = page.get_by_role("textbox", name="이름")
     expect(name).to_have_value("들녘농원")
+    expect(name).to_be_focused()  # 맨 위 제목이 아니라 폼으로 간다
+    assert name.evaluate("e => e.getBoundingClientRect().bottom <= innerHeight")
     assert page.evaluate("document.documentElement.scrollWidth") <= 390
     name.fill("")
     page.keyboard.press("Enter")  # 도우미가 없으면 첫 단추는 「등록 뒤 다시 맞추기」

@@ -377,6 +377,9 @@ class OrderFlow(flows.Flow):
     def on_ready(self, message: Message) -> None:
         customers.consider(message)
 
+    def on_skip(self, message: Message, by: AbstractBaseUser) -> None:
+        customers.skipped(message, by)
+
     def on_restore(self, message: Message) -> None:
         customers.restored(message)
 

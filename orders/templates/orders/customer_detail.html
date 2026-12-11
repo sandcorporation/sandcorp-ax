@@ -1,7 +1,7 @@
 {% extends "web/app.html" %}
 {% block main %}
 <section class="ax-view" aria-labelledby="c-h">
-<div class="sc-page-head"><div><h1 id="c-h" class="sc-page-head-title">{% if customer %}{{ customer.name }}{% else %}사본에 없는 거래처{% endif %} <span class="ax-mono">{{ code }}</span></h1></div></div>
+<div class="sc-page-head"><div><h1 id="c-h" class="sc-page-head-title">{% if customer %}{{ customer.name }}{% else %}사본에 없는 거래처{% endif %} <span class="ax-mono">{{ code }}</span></h1>{% if copy %}<p class="sc-page-head-sub">사본 읽은 때 <span class="ax-mono">{{ copy.read_at|date:"n/j H:i" }}</span></p>{% endif %}</div></div>
 {% if customer %}<section class="sc-panel" aria-labelledby="c-fields"><div class="sc-panel-section"><h2 id="c-fields" class="sc-panel-title">칸</h2>
 <dl class="ax-kv">{% for label, value, role in fields %}<dt>{{ label }}</dt><dd>{{ value|default:"—" }}{% if role %} <span class="sc-badge sc-badge--info">{{ role }}</span>{% endif %}</dd>{% endfor %}</dl>
 </div></section>

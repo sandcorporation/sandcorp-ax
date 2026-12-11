@@ -10,7 +10,7 @@
 - 원문 → 초안: `drafts`
 - 후보 찾기: `cards`(확인할 건에 그릴 값)·`ai_ask`·`ai_found`
 - 어댑터 쓰기 내용과 원래 줄 찾기: `write_sheet`·`write_rows`·`sheets`·`on_snapshot`
-- 건에 딸린 판단(선택): `on_ready`·`on_restore`·`lock_confirm`·`write_held`·`held_count`·
+- 건에 딸린 판단(선택): `on_ready`·`on_skip`·`on_restore`·`lock_confirm`·`write_held`·`held_count`·
   `card_context`
 - 출력물(선택): `output` 에 흐름의 화면을 걸고 `intake.printing` 을 쓴다
 - 확인 필요 보기(선택): `review` 에 흐름이 모을 것을 보이는 화면을 걸고 `review_count` 로 센다
@@ -220,6 +220,9 @@ class Flow:
 
     def on_ready(self, message: Message) -> None:
         """받은 건이 AI 후보 채움까지 끝났다(카드에 넣기 전). 부른 쪽 트랜잭션에서 돈다."""
+
+    def on_skip(self, message: Message, by: AbstractBaseUser) -> None:
+        """건을 버렸다(건너뛰기·흐름이 버림). 부른 쪽 트랜잭션에서 돈다."""
 
     def on_restore(self, message: Message) -> None:
         """버린 건을 되살렸다."""

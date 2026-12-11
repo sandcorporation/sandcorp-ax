@@ -36,6 +36,7 @@ from orders.tests.test_customers import (
     _two,
     _writes,
 )
+from proposals.models import CustomerProposal
 from proposals.tests.test_services import WRITE, _overlap
 from proposals.transitions import EXISTS, NOT_SEEN, TWO_ROWS, Rejected
 
@@ -155,6 +156,28 @@ def test_phone_and_address_are_taken_only_when_the_ledger_has_their_columns(
     assert job.payload["lines"][0]["cells"] == {"name": "들녘농원", **sent}
     draft = _proposal(a).draft
     assert {k: draft[k] for k in ("phone", "address") if draft.get(k)} == sent
+
+
+@pytest.mark.parametrize("step", ["write", "later"])
+def test_columns_the_ledger_lacks_keep_their_draft_values(
+    two_tenants: tuple[Seat, Seat], step: str
+) -> None:
+    a, _ = two_tenants
+    _load(a)
+    bind(a.tenant, {"customers": SheetMap(tab="거래처", id_col="A", columns={"name": "B"})})
+    with with_tenant(a.tenant):
+        Helper.objects.create(client_id="helper", seen_at=now())
+    first, _second = _two(a)
+    assert _step(a, first, "new").status_code == 303
+    with with_tenant(a.tenant):
+        p = CustomerProposal.objects.get()
+        p.draft = {**p.draft, "phone": "010-0000-9999", "address": "솔내읍 들판길 12"}
+        p.save(update_fields=["draft"])
+    assert _step(a, first, step, name="들녘농원", code="C100").status_code == 303
+    draft = _proposal(a).draft
+    assert (draft["phone"], draft["address"]) == ("010-0000-9999", "솔내읍 들판길 12")
+    for job in _customer_jobs(a):
+        assert job.payload["lines"][0]["cells"] == {"name": "들녘농원"}
 
 
 def test_two_rows_with_the_code_stop_and_manual_entry_applies_at_once(
