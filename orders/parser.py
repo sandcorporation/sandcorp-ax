@@ -1210,7 +1210,7 @@ def unit_key(customer: str, code: str | None, unit_raw: str | None) -> str:
 
 
 def _adds_half(unit: str) -> bool:
-    """「포 반」의 반은 배수가 아니라 더하기라 「2포 반 = 2.5포」를 기억하면 「10포 반」이 틀린다(#329)."""
+    """「반」은 배수가 아니라 더하기다 — 기억하면 「10포 반」이 틀린다(#329)."""
     return "반" in unit
 
 
