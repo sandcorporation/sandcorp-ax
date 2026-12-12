@@ -1,5 +1,7 @@
 """주문 확인 단추가 밀리거나 가려지지 않는다(#299·#300·#301) — 1280·1366 마우스, 390px 터치."""
 
+import re
+
 import pytest
 from playwright.sync_api import Browser, Locator, Page, expect
 from pytest_django.live_server_helper import LiveServer
@@ -63,6 +65,23 @@ def test_toast_stays_off_the_action_row_and_closes(
     page.keyboard.press("Enter")
     expect(toast).to_have_count(0)
     expect(page.get_by_role("main")).to_be_focused()
+
+
+def test_save_error_is_above_the_sticky_rows_at_390px(
+    page: Page, live_server: LiveServer, staff: Seat
+) -> None:
+    _open(page, live_server, staff, 390, 640)
+    page.get_by_label(re.compile("^수량")).fill("")
+    page.get_by_role("button", name="확인", exact=True).click()
+    error = page.locator("#save-e")
+    expect(error).to_be_focused()
+    # 오류 글이 화면 맨 아래(붙박이 줄 뒤)에 놓이는 높이에서 초점이 다시 가도 줄 위로 올라온다.
+    top = error.evaluate("e => e.getBoundingClientRect().top + scrollY")
+    page.set_viewport_size({"width": 390, "height": int(top + _box(error)[3]) + 8})
+    error.evaluate("e => { e.blur(); scrollTo(0, 0); e.focus(); }")
+    y, h = _box(error)[1], _box(error)[3]
+    actions = _box(page.locator(".ax-detail .ax-actions"))[1]
+    assert y >= 0 and y + h <= actions, (y, h, actions)
 
 
 def test_touch_at_390px_closes_the_toast_and_confirms_with_one_tap(

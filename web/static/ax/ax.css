@@ -422,6 +422,11 @@ a.sc-chip.ax-seg-opt{text-decoration:none}
 .ax-rows li.ax-rule--danger::after{background:var(--color-danger)}
 .ax-detail .ax-actions{position:sticky;bottom:0;z-index:2;margin-top:auto;padding-bottom:var(--space-3);background:var(--color-canvas)}
 .ax-actions .ax-push{border-color:var(--color-danger)}
+/* 초점으로 스크롤되는 자리가 붙박이 알림·단추 줄·아래 탭 뒤에 깔리지 않게(#301). 화면마다 두지 않는다. */
+:root{--stick-actions:0px;--stick-tabs:0px}
+:root:has(.ax-detail .ax-actions){--stick-actions:7rem}
+html{scroll-padding-bottom:calc(var(--stick-actions) + var(--stick-tabs))}
+html:has(.ax-toast){scroll-padding-top:5rem}
 .ax-steps{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin:0;padding:0;list-style:none;border:1px solid var(--color-line);border-radius:var(--radius);background:var(--color-canvas)}
 .ax-step{position:relative;display:flex;flex-direction:column;gap:2px;min-width:0;padding:var(--space-3) 14px}
 .ax-step+.ax-step{border-left:1px solid var(--color-line)}
@@ -438,6 +443,7 @@ a.sc-chip.ax-seg-opt{text-decoration:none}
 .ax-head-stats{flex:1 1 100%}
 .ax-head-stats .ax-stat{flex:1 1 0;min-width:0}
 .ax-detail .ax-actions{bottom:calc(3.5rem + env(safe-area-inset-bottom,0px))}
+:root{--stick-tabs:calc(3.5rem + env(safe-area-inset-bottom,0px))}
 .ax-steps{grid-template-columns:repeat(2,minmax(0,1fr))}
 .ax-step:nth-child(3){border-left:0}
 .ax-step:nth-child(n+3){border-top:1px solid var(--color-line)}
