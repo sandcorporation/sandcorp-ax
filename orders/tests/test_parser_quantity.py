@@ -157,6 +157,29 @@ CASES = [
     ("office", "볼펜 10EA 10월분", [("B1", 10, "EA")], OK),
     ("office", "볼펜 10EA 두 번째 창고", [("B1", 10, "EA")], OK),
     ("office", "볼펜 10EA 한번 확인해 주세요", [("B1", 10, "EA")], OK),
+    # 되풀이 말이 있는 건은 어느 줄의 날짜·시각·층·호든, 없어도 같은 꼴이 둘이면 막는다(#345)
+    ("agri", "고토 10포씩\n2층 3층", [("G1", None, None)], BLOCKED),
+    ("office", "복사지 3박스씩 2층 3층에", [("P1", None, None)], BLOCKED),
+    ("agri", "상토 10포 5일, 12일", [("S1", None, None)], BLOCKED),
+    ("agri", "상토 21포씩 보내주세요\n15일에\n25일에", [("S1", None, None)], BLOCKED),
+    ("agri", "상토 23포씩 오전 10시, 오후 2시까지", [("S1", None, None)], BLOCKED),
+    ("agri", "상토 24포 매일 3시에", [("S1", None, None)], BLOCKED),
+    ("agri", "상토 26포 매주 월요일 10시에", [("S1", None, None)], BLOCKED),
+    ("agri", "상토 10포씩 보내주세요\n302호", [("S1", None, None)], BLOCKED),
+    ("agri", "상토 10포 매주 화요일", [("S1", None, None)], BLOCKED),
+    ("office", "볼펜 10EA 301호, 302호", [("B1", None, None)], BLOCKED),
+    ("office", "볼펜 10EA 2층, 3층", [("B1", None, None)], BLOCKED),
+    ("agri", "상토 10포 화요일 목요일에", [("S1", None, None)], BLOCKED),
+    ("office", "볼펜 10EA 12월 20일까지, 27일까지", [("B1", None, None)], BLOCKED),
+    ("office", "볼펜 10EA 301호 2층", [("B1", 10, "EA")], OK),
+    ("agri", "상토 10포 24일 10시", [("S1", 10, "포")], OK),
+    ("agri", "상토 10포 12월 20일까지", [("S1", 10, "포")], OK),
+    ("agri", "상토 10포 오후 3시까지", [("S1", 10, "포")], OK),
+    ("agri", "상토 10포 5일에, 비료 5포 5일에", [("S1", 10, "포"), ("N1", 5, "포")], OK),
+    # 이음말 뒤의 품목 이름은 앞 수량의 것이 아니다 — 모르는 품목이 남의 이름을 빌리지 않는다
+    ("agri", "퇴비 2포하고 고토 5포", [(None, 2, "포"), ("G1", 5, "포")], BLOCKED),
+    ("agri", "퇴비 2포와 고토 5포", [(None, 2, "포"), ("G1", 5, "포")], BLOCKED),
+    ("agri", "고토 2포랑 상토 5포", [("G1", 2, "포"), ("S1", 5, "포")], OK),
 ]
 
 
@@ -186,6 +209,19 @@ def test_change_with_a_dropped_count_leaves_the_quantity_empty() -> None:
     ref = P.reference_from_dict({"products": PRICE_LISTS["agri"]})
     draft = P.parse(ref, "상토 10포 말고 20포 주 2번으로 바꿔주세요")
     assert (draft.kind, draft.lines[0].qty) == ("change", None)
+
+
+def test_part_of_a_long_item_name_does_not_borrow_the_next_item() -> None:
+    ref = P.reference_from_dict(
+        {
+            "products": [
+                {"code": "F1", "name": "들찬 복합비료 21-17-17", "unit": "포"},
+                {"code": "L1", "name": "석회고토", "unit": "포"},
+            ]
+        }
+    )
+    lines = P.build_lines(ref, "복합비료 2포랑 석회고토 5포")
+    assert [(line.code, line.qty) for line in lines] == [(None, 2), ("L1", 5)]
 
 
 @pytest.mark.parametrize("remembered", ["포 반", "포반"])

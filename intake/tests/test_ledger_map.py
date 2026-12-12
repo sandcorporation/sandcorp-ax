@@ -25,6 +25,8 @@ from intake.models import LedgerEntry
 if TYPE_CHECKING:
     from django.test.client import _MonkeyPatchedWSGIResponse
 
+    from intake.ledger_map_page import Section
+
 pytestmark = pytest.mark.django_db(transaction=True)
 
 URL = "settings/ledger-map/"
@@ -78,7 +80,11 @@ def form(**changes: str) -> dict[str, str]:
 def post(who: Seat, **changes: str) -> _MonkeyPatchedWSGIResponse:
     page = who.client.get(who.url(URL))
     section = page.context["sections"][0]
-    data = form(was_0=section.binding.kind if section.binding else "", sig_0=section.sig)
+    data = form(
+        was_0=section.binding.kind if section.binding else "",
+        sig_0=section.sig,
+        base_0=section.base,
+    )
     return who.client.post(who.url(URL), data | changes)
 
 
@@ -284,6 +290,68 @@ def test_picks_survive_refreshes_until_confirmed() -> None:
 
     assert post(admin, col_0_C="", col_0_D="phone", row_0="2").status_code == 302  # 확인
     assert "ledger_map_draft:alpha" not in admin.client.session
+
+
+def screen(who: Seat) -> Section:
+    shown: Section = who.client.get(who.url(URL)).context["sections"][0]
+    return shown
+
+
+def refresh(who: Seat, shown: Section, **changes: str) -> None:
+    """`shown` 화면에서 「새로고침」 — 그 화면의 값에 바꾼 것을 얹어 보낸다."""
+    data = {
+        "action": "keep",
+        "tab_0": shown.header.tab,
+        "was_0": shown.binding.kind if shown.binding else "",
+        "sig_0": shown.sig,
+        "base_0": shown.base,
+        "kind_0": shown.kind,
+        "row_0": shown.row_number,
+        "read_0": shown.row_number,
+        "id_0": shown.id_col,
+    } | {f"col_0_{r.column}": r.field for r in shown.rows}
+    who.client.post(who.url(URL), data | changes)
+
+
+def picked(shown: Section) -> tuple[str, str, dict[str, str]]:
+    return shown.kind, shown.id_col, {r.column: r.field for r in shown.rows if r.field}
+
+
+def arrive(fake: FakeProvider) -> None:
+    with llm_provider.override({"fake": fake}):
+        worker.run_once("test")
+
+
+def test_an_answer_that_arrived_before_the_refresh_is_shown() -> None:
+    """종류만 고르고 새로고침해도, 그새 온 제안의 코드 열·칸이 빈 값에 덮이지 않는다(#344 가)."""
+    admin = seat("alpha", role="admin")
+    read(admin)
+    waiting = screen(admin)
+    arrive(answer(("B", "name"), ("C", "phone")))
+    refresh(admin, waiting, kind_0="customers")
+    assert picked(screen(admin)) == ("customers", "A", {"B": "name", "C": "phone"})
+
+
+def test_an_answer_for_a_new_column_is_shown_after_a_refresh() -> None:
+    """맞춘 장부의 새 열 — 아무것도 고르지 않고 새로고침해도 제안이 보인다(#344 나)."""
+    admin = seat("alpha", role="admin")
+    bind(admin.tenant, {"customers": SheetMap(tab="거래처", id_col="A", columns={"name": "B"})})
+    read(admin)
+    waiting = screen(admin)
+    arrive(answer(("B", "name"), ("C", "phone")))
+    refresh(admin, waiting)
+    assert picked(screen(admin)) == ("customers", "A", {"B": "name", "C": "phone"})
+
+
+def test_a_suggestion_the_admin_cleared_stays_cleared() -> None:
+    admin = seat("alpha", role="admin")
+    read(admin)
+    suggest(admin, answer(("B", "name"), ("C", "phone")))
+    refresh(admin, screen(admin), col_0_C="")
+    for _ in range(2):  # 되살아난 화면에서 다시 눌러도 남는다
+        shown = screen(admin)
+        assert picked(shown) == ("customers", "A", {"B": "name"})
+        refresh(admin, shown)
 
 
 def test_keep_from_a_screen_older_than_the_read_does_not_move_picks() -> None:

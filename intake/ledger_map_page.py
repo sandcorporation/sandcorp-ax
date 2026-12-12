@@ -85,6 +85,7 @@ class Section:
     rereading: bool = False
     copy: Snapshot | None = None
     moved: bool = False  # 파일의 머리 줄이 확인한 것과 달라 사본을 바꾸지 않는다
+    base: str = ""  # 고르던 값을 얹기 전 선택 상자의 값(JSON) — 폼에 실려 바꾼 칸을 가린다
 
     @property
     def sig(self) -> str:
@@ -119,6 +120,29 @@ def _rows(header: SheetHeader, binding: SheetBinding | None) -> list[Row]:
     return rows
 
 
+def _values(s: Section) -> dict[str, str]:
+    """선택 상자에 보이는 값(빈 칸은 뺀다). 키는 폼 이름에서 시트 번호를 뺀 것."""
+    found = {"kind": s.kind, "id": s.id_col}
+    for r in s.rows:
+        found[f"col_{r.column}"], found[f"role_{r.column}"] = r.field, r.role
+    return {k: v for k, v in found.items() if v}
+
+
+def _named(values: Mapping[str, str], i: int) -> dict[str, str]:
+    """`_values` 의 키에 시트 번호를 넣은 폼 이름(`col_B` → `col_0_B`)."""
+    out = {}
+    for key, value in values.items():
+        head, _, column = key.partition("_")
+        out[f"{head}_{i}_{column}" if column else f"{head}_{i}"] = value
+    return out
+
+
+def _cells(data: Mapping[str, str], i: int) -> set[str]:
+    """그 시트의 선택 상자 이름."""
+    heads = (f"col_{i}_", f"role_{i}_")
+    return {k for k in data if k in (f"kind_{i}", f"id_{i}") or k.startswith(heads)}
+
+
 def _copies() -> dict[str, Snapshot]:
     return {s.sheet: s for s in Snapshot.objects.select_related("uploaded_by")}
 
@@ -145,6 +169,7 @@ def sections() -> list[Section]:
                 )
             section.rows = _rows(header, binding)
             section.rereading = any(j.payload.get("tab") == header.tab for j in pending)
+            section.base = json.dumps(_values(section), ensure_ascii=False)
             out.append(section)
     order = list(KINDS)
     out.sort(key=lambda s: order.index(s.kind) if s.kind in order else len(order))
@@ -214,18 +239,22 @@ def _posted(data: Mapping[str, str]) -> list[tuple[str, int]]:
     return out
 
 
+def _match(left: list[Section], tab: str, was: str) -> Section | None:
+    """보낸 시트(탭, 맞춰져 있던 종류)에 해당하는 화면의 시트."""
+    same = [s for s in left if s.header.tab == tab]
+    if not same:
+        return None
+    return next((s for s in same if (s.binding.kind if s.binding else "") == was), same[0])
+
+
 def _apply(data: Mapping[str, str], shown: list[Section]) -> list[tuple[int, Section]]:
     """보낸 값을 화면의 시트에 얹는다(폼 차례대로). 그 사이 사라진 시트는 빠진다."""
     left = list(shown)
     out = []
     for tab, i in _posted(data):
-        same = [s for s in left if s.header.tab == tab]
-        if not same:
+        section = _match(left, tab, data.get(f"was_{i}", ""))
+        if section is None:
             continue
-        binding_kind = data.get(f"was_{i}", "")
-        section = next(
-            (s for s in same if (s.binding.kind if s.binding else "") == binding_kind), same[0]
-        )
         left.remove(section)
         kind = data.get(f"kind_{i}", "")
         stored = {r.column: (r.field, r.source) for r in section.rows}
@@ -419,14 +448,19 @@ def _keep(
     *,
     heads: dict[str, list[str]],
 ) -> None:
-    """고르던 값을 둔다. 잘못 고친 머리 줄 번호(`wrong_rows` 의 시트)는 두지 않는다. `heads` 는
-    보낸 화면이 보였던 머리 글. 종류를 고른 적 없는 시트는 두지 않는다 — 뒤에 오는 AI 제안을 빈
-    값이 덮지 않게."""
+    """고르던 값을 둔다. 화면이 냈을 때(`base_`)부터 비어 있던 선택 상자는 두지 않는다 — 빈 값이
+    뒤에 온 AI 제안을 덮는다(#344). 일부러 비운 칸은 둔다. 잘못 고친 머리 줄 번호(`wrong_rows` 의
+    시트)는 두지 않는다. `heads` 는 보낸 화면이 보였던 머리 글."""
     skip = {"csrfmiddlewaretoken", "action", *(f"row_{i}" for i in wrong_rows)}
-    data = {k: str(v) for k, v in request.POST.items() if k not in skip}
+    data = {
+        k: str(v) for k, v in request.POST.items() if k not in skip and not k.startswith("base_")
+    }
     for _, i in _posted(data):
-        if not data.get(f"kind_{i}") and not data.get(f"was_{i}"):
-            data[f"tab_{i}"] = ""  # 어느 시트에도 얹히지 않는다
+        base = _named(json.loads(request.POST.get(f"base_{i}") or "{}"), i)
+        for key in _cells(data, i) | set(base):
+            value = data.pop(key, "")  # 잠긴 선택 상자는 보내지 않는다 — 빈 값이다
+            if value or key in base:  # `base` 에는 값이 있던 칸만 있다
+                data[key] = value
     request.session[_draft_key()] = Draft(
         version=mapping.version(), data=data, errors=errors or [], heads=heads
     )
@@ -463,6 +497,8 @@ def _restore(request: HttpRequest, shown: list[Section], reading: bool) -> list[
         del request.session[_draft_key()]
         return []
     data = dict(draft["data"])
+    full: dict[str, str] = {}  # 화면에 얹을 폼 — 새로 읽은 값에 둔 칸을 덮는다
+    left = list(shown)
     for tab, i in _posted(data):
         # 번호를 고치지 않은 시트는 새로 읽은 번호를 따른다.
         if data.get(f"row_{i}") == data.get(f"read_{i}"):
@@ -473,7 +509,18 @@ def _restore(request: HttpRequest, shown: list[Section], reading: bool) -> list[
             draft.get("heads", {}).get(tab),
             next((s.header for s in shown if s.header.tab == tab), None),
         )
-    _apply(data, shown)
+        kept = {k: data[k] for k in _cells(data, i)}
+        section = _match(left, tab, data.get(f"was_{i}", ""))
+        if section is None or not (kept or f"row_{i}" in data):
+            full[f"tab_{i}"] = ""  # 둔 것이 없는 시트는 새로 읽은 그대로
+            continue
+        left.remove(section)
+        full |= {k: data[k] for k in (f"tab_{i}", f"was_{i}", f"row_{i}") if k in data}
+        # 종류가 달라졌으면 새로 읽은 값은 섞지 않는다.
+        if data.get(f"kind_{i}", section.kind) == section.kind:
+            full |= _named(_values(section), i)
+        full |= kept
+    _apply(full, shown)
     # 읽기가 끝났으면 밀린 열의 값은 뺀 채 지금 보인 머리 글로 둔다.
     request.session[_draft_key()] = Draft(
         version=draft["version"],

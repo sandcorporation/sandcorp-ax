@@ -1329,6 +1329,10 @@ _ASKED = re.compile(
 )
 
 
+# 「2포랑 고토」의 고토는 다음 말의 품목이다 — 앞 수량이 빌려 가지 않는다
+_JOINS = re.compile(r"\s*(?:이?랑|하고|(?:과|와|및)(?=\s))")
+
+
 def _other_item(ref: Reference, text: str, used: list[Line]) -> bool:
     """`text` 가 `used` 줄들이 아직 말하지 않은 품목을 부르는가."""
     text = RE_CONSULT.sub("", text)  # 「무슨 약」은 주문 품목이 아니라 상담이다
@@ -1339,10 +1343,26 @@ def _other_item(ref: Reference, text: str, used: list[Line]) -> bool:
     return any(v.regex.search(text) and not seen.issuperset(v.candidates) for v in ref.vague)
 
 
-def _repeats(text: str) -> bool:
-    """「10포씩 2번」「3박스씩 2층 3층에」 — 횟수·곳에 따라 합이 달라 수량을 비운다(#330)."""
-    masked = _DUE.sub(" ", PHONE.sub(" ", text))
-    return bool(_EVERY.search(masked) and _COUNTED.search(masked))
+# 되풀이 말과 함께면 횟수·곳에 더해 시각·요일도 적힌 수가 한 번 치라는 뜻이다(#345)
+_WHEN = re.compile(r"(?<!\d)\d{1,2}시(?!간)|[월화수목금토일](?:요일|욜)")
+# 되풀이 말이 없어도 같은 꼴(층·호·날짜·요일)이 서로 다르게 둘 이상이면 여러 번·여러 곳이다
+_SPOTS = tuple(
+    re.compile(p)
+    for p in (
+        r"\d+\s?층",
+        r"\d+\s?호",
+        r"(?<!\d)(?:\d{1,2}월\s?)?\d{1,2}일",
+        r"[월화수목금토일](?:요일|욜)",
+    )
+)
+
+
+def _repeats(ref: Reference, text: str) -> bool:
+    """「10포씩 / 2층 3층」「10포 5일, 12일」 — 적힌 수가 전부인지 알 수 없다(#330·#345)."""
+    masked = _mask_item_numbers(ref, PHONE.sub(lambda m: "#" * len(m[0]), text))
+    if _EVERY.search(masked):
+        return bool(_COUNTED.search(masked) or _WHEN.search(masked))
+    return any(len({"".join(m[0].split()) for m in p.finditer(masked)}) > 1 for p in _SPOTS)
 
 
 # 위 숫자(_NOT_COUNT)를 버려도 되는 것은 주소·시각·금액·날짜로 읽힐 때뿐이다(#340)
@@ -1386,7 +1406,7 @@ def build_lines(ref: Reference, text: str) -> list[Line]:
     body = PHONE.sub(
         lambda m: m[0].replace(".", "-"), src
     )  # 같은 길이 — 줄 원문은 src 에서 되찾는다
-    dropped = _dropped(ref, body)
+    unsure = _repeats(ref, body) or _dropped(ref, body)
     spans, start = [], 0
     for sep in [*(m for m in _PIECES.finditer(body) if not m[1]), None]:
         end = sep.start() if sep else len(body)
@@ -1402,10 +1422,6 @@ def build_lines(ref: Reference, text: str) -> list[Line]:
                 lines.append(make_line(ref, src[lo:hi], seg, None))
             continue
         raw = src[lo + _lead(seg[: qs[0].index]) : hi].strip()
-        # 「10포씩, 3개월」처럼 쉼표 너머에 있어도 같은 줄이면 함께 본다
-        end = body.find("\n", hi)
-        own = body[body.rfind("\n", 0, lo) + 1 : end if end >= 0 else len(body)]
-        repeats = dropped or _repeats(own)
         prev, first, borrowed = 0, len(lines), False
         for i, q in enumerate(qs):
             item_text, borrowed = seg[prev : q.index], False
@@ -1414,11 +1430,11 @@ def build_lines(ref: Reference, text: str) -> list[Line]:
             if not find_aliases(ref, item_text):
                 vague = any(v.regex.search(item_text) for v in ref.vague)
                 after = seg[q.end : qs[i + 1].index if i + 1 < len(qs) else len(seg)]
-                if not vague and find_aliases(ref, after):
+                if not vague and not _JOINS.match(after) and find_aliases(ref, after):
                     item_text, borrowed = after, True
                 else:  # 흐린 말(「비료」)로 걸린 조각도 거래처·시간 말은 뺀다(#267)
                     item_text = _item_words(item_text)
-            lines.append(make_line(ref, raw, item_text, None if repeats else q))
+            lines.append(make_line(ref, raw, item_text, None if unsure else q))
             prev = q.end
         # 마지막 수량 뒤에 남은 품목은 수량 빈 줄로 막는다(#321). 「10포 상토」처럼 뒤에서 가져온
         # 이름과, 이미 쓴 품목을 다시 말한 꼴은 빼고.
@@ -1510,7 +1526,7 @@ def parse(
         else:
             found = re.search(r"[가-힣]*비닐|[가-힣]*약|[가-힣]*비료", body_text)
             item_text = found[0] if found else ""
-        unsure = _repeats(body_text) or _dropped(ref, no_photo)
+        unsure = _repeats(ref, no_photo) or _dropped(ref, no_photo)
         line = make_line(ref, body_text, item_text, None if unsure else q)
         line.from_qty = qtys[0].raw if len(qtys) > 1 else ""
         draft.lines = [line]

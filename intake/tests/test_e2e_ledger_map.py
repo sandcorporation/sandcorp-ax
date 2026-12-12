@@ -137,6 +137,7 @@ def test_reread_shows_the_new_header_without_reloading(
     expect(page.get_by_role("combobox", name="가게 이름 앱 칸")).to_be_visible()
     expect(page.locator("[data-say]")).to_have_text("머리 줄을 읽었습니다")
     expect(page.get_by_role("combobox", name="메모 앱 칸")).to_have_value("address")
+    expect(page.get_by_role("combobox", name="전화번호 앱 칸")).to_have_value("phone")
     assert page.evaluate("window.notReloaded")
     with with_tenant(admin.tenant):
         assert Job.objects.count() == 1
