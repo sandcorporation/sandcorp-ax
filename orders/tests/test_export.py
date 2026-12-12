@@ -14,7 +14,7 @@ from sandcorp_kit.core.clock import FixedClock, use_clock
 from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat, assert_closed, assert_isolated, seat
-from connector import jobs, writes
+from connector import jobs, snapshots, writes
 from connector.models import Helper, Job, Write
 from intake import flows
 from intake.models import LedgerEntry, Message
@@ -359,12 +359,26 @@ def test_closed_price_is_asked_again_when_a_newer_copy_still_lacks_it() -> None:
         assert [i.id for i in prices.items()] == ["XL1"]
 
 
-def test_lines_closed_while_a_helper_exists_leave_the_app_ledger() -> None:
-    """도우미가 있으면 손으로 친 엑셀 줄에 도우미가 새 id 를 채운다 — 앱 줄은 겹치지 않게 뺀다."""
+def test_lines_closed_with_a_helper_that_never_copied_the_sheet_stay() -> None:
+    """도우미를 깔기만 하고 그 시트 사본이 안 온 동안(다시 확인 전·시험 설치) 닫은 주문."""
     admin = _filed(FARM_BOOK, FARM_MAP)
     ref = _order(admin, "[박말순] [오전 9:00] 고토 6포")
     with with_tenant(admin.tenant):
         Helper.objects.create(client_id="h", seen_at=T0)
+    _close(admin)
+
+    assert ref in _ledger(admin)
+    assert ref in _board(admin)
+
+
+def test_lines_closed_while_the_helper_copies_the_sheet_leave_the_app_ledger() -> None:
+    """도우미 사본이 오는 시트는 손으로 친 엑셀 줄에 도우미가 새 id 를 채운다 — 앱 줄은 뺀다."""
+    admin = _filed(FARM_BOOK, FARM_MAP)
+    ref = _order(admin, "[박말순] [오전 9:00] 고토 6포")
+    values = {"customer_code": "C1", "code": "F03", "qty": 4}
+    with with_tenant(admin.tenant), use_clock(FixedClock(T0)):
+        Helper.objects.create(client_id="h", seen_at=T0)
+        snapshots.receive("orders", "h1", [{"row": 2, "id": "XL1", "values": values}])
     _close(admin)
     assert ref not in _ledger(admin)
     with with_tenant(admin.tenant):

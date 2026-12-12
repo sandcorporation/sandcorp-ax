@@ -17,7 +17,7 @@ from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.errors import Conflict
 
 from connector import jobs, replies, snapshots
-from connector.models import Helper, Job, Snapshot, Write
+from connector.models import Job, Snapshot, Write
 from intake import flows
 from intake.card_hooks import card_changed
 from intake.config_flow import ConfigFlow
@@ -156,8 +156,11 @@ def manual(message_id: str, by: AbstractBaseUser) -> Write:
         raise StillWriting("도우미가 쓰는 중입니다. 결과를 기다립니다.")
     write.status, write.updated_at = W.MANUAL, now()
     write.save(update_fields=["status", "updated_at"])
-    # 도우미 없이 닫은 줄은 사본에 보일 때까지 장부에 남는다(`helped_manual_lines`)
-    mark = {} if Helper.objects.exists() else {"unhelped": True}
+    # 도우미 사본이 오지 않는 시트의 줄은 사본에 보일 때까지 장부에 남는다(`helped_manual_lines`).
+    # 도우미를 깔았는지로 가르지 않는다 — 다시 확인하기 전·시험 설치는 사본을 보내지 않는다.
+    sheet = write.job.payload.get("sheet") if write.job else None
+    copied = Snapshot.objects.filter(sheet=sheet, source=Snapshot.Source.HELPER)
+    mark = {} if copied.exists() else {"unhelped": True}
     _ledger(write, LedgerEntry.Action.WRITE_MANUAL, by, **mark)
     card_changed(write.message)
     return write
@@ -216,8 +219,8 @@ def manual_lines() -> set[str]:
 
 
 def helped_manual_lines() -> set[str]:
-    """「직접 넣음」 줄 가운데 앱 장부에서 빼는 것 — 도우미가 있을 때 닫아 사본이 곧 따라온다.
-    도우미 없이 닫은 줄은 그 id 가 사본에 보이기 전까지 앱 장부가 그 주문이다."""
+    """「직접 넣음」 줄 가운데 앱 장부에서 빼는 것 — 도우미 사본이 오는 시트에서 닫아 곧 따라온다.
+    그렇지 않은 줄은 그 id 가 사본에 보이기 전까지 앱 장부가 그 주문이다."""
     unhelped = LedgerEntry.objects.filter(
         action=LedgerEntry.Action.WRITE_MANUAL, data__unhelped=True
     )
