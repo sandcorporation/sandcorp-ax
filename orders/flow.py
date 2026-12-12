@@ -115,7 +115,7 @@ def write_cells(line: OrderLine, sheet: dict[str, Any] | None) -> dict[str, Any]
         return full
     changed = {k: v for k, v in full.items() if k != "id" and norm(v) != norm(sheet.get(k))}
     if not full["delivery_date"]:
-        changed.pop("delivery_date", None)  # 앱은 배송일을 지우지 않는다 — 글로 쓴 칸을 남긴다(#376)
+        changed.pop("delivery_date", None)  # 앱은 날짜를 지우지 않는다(#376)
     return changed
 
 

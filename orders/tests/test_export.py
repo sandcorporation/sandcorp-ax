@@ -511,8 +511,8 @@ def _text_date_book(text: str) -> Seat:
 def test_a_text_delivery_date_stays_through_inquiry_change_and_cancel() -> None:
     text = "4월 15일 오전 중"
     admin = _text_date_book(text)
-    asked = {"kind": "inquiry", "link": "XL1"}
-    assert _order(admin, "[박말순] [오전 9:00] 고토 언제 오나요", **asked) == "XL1"
+    asked = "[박말순] [오전 9:00] 고토 언제 오나요"
+    assert _order(admin, asked, kind="inquiry", link="XL1") == "XL1"
     assert _order(admin, "[박말순] [오전 9:05] 고토 8포로 변경해주세요", 5, link="XL1") == "XL1"
     assert _order(admin, "[박말순] [오전 9:10] 8포 취소해주세요", 10, link="XL1") == "XL1"
 

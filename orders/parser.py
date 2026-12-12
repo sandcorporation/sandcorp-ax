@@ -349,7 +349,7 @@ def _weekday(ymd: str) -> int:
 
 
 def md(ymd: str) -> str:
-    """ISO 날짜(때가 붙어도)는 「4/15」, 손으로 쓴 글은 그대로 — 장부 배송일은 글일 수 있다(#376)."""
+    """ISO 날짜(때가 붙어도)는 「4/15」, 손으로 쓴 글(장부 배송일)은 그대로(#376)."""
     try:
         day = date.fromisoformat(ymd[:10])
     except ValueError:
