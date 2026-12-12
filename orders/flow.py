@@ -56,6 +56,8 @@ def edits(post: QueryDict) -> services.Edits:
     """확인할 건에서 사람이 고른·고친 값. 「이 줄 빼기」를 고른 줄은 뺀다."""
     kind = post.get("kind", "other")
     count = min(int(post.get("lines", "0") or 0), MAX_LINES)
+    # 폼의 i 번째 줄이 저장한 초안의 몇 번째 줄인가 — 막힌 화면은 뺀 줄 없이 다시 그려 어긋난다
+    at = [int(v) if (v := str(post.get(f"at-{i}", ""))).isdecimal() else i for i in range(count)]
     return services.Edits(
         kind=kind if kind in parser.KIND_LABEL else "other",  # type: ignore[arg-type]
         customer=post.get("customer_other") or post.get("customer") or None,
@@ -64,7 +66,7 @@ def edits(post: QueryDict) -> services.Edits:
                 code=post.get(f"code-{i}") or None,
                 qty=_number(str(post.get(f"qty-{i}", ""))),
                 unit=str(post.get(f"unit-{i}", "")).strip() or None,
-                at=i,
+                at=at[i],
             )
             for i in range(count)
             if not post.get(f"drop-{i}")
@@ -72,8 +74,9 @@ def edits(post: QueryDict) -> services.Edits:
         delivery_date=str(post.get("delivery_date", "")),
         note=str(post.get("note", "")).strip(),
         selected_links=post.getlist("link"),
-        dup_ok={i: post.getlist(f"dup-{i}") for i in range(count)},
+        dup_ok={at[i]: post.getlist(f"dup-{i}") for i in range(count)},
         lines_posted=count > 0,
+        dropped=tuple(at[i] for i in range(count) if post.get(f"drop-{i}")),
     )
 
 
@@ -294,14 +297,18 @@ class OrderFlow(flows.Flow):
         return out
 
     def failed_card(self, message: Message, post: QueryDict, error: flows.Missing) -> flows.Card:
-        draft = services.apply_edits(services.current_draft(message), edits(post))
-        return flows.Card(
+        change = edits(post)
+        draft = services.apply_edits(services.current_draft(message), change)
+        card = flows.Card(
             message,
             draft,
             errors=[m["msg"] for m in error.missing if not m["field"].endswith(".dup")],
             dups=[m["msg"] for m in error.missing if m["field"].endswith(".dup")],
             missing={m["field"] for m in error.missing},
         )
+        if change.lines_posted:
+            card.extra["at"] = {i: line.at for i, line in enumerate(change.lines)}
+        return card
 
     def confirm(self, message: Message, post: QueryDict, by: AbstractBaseUser) -> flows.Confirmed:
         try:

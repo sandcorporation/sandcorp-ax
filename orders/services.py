@@ -196,6 +196,7 @@ class Edits:
     selected_links: list[str]
     dup_ok: dict[int, list[str]]
     lines_posted: bool = True  # 줄 칸을 보냈나(뺀 줄 빼고 남은 것이 `lines`)
+    dropped: tuple[int, ...] = ()  # 「줄 빼기」를 고른 줄 번호
 
 
 def current_draft(
@@ -230,10 +231,12 @@ def apply_edits(draft: parser.Draft, edits: Edits) -> parser.Draft:
         line.qty, line.unit = edit.qty, edit.unit or None
         line.dup_ok = [x for x in edits.dup_ok.get(edit.at, []) if x in known]
         kept.append(line)
+    dropped = [draft.lines[at] for at in edits.dropped if at < len(draft.lines)]
     if edits.lines_posted:
         draft.lines = kept
     draft.delivery_date = edits.delivery_date
-    draft.note = edits.note
+    seen, draft.note = draft.note, edits.note
+    parser.keep_dropped(ref, draft, dropped, seen)
     draft.selected_links = [x for x in edits.selected_links if x in linkable]
     return draft
 
