@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
+from datetime import UTC, datetime
 
 from django.apps import apps
 from django.contrib.auth.models import AbstractBaseUser
@@ -16,16 +17,43 @@ from django.db.models import Exists, OuterRef, Q
 from django.db.models.functions import Lower
 from sandcorp_kit.audit.models import AuditEvent
 from sandcorp_kit.audit.record import Changes, record_change
+from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.core.errors import Conflict, NotFound
-from sandcorp_kit.core.models import Membership, Tenant
+from sandcorp_kit.core.models import Membership, Outbox, Tenant
 from sandcorp_kit.perm.models import Role, RoleAssignment
+from sandcorp_kit.slack.handlers import TOPIC_INTERACTION
 
 from accounts import members
 from accounts.models import Invite
 
 DEMO = "demo"
 """`Tenant.settings` 의 시연 표시 — 첫 관리자를 운영자 자신으로 만든 테넌트."""
+
+HELD = datetime(9999, 1, 1, tzinfo=UTC)
+"""정지한 테넌트의 보낼 함 줄에 두는 다음 시도 시각 — 일꾼이 집지 않는다."""
+
+
+def suspended(tenant: Tenant) -> bool:
+    """정지 판정. `/t/<slug>/` 해석을 거치지 않는 입구(Slack 단추·메일 웹훅)가 쓴다 — 지금 값을
+    DB 에서 읽는다."""
+    return Tenant.objects.filter(pk=tenant.pk, status=Tenant.Status.SUSPENDED).exists()
+
+
+def hold_outbox() -> int:
+    """정지한 테넌트의 대기 줄을 붙잡고, 되살린 테넌트의 붙잡힌 줄을 놓는다. 바꾼 줄 수.
+
+    Slack 단추 줄은 붙잡지 않는다 — 처리기가 거절하고 누른 사람에게 알려야 한다."""
+    pending = Outbox.objects.filter(status=Outbox.Status.PENDING)
+    stopped = pending.filter(tenant__status=Tenant.Status.SUSPENDED, due_at__lt=HELD)
+    held = stopped.exclude(topic=TOPIC_INTERACTION).update(due_at=HELD)
+    released = pending.filter(tenant__status=Tenant.Status.ACTIVE, due_at=HELD).update(due_at=now())
+    return held + released
+
+
+def outbox_step(worker_id: str) -> int:
+    """`kit_worker` 한 바퀴 끝 — 그 바퀴에 다시 대기가 된 줄까지 다음 집기 전에 붙잡는다."""
+    return hold_outbox()
 
 
 def is_demo(tenant: Tenant) -> bool:
@@ -66,13 +94,15 @@ def change_first_admin(tenant: Tenant, email: str, by: AbstractBaseUser | None) 
 
 @transaction.atomic
 def set_status(tenant: Tenant, status: Tenant.Status, by: AbstractBaseUser | None) -> None:
-    """정지·되살리기. 정지 화면과 문 닫기는 키트(`tenant_forbidden`) 몫이고 자료는 그대로다."""
+    """정지·되살리기. 정지 화면과 문 닫기는 키트(`tenant_forbidden`) 몫이고 자료는 그대로다.
+    보낼 함은 키트 일꾼이 상태를 보지 않아 여기서 붙잡고 놓는다."""
     row = Tenant.objects.select_for_update().get(pk=tenant.pk)
     if row.status == status:
         return
     before = row.status
     row.status = status
     row.save(update_fields=["status"])
+    hold_outbox()
     done = "suspended" if status == Tenant.Status.SUSPENDED else "restored"
     _record(row, done, {"status": [before, status.value]}, by)
 

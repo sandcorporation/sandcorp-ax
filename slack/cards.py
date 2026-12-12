@@ -51,6 +51,7 @@ from sandcorp_kit.slack.cards import (
 )
 from sandcorp_kit.slack.models import SlackCard, SlackInstallation
 
+from accounts import tenants
 from connector.models import Write
 from intake import confirming, report, retention, services, shell, slack_card, slack_cases
 from intake.card_hooks import Percent
@@ -74,6 +75,7 @@ LIVE = (Outbox.Status.PENDING, Outbox.Status.SENDING)
 SCOPE = "intake.confirm"  # 웹 확인·보류 화면과 같은 스코프
 NO_PERMISSION = "권한이 없습니다"
 FAILED = "처리하지 못했습니다."
+SUSPENDED = "정지된 회사라 처리하지 않았습니다."
 # kit 가 처리기 뒤에 그 카드를 다시 그린다 — 처리 중인 건은 `refresh` 가 또 그리지 않는다.
 _pressing: ContextVar[str] = ContextVar("ax_slack_pressing", default="")
 
@@ -163,6 +165,8 @@ def handle_case(action: CardAction) -> str | CardResult:
     """건 카드 단추 한 번. DB 만 쓴다(카드 다시 그리기·본인 답은 kit 가 같은 트랜잭션에 쌓는다)."""
     if action.action in LINKS:
         return UNCHANGED  # 웹으로 가는 단추 — 할 일 없음
+    if tenants.suspended(action.tenant):
+        raise Rejected(SUSPENDED)
     if action.action in customer.BUTTONS:
         message = _message(action.target_id)
         with _handling(message):
