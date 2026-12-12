@@ -13,6 +13,8 @@ from typing import Any
 
 from django.contrib.auth.base_user import AbstractBaseUser
 from django.http import HttpRequest, QueryDict
+from django.utils import timezone
+from sandcorp_kit.core.clock import now
 
 from axhelper.loop import norm
 from connector import snapshots, writes
@@ -440,13 +442,15 @@ class OrderFlow(flows.Flow):
         from orders import prices
 
         out = []
-        for job in prices.pending_jobs():
+        today = timezone.localdate(now())
+        for job in [*prices.pending_jobs(), *prices.closed_by_hand(today)]:
             what = job.payload.get("what") or {}
             label = " · ".join(
                 f"{what.get(x['id']) or '엑셀 줄'} 단가 {int(x['cells']['price']):,}"
                 for x in job.payload.get("lines", [])
             )
-            out.append(flows.LooseWrite(job.pk, label, job.status == Job.Status.WRITING))
+            writing, closed = job.status == Job.Status.WRITING, job.status == Job.Status.CLOSED
+            out.append(flows.LooseWrite(job.pk, label, writing, closed))
         return out
 
     def row_problem(self, sheet: str, key: str, values: Mapping[str, Any]) -> str:

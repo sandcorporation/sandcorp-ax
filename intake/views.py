@@ -658,7 +658,11 @@ def _closable(flow: flows.Flow) -> tuple[list[Write], list[flows.LooseWrite]]:
     """내려받고 손으로 닫을 수 있는 대기 — (건의 쓰기, 건 없는 일감)."""
     if not flow.exports:
         return [], []
-    return writes.waiting(flow.key), [x for x in flow.loose_writes() if not x.writing]
+    return writes.waiting(flow.key), _waiting_jobs(flow.loose_writes())
+
+
+def _waiting_jobs(loose: list[flows.LooseWrite]) -> list[flows.LooseWrite]:
+    return [x for x in loose if x.state == "waiting"]
 
 
 @dataclass(frozen=True)
@@ -720,30 +724,37 @@ def _writes_page(
             )
         )
     rows.sort(key=lambda r: order.index(r.state))
+    loose = sorted(flow.loose_writes(), key=lambda x: order.index(x.state))
     stats = [
-        (label, tone, sum(1 for r in rows if r.state == k)) for k, (label, tone) in states.items()
+        (label, tone, sum(r.state == k for r in rows) + sum(x.state == k for x in loose))
+        for k, (label, tone) in states.items()
     ]
-    waiting, loose = _closable(flow)
+    waiting = writes.waiting(flow.key) if flow.exports else []
+    jobs = _waiting_jobs(loose) if flow.exports else []
     closing = None
-    if request.GET.get("close") and (waiting or loose):
-        ids = {w.pk for w in waiting}
-        closing = Closing(
-            [
-                CloseItem(r.write.message_id, f"{r.name} · {r.summary}")
-                for r in rows
-                if r.write.pk in ids
-            ],
-            loose,
-        )
+    if request.GET.get("close"):
+        # `job` 이 있으면 그 줄 하나만 — 건 없는 일감 줄의 닫기 단추
+        only = request.GET.get("job", "")
+        ids = set() if only else {w.pk for w in waiting}
+        close_items = [
+            CloseItem(r.write.message_id, f"{r.name} · {r.summary}")
+            for r in rows
+            if r.write.pk in ids
+        ]
+        picked = [x for x in jobs if not only or x.id == only]
+        if close_items or picked:
+            closing = Closing(close_items, picked)
     context = shell.context(request, "writes") | {
-        "loose": loose,
-        "closable": bool(waiting or loose),
+        "loose": [(x, *states[x.state]) for x in loose],
+        "closable_jobs": {x.id for x in jobs},
+        "closable": bool(waiting or jobs),
         "closing": closing,
         "rows": rows,
         "stats": stats,
         "ask": fix.message_id if fix else request.GET.get("ask", ""),
         "fix": fix,
         "back": request.GET.get("back", ""),  # 그만두기 뒤 초점이 돌아갈 줄(연 단추)
+        "opened": request.GET.get("job", ""),  # 줄에서 연 확인 칸 — 그만두면 그 단추로
         "sheet": "메일 답장" if replying else flow.write_label or flow.write_sheet,
         "notice": notice,
         "writes_tabs": shell.writes_tabs(request, flow),

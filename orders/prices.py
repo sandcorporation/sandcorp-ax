@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import date
 
 from django.db import transaction
 
@@ -39,6 +40,18 @@ def pending_jobs() -> list[Job]:
     """엑셀에 아직 안 쓴 단가 일감, 만든 차례."""
     pending = Job.objects.filter(kind=Job.Kind.WRITE, status__in=_PENDING)
     return list(pending.filter(payload__purpose=PURPOSE).order_by("created_at"))
+
+
+def closed_by_hand(day: date) -> list[Job]:
+    """그날 사람이 「직접 넣음」으로 닫은 단가 일감."""
+    closed = Job.objects.filter(
+        kind=Job.Kind.WRITE,
+        status=Job.Status.CLOSED,
+        payload__purpose=PURPOSE,
+        result__manual=True,
+        done_at__date=day,
+    )
+    return list(closed.order_by("done_at"))
 
 
 def sending(jobs_: Sequence[Job] | None = None) -> dict[str, int]:
