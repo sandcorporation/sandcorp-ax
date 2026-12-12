@@ -14,6 +14,7 @@ from sandcorp_kit.core.clock import now
 
 from accounts.access import member_page
 from connector import snapshots
+from connector.models import Snapshot
 from intake import flows, korean, shell
 from intake import views as intake_views
 from intake.models import Message, Printout
@@ -119,6 +120,7 @@ def prices(request: HttpRequest, slug: str) -> HttpResponse:
     context = shell.context(request, "review") | {
         "items": order_prices.items(),
         "unwritten": order_prices.unwritten(),
+        "copy": Snapshot.objects.select_related("uploaded_by").filter(sheet="products").first(),
         "error": error,
     }
     return render(request, "orders/prices.html", context, status=status)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -332,3 +333,32 @@ def test_copies_stay_inside_the_tenant() -> None:
     confirm(other, FARM_MAP)
     assert copy(admin, "customers") == [("1001", {"name": "문구점", "contact": "김"})]
     assert [key for key, _ in copy(other, "customers")] == ["C1"]
+
+
+def test_upload_and_confirm_say_how_many_rows_went_in_and_why_others_did_not() -> None:
+    customers = [
+        ["거래처코드", "상호", "전화번호"],
+        ["C1", "박말순", ""],
+        ["", "코드없는집", ""],
+        ["C2", "겹친집", ""],
+        ["C2", "또겹친집", ""],
+        ["C3", "이순자", ""],
+    ]
+    book = FARM_BOOK | {"거래처": customers}
+    admin = seat("alpha", role="admin")
+    assert send(admin, "장부.xlsx", xlsx(book)).status_code == 302
+    admin.client.get(admin.url(URL))  # 올림 알림을 비운다
+    said = (
+        "거래처 2곳 들어옴 · 3줄 빠짐(코드 없음 1, 코드 겹침 2) · 품목 1개 들어옴 · 주문 1줄 들어옴"
+    )
+    assert confirm(admin, FARM_MAP).status_code == 302
+    assert f"판 1 확인됨 · {said}" in admin.client.get(admin.url(URL)).content.decode()
+    # 확인한 맞춤이 있는 채로 다시 올려도 같은 결과를 알린다
+    assert send(admin, "장부.xlsx", xlsx(book)).status_code == 302
+    assert said in admin.client.get(admin.url(URL)).content.decode()
+
+    who = admin.user.email.split("@")[0]
+    for path in ("customers/", URL, "prices/"):
+        page = admin.client.get(admin.url(path)).content.decode()
+        assert f"<span data-origin>파일 · {who} · " in page, path
+        assert re.search(r"<span data-origin>[^\n]*?</span> · \d+줄</span>", page), path
