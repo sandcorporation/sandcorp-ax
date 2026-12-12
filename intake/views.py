@@ -414,7 +414,7 @@ STALE = "초안이 그 사이 바뀌어 저장하지 않았습니다"
 LATE = {
     Message.State.CONFIRMED: "이미 확인한 건이라 고친 값은 들어가지 않았습니다",
     Message.State.SKIPPED: "이미 버린 건이라 고친 값은 들어가지 않았습니다",
-    Message.State.HELD: "이미 보류한 건입니다",
+    Message.State.HELD: "이미 보류한 건이라 고친 값은 들어가지 않았습니다",
     Message.State.PENDING: "이미 되살린 건입니다",
 }
 
@@ -449,7 +449,10 @@ def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
         if action == "manual" and request.POST.get("sure") != "1":
             notice = "확인 단계를 거치지 않아 닫지 않았습니다."
             return _writes_page(request, status=400, notice=notice)
-        if action in STEPS:
+        if action in ("hold", "skip"):
+            step = services.hold if action == "hold" else services.skip
+            step(message.pk, request.user, request.POST)
+        elif action in STEPS:
             STEPS[action](message.pk, request.user)
         elif action and action != "confirm":
             if not services.rework(message.pk, request.POST, action):
@@ -457,7 +460,9 @@ def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
         else:
             confirming.confirm(message.pk, request.POST, request.user, via="web")
     except services.AlreadyDecided as e:
-        return decided(request, message, LATE[e.args[0]])
+        # 두 번 누른 둘째면 아래로 내려가 첫 요청과 같은 알림을 낸다(#395).
+        if not services.resent(message.pk, action or "confirm", request.POST, request.user):
+            return decided(request, message, LATE[e.args[0]])
     except flows.Stale:
         return stale(request, message.pk)
     except (writes.StillWriting, writes.NotOpen, writes.Duplicated, replies.Refused) as e:

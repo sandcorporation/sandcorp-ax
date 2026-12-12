@@ -130,9 +130,10 @@ def test_same_phone_is_offered_and_same_picks_that_customer(
     assert _step(a, m, "same", candidate="C007").status_code == 303
     assert _proposal(a).state == "matched"
     assert _fresh(a, m).draft["customer"]["code"] == "C007"
-    # 두 번 누르면 늦은 쪽은 앞의 결과를 알림으로 받는다.
-    assert _step(a, m, "same", candidate="C007").status_code == 303
-    assert "이미 맞춤 끝" in _page(a, m)
+    # 남이 늦게 누르면 앞의 결과를 알림으로 받는다(같은 사람의 두 번 누르기는 #395).
+    other = seat(a.tenant.slug, email="second@example.test")
+    assert _step(other, m, "same", candidate="C007").status_code == 303
+    assert "이미 맞춤 끝" in _page(other, m)
 
 
 PHONED = HEAD + "[길동농장] [오전 9:00] 상토 10포 010-0000-1007"
