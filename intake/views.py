@@ -409,9 +409,26 @@ def _reply_step(request: HttpRequest, message: Message, action: str) -> HttpResp
     return HttpResponseRedirect(shell.flow_url("writes", request.ax_flow), status=303)  # type: ignore[attr-defined]
 
 
+STALE = "초안이 그 사이 바뀌어 저장하지 않았습니다"
+# 이미 정한 건에 온 카드·결정 폼에 하는 말(#392). 열쇠는 `AlreadyDecided` 의 건 상태.
+LATE = {
+    Message.State.CONFIRMED: "이미 확인한 건이라 고친 값은 들어가지 않았습니다",
+    Message.State.SKIPPED: "이미 버린 건이라 고친 값은 들어가지 않았습니다",
+    Message.State.HELD: "이미 보류한 건입니다",
+    Message.State.PENDING: "이미 되살린 건입니다",
+}
+
+
+def decided(request: HttpRequest, message: Message, text: str) -> HttpResponse:
+    """알리고 그 건을 보여 준다(확인한 건은 건 읽기) — 다른 건으로 넘어가지 않는다."""
+    message.refresh_from_db(fields=["state"])
+    shell.notify(request, text, focus=True)
+    return HttpResponseRedirect(shell.case_url(message), status=303)
+
+
 def stale(request: HttpRequest, message_id: str) -> HttpResponse:
     """옛 화면의 카드 폼: 저장하지 않았다고 알리고 지금 초안을 다시 그린다(`request.ax_flow`)."""
-    shell.notify(request, "초안이 그 사이 바뀌어 저장하지 않았습니다.", focus=True)
+    shell.notify(request, f"{STALE}.", focus=True)
     inbox = shell.flow_url("inbox", request.ax_flow)  # type: ignore[attr-defined]
     return HttpResponseRedirect(f"{inbox}?m={message_id}", status=303)
 
@@ -439,8 +456,8 @@ def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
                 return HttpResponse(status=400)
         else:
             confirming.confirm(message.pk, request.POST, request.user, via="web")
-    except services.AlreadyDecided:
-        return HttpResponseRedirect(back, status=303)
+    except services.AlreadyDecided as e:
+        return decided(request, message, LATE[e.args[0]])
     except flows.Stale:
         return stale(request, message.pk)
     except (writes.StillWriting, writes.NotOpen, writes.Duplicated, replies.Refused) as e:
