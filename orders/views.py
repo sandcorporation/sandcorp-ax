@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
 from datetime import date
 from urllib.parse import urlencode
 
@@ -15,7 +16,8 @@ from sandcorp_kit.core.clock import now
 from accounts.access import member_page
 from connector import snapshots
 from connector.models import Snapshot
-from intake import card_hooks, flows, korean, shell
+from intake import flows, korean, shell
+from intake import services as intake_services
 from intake import views as intake_views
 from intake.models import Message, Printout
 from orders import customers, dispatch, ledger_writes
@@ -31,6 +33,13 @@ MATCH_STEPS = {"same": "candidate", "other": "other", "sameas": "same_code"}
 @member_page("intake.confirm")
 def customer(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
     """확인 카드의 거래처 부분: 같음·다른 거래처·새 거래처, 등록 초안의 단추들."""
+    try:
+        return _customer_step(request, message_id)
+    except flows.Stale:  # 단계까지 함께 되돌린 뒤다
+        return intake_views.stale(request, message_id)
+
+
+def _customer_step(request: HttpRequest, message_id: str) -> HttpResponse:
     message = get_object_or_404(Message.objects.select_related("paste"), pk=message_id)
     flow = flows.of(message)
     request.ax_flow = flow  # type: ignore[attr-defined]
@@ -52,10 +61,8 @@ def customer(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
         제안을 잠근 채, 그 단계를 아직 할 수 있을 때만 부른다(#381)."""
         if "kind" not in request.POST:
             return
-        locked = Message.objects.select_for_update().get(pk=message.pk)
-        if locked.state in Message.OPEN:
-            flow.rework(locked, request.POST, "keep")
-            card_hooks.card_changed(locked)
+        with suppress(intake_services.AlreadyDecided):  # 정한 건은 거래처만 맞춘다
+            intake_services.rework(message.pk, request.POST, "keep")
 
     def retry(form: customers.Form) -> HttpResponse:
         """고른 값만 틀렸다 — 아직 고를 수 있는 제안이면 주문 칸은 남기고 다시 그린다."""

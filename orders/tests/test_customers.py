@@ -2,6 +2,7 @@
 
 import json
 import re
+from html.parser import HTMLParser
 from pathlib import Path
 
 import pytest
@@ -137,21 +138,47 @@ def test_same_phone_is_offered_and_same_picks_that_customer(
 PHONED = HEAD + "[길동농장] [오전 9:00] 상토 10포 010-0000-1007"
 
 
+class _DraftForm(HTMLParser):
+    """화면의 초안 폼이 보낼 값(브라우저의 FormData)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.data: dict[str, str] = {}
+        self.inside, self.select, self.first = False, "", False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        a = dict(attrs)
+        if tag == "form":
+            self.inside = a.get("aria-label") == "초안"
+        if not self.inside:
+            return
+        name, value = a.get("name") or "", a.get("value") or ""
+        checkable = a.get("type") in ("checkbox", "radio")
+        if tag == "input" and name and (not checkable or "checked" in a):
+            self.data[name] = value
+        elif tag == "select":
+            self.select, self.first = name, True
+        elif tag == "option" and self.select:
+            if self.first or "selected" in a:
+                self.data[self.select] = value
+            self.first = False
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "form":
+            self.inside = False
+        elif tag == "select":
+            self.select = ""
+
+
+def _screen(page: str) -> dict[str, str]:
+    form = _DraftForm()
+    form.feed(page)
+    return form.data
+
+
 def _card(who: Seat, m: Message, *drop: int) -> dict[str, str]:
-    """거래처 단추를 누를 때 함께 가는 주문 칸(ax.js). 거래처를 기다리는 건은 빈 거래처를 싣는다."""
-    d = _fresh(who, m).draft
-    data = {
-        "kind": d["kind"],
-        "customer": "",
-        "lines": str(len(d["lines"])),
-        "delivery_date": d["delivery_date"],
-        "note": d["note"],
-    } | {f"drop-{i}": "1" for i in drop}
-    for i, line in enumerate(d["lines"]):
-        data[f"code-{i}"] = line["code"] or ""
-        data[f"qty-{i}"] = str(line["qty"])
-        data[f"unit-{i}"] = line["unit"] or ""
-    return data
+    """거래처 단추를 누를 때 함께 가는 주문 칸(ax.js) — 지금 연 화면의 값."""
+    return _screen(_page(who, m)) | {f"drop-{i}": "1" for i in drop}
 
 
 def _kept(who: Seat, m: Message) -> tuple[str, str, int]:
@@ -197,7 +224,7 @@ def test_a_wrong_input_sent_twice_drops_the_line_once(two_tenants: tuple[Seat, S
     assert _step(a, m, "other", other="", **form).status_code == 400
     once = _fresh(a, m).draft
     assert len(once["lines"]) == 1  # 거래처만 고르면 되니 주문 칸은 남는다
-    assert _step(a, m, "other", other="", **form).status_code == 400
+    assert _step(a, m, "other", other="", **form).status_code == 303  # 옛 화면
     assert _fresh(a, m).draft == once
 
 

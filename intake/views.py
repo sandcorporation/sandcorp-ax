@@ -26,7 +26,6 @@ from connector.jobs import held_sheets
 from connector.models import Job, Write
 from intake import (
     ai,
-    card_hooks,
     confirming,
     flows,
     mail_settings,
@@ -230,6 +229,7 @@ def _page(
             "card": card,
             "m": card.message,
             "d": card.draft,
+            "version": flows.version(card.message),
             "alerts": [*flow.alerts(card), *ai_alerts],
             "raw": flow.evidence(card),
             "ok_label": flow.ok_label(card),
@@ -409,6 +409,13 @@ def _reply_step(request: HttpRequest, message: Message, action: str) -> HttpResp
     return HttpResponseRedirect(shell.flow_url("writes", request.ax_flow), status=303)  # type: ignore[attr-defined]
 
 
+def stale(request: HttpRequest, message_id: str) -> HttpResponse:
+    """옛 화면의 카드 폼: 저장하지 않았다고 알리고 지금 초안을 다시 그린다(`request.ax_flow`)."""
+    shell.notify(request, "초안이 그 사이 바뀌어 저장하지 않았습니다.", focus=True)
+    inbox = shell.flow_url("inbox", request.ax_flow)  # type: ignore[attr-defined]
+    return HttpResponseRedirect(f"{inbox}?m={message_id}", status=303)
+
+
 @member_page("intake.confirm")
 def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
     message = get_object_or_404(Message.objects.select_related("paste"), pk=message_id)
@@ -428,17 +435,14 @@ def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
         if action in STEPS:
             STEPS[action](message.pk, request.user)
         elif action and action != "confirm":
-            with transaction.atomic():
-                locked = Message.objects.select_for_update().get(pk=message.pk)
-                if locked.state not in Message.OPEN:
-                    raise services.AlreadyDecided(locked.state)
-                if not flows.of(message).rework(locked, request.POST, action):
-                    return HttpResponse(status=400)
-                card_hooks.card_changed(locked)
+            if not services.rework(message.pk, request.POST, action):
+                return HttpResponse(status=400)
         else:
             confirming.confirm(message.pk, request.POST, request.user, via="web")
     except services.AlreadyDecided:
         return HttpResponseRedirect(back, status=303)
+    except flows.Stale:
+        return stale(request, message.pk)
     except (writes.StillWriting, writes.NotOpen, writes.Duplicated, replies.Refused) as e:
         if to_writes:
             return _writes_page(request, status=409, notice=str(e))

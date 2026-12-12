@@ -19,6 +19,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -109,6 +111,16 @@ class Missing(Exception):
     def __init__(self, missing: list[dict[str, str]]) -> None:
         super().__init__(", ".join(m["msg"] for m in missing))
         self.missing = missing
+
+
+class Stale(Exception):
+    """카드 폼이 본 초안이 지금 초안과 다르다 — 그 폼은 저장하지 않는다."""
+
+
+def version(message: Message) -> str:
+    """저장한 초안의 판. 카드가 싣고 가면 `services.check_card` 가 견준다."""
+    text = json.dumps(message.draft, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
 @dataclass(frozen=True)
