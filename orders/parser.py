@@ -419,6 +419,17 @@ UNIT_ALIAS = {
 _TENS = "열|스물|스무|서른|마흔|쉰|예순|일흔|여든|아흔"
 _ONES = "다섯|여섯|일곱|여덟|아홉|하나|한|두|둘|세|셋|석|네|넷|넉"
 _UNITS = "포대|포|묶음|개|단|롤|병|봉지|봉|박스|상자|통"
+# 숫자에 붙은 글 중 단위가 아닌 것: 조사·말끝(떼고 본다), 부탁 말, 때·차례·돈·자리 말.
+_ENDINGS = re.compile(
+    r"(?:(?<!송)이|이랑|랑|이요|요|이나|나|으로|(?<!키)로|까지|부터|정도|쯤|씩|만|더|도|은|는|가|을|를|"
+    r"과|와|에|의|짜리|입니다|이에요|예요|이고|인데|하고|이상|이하|추가)+$"
+)
+_ASKS = re.compile(r"부탁|보내|주세|주셔|주문|필요|갖다|가져")
+_NOT_UNIT = frozenset((
+    "x", "시", "시간", "분", "초", "일", "일날", "일자", "월", "월분", "개월", "년", "주", "주일", "주년",
+    "차", "회", "번", "번지", "번길", "번째", "호", "호선", "층", "동", "길", "명",
+    "원", "천", "만", "억", "천원", "만원", "억원",
+))  # fmt: skip
 
 
 @lru_cache(maxsize=64)
@@ -444,6 +455,7 @@ class Qty:
     raw: str
     index: int
     end: int
+    listed: bool = True  # 거짓이면 목록에 없어 적힌 그대로 남긴 단위
 
 
 def _sino(s: str) -> int:
@@ -467,6 +479,15 @@ def _native(s: str) -> int:
     if s:
         value += _NATIVE_ONES.get(s, 0)
     return value
+
+
+def _written_unit(after: str) -> str:
+    """숫자 바로 뒤에 붙여 쓴, 목록에 없는 단위(「2톤」「40kg」「2다스」). 없으면 빈 글(#307)."""
+    m = re.match(r"[A-Za-z]+(?![A-Za-z\d])|[가-힣]+", after)
+    if not m or _ASKS.match(m[0]) or m[0] in _NOT_UNIT:  # 「만원」은 조사를 떼기 전에 거른다
+        return ""
+    word = _ENDINGS.sub("", m[0])
+    return "" if word.casefold() in _NOT_UNIT or len(word) > 4 else word
 
 
 def _mask_item_numbers(ref: Reference | None, text: str) -> str:
@@ -551,10 +572,12 @@ def find_qtys(text: str, ref: Reference | None = None) -> list[Qty]:
             value, unit_raw = _sino(m[5]), m[6]
         if not value:
             continue
-        unit = None
+        unit, end, listed = None, m.end(), True
         if unit_raw:  # 단가표에 그 이름이 있으면 그 표기, 없으면 고정 목록의 이름
             unit = units.get(unit_raw.casefold()) or UNIT_ALIAS[unit_raw]
-        out.append(Qty(value, unit, m[0].strip(), m.start(), m.end()))
+        elif m[1] is not None and (word := _written_unit(masked[m.end(1) :])):
+            unit, end, listed = word, m.end(1) + len(word), False
+        out.append(Qty(value, unit, masked[m.start() : end].strip(), m.start(), end, listed))
     return out
 
 
@@ -813,7 +836,8 @@ def decide_kind(text: str, qtys: list[Qty], items: list[str]) -> tuple[Kind, str
     if RE_INQUIRY.search(text):
         return "inquiry", "이미 받은·보낸 주문을 묻는 말"
     body = _no_photo(text)
-    if any(q.unit for q in qtys) or (qtys and items):
+    # 목록에 없는 단위만으로는 주문이라 보지 않는다 — 「3km」 같은 글이 섞인다.
+    if any(q.unit and q.listed for q in qtys) or (qtys and items):
         return "order", "품목·수량"
     if RE_OTHER.search(body):
         return "other", "계산서·단가 등 주문 밖 내용"

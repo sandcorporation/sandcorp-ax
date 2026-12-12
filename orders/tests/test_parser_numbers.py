@@ -48,3 +48,53 @@ CASES = [
 def test_order_numbers(who: str, text: str, expected: list[tuple[str | None, int, str]]) -> None:
     ref = P.reference_from_dict({"products": PRICE_LISTS[who]})
     assert [(line.code, line.qty, line.unit) for line in P.build_lines(ref, text)] == expected
+
+
+# 목록에 없는 단위(#307)는 적힌 그대로 남겨 환산 확인
+UNKNOWN_UNITS = [
+    ("agri", "들찬 복합비료 21-17-17 2톤", 2, "톤"),
+    ("agri", "들찬 복합비료 21-17-17 40kg", 40, "kg"),
+    ("office", "볼펜 2다스", 2, "다스"),
+    ("office", "볼펜 2꾸러미", 2, "꾸러미"),
+    ("office", "볼펜 2bdl 부탁", 2, "bdl"),
+    ("office", "볼펜 2송이", 2, "송이"),
+    ("office", "볼펜 5키로만", 5, "키로"),
+    ("office", "볼펜 2톤씩 보내주세요", 2, "톤"),
+]
+
+
+@pytest.mark.parametrize(
+    ("who", "text", "qty", "unit"), UNKNOWN_UNITS, ids=[c[1] for c in UNKNOWN_UNITS]
+)
+def test_unknown_unit_is_kept(who: str, text: str, qty: int, unit: str) -> None:
+    ref = P.reference_from_dict({"products": PRICE_LISTS[who]})
+    (line,) = P.build_lines(ref, text)
+    assert (line.qty, line.unit) == (qty, unit)
+    listed = {"agri": "포", "office": "EA"}[who]
+    assert line.unit_flag == f"단가표 단위는 {listed} — 환산 확인"
+
+
+# 숫자에 붙은 조사·부탁·때·돈 말은 단위가 아니다
+UNITLESS = [
+    "볼펜 2",
+    "볼펜 2요",
+    "볼펜 2만 더",
+    "볼펜 2으로",
+    "볼펜 2입니다",
+    "볼펜 2부탁드려요",
+    "볼펜 2주세요",
+    "볼펜 2정도",
+]
+
+
+@pytest.mark.parametrize("text", UNITLESS)
+def test_number_without_unit_takes_price_list_unit(text: str) -> None:
+    ref = P.reference_from_dict({"products": PRICE_LISTS["office"]})
+    (line,) = P.build_lines(ref, text)
+    assert (line.qty, line.unit) == (2, "EA")
+    assert line.unit_flag == "단위 없음 — 단가표 단위(EA)로 채움"
+
+
+@pytest.mark.parametrize("word", ["2시", "3번", "5만원", "101호", "2층", "10월분", "90x120"])
+def test_time_money_and_place_words_are_not_units(word: str) -> None:
+    assert {q.unit for q in P.find_qtys(word)} <= {None}
