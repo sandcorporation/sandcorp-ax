@@ -132,6 +132,25 @@ def test_a_job_with_an_old_map_is_given_with_the_current_one() -> None:
         assert given.payload["map"] == mapping.helper_sheets()["orders"]
 
 
+def test_reconfirmed_map_reaches_every_waiting_job_beyond_one_batch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(jobs, "BATCH", 2)
+    swapped = COLUMNS | {"B": "delivery_date", "G": "received_at"}
+    admin = filed(FARM_BOOK, FARM_MAP | {"주문": ("orders", "A", swapped)})
+    refs = [_order(admin, f"[박말순] [오전 9:0{n}] 고토 {n + 5}포", n) for n in range(4)]
+    with use_clock(FixedClock(T0 + timedelta(minutes=10))):
+        assert confirm(admin, FARM_MAP).status_code == 302
+
+    excel = _workbook(FARM_BOOK)
+    with override_settings(AX_FAKE_HELPER=True):
+        helper = Helper(LocalServer(admin.tenant), excel, {})
+    assert [_tick(admin, helper, timedelta(hours=1, minutes=n)) for n in (0, 1)] == [2, 2]
+    rows = {row["A"]: (row["B"], row["G"]) for row in excel.saved["주문"].values() if "A" in row}
+    assert len({rows[ref] for ref in refs}) == 1, rows  # 앞 묶음과 뒤 묶음의 두 날짜 자리가 같다
+    assert rows[refs[0]][0] < rows[refs[0]][1], rows  # 접수일 · 배송일
+
+
 def test_sheets_outside_the_common_model_are_given_as_before() -> None:
     admin = filed(OFFICE_BOOK, OFFICE_MAP)
     with with_tenant(admin.tenant):

@@ -10,6 +10,7 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Any
 
+from django.db import transaction
 from django.db.models import F, Q
 from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.errors import Conflict, InvalidArgs, NotFound
@@ -104,6 +105,29 @@ def _file_only() -> set[str]:
     return set(KINDS) - set(copied.values_list("sheet", flat=True))
 
 
+def _with_map(jobs: list[Job], usable: dict[str, mapping.MappedSheet]) -> None:
+    """파일로만 시작한 시트의 쓰기 일감에 지금 맞춤을 싣는다."""
+    for job in jobs:
+        sheet = job.payload.get("sheet")
+        if sheet in usable and job.payload.get("map") != usable[sheet]:
+            job.payload = {**job.payload, "map": usable[sheet]}
+            job.save(update_fields=["payload"])
+
+
+@transaction.atomic
+def restamp() -> None:
+    """맞춤을 확인할 때: 파일로만 시작한 시트의 아직 집지 않은 쓰기 일감 전부에 새 맞춤을 싣는다.
+
+    내줄 때 고르면 늦다 — 도우미가 첫 묶음을 쓰고 사본을 보내면 그 시트는 「파일로만」이 아니게 되어
+    남은 일감의 맞춤이 옛것인지 알 수 없다."""
+    file_only = _file_only()
+    usable = {k: v for k, v in mapping.helper_sheets().items() if k in file_only}
+    waiting = Job.objects.select_for_update().filter(
+        kind=Job.Kind.WRITE, status=S.OPEN, payload__sheet__in=list(usable)
+    )
+    _with_map(list(waiting), usable)
+
+
 def claim() -> list[Job]:
     """문맥 테넌트의 대기 일감(과 기한 지난 집힌 일감)을 집는다.
 
@@ -129,12 +153,9 @@ def claim() -> list[Job]:
                 job.payload = {**job.payload, "resume": True}
                 job.save(update_fields=["payload"])
     found = list(Job.objects.filter(pk__in=taken))
-    for job in found:
-        sheet = job.payload.get("sheet")
-        stale = sheet in file_only and job.payload.get("map") != usable.get(sheet)
-        if job.kind == Job.Kind.WRITE and stale:
-            job.payload = {**job.payload, "map": usable[sheet]}
-            job.save(update_fields=["payload"])
+    if file_only:  # 집는 사이 맞춤을 다시 확인했을 수 있어 맞춤을 새로 읽는다
+        usable = {k: v for k, v in mapping.helper_sheets().items() if k in file_only}
+        _with_map([j for j in found if j.kind == Job.Kind.WRITE], usable)
     return found
 
 
