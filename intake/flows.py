@@ -260,7 +260,9 @@ class Flow:
 
     def title(self, card: Card) -> str:
         """확인할 건 줄·쓰기 상태 줄의 제목(누구 건인가)."""
-        if not card.message.text:
+        from intake import retention  # 보관 기한을 다루는 쪽이 이 모듈을 끌어온다
+
+        if not card.message.text and retention.expired(card.message.paste):
             return PURGED_NAME
         return self.sender(card) or NO_SENDER
 

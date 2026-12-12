@@ -3,12 +3,12 @@
 
 from __future__ import annotations
 
-from sandcorp_kit.core.clock import FixedClock, use_clock
+from sandcorp_kit.core.clock import FixedClock, now, use_clock
 from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat
-from intake import flows, shell
-from intake.models import Message
+from intake import flows, retention, shell
+from intake.models import Message, Paste
 from intake.slack_card import PURGED
 from intake.tests import test_mail_in
 from intake.tests.test_mail_in import KEY, T0, _mail, _post
@@ -61,6 +61,10 @@ def test_purged_case_is_named_and_says_so(desk: tuple[Seat, Seat]) -> None:
         Message.objects.filter(pk=first.pk).update(text="", draft={}, state=Message.State.CONFIRMED)
         message = Message.objects.get(pk=first.pk)
         flow = flows.find(KEY)
+        # 본문이 비었어도 보관 기한 안이면 지운 건이 아니다
+        assert flow.title(flows.Card(message, message.draft)) != flows.PURGED_NAME
+        Paste.objects.filter(pk=message.paste_id).update(pasted_at=now() - retention.KEEP * 2)
+        message = Message.objects.get(pk=first.pk)
         assert flow.title(flows.Card(message, message.draft)) == flows.PURGED_NAME
         assert flow.customer(flows.Card(message, message.draft)) == ""
         url = shell.case_url(message, flow)
