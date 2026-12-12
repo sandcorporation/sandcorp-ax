@@ -145,7 +145,10 @@ def test_keyboard_waiting_count_links_to_reply_status_at_390px(
     expect(dialog).to_be_hidden()
 
     link = page.get_by_role("link", name="대기 답장 1통")
-    link.focus()
+    for _ in range(
+        3
+    ):  # 창을 닫으면 끊기 단추로 돌아온다 — 앞으로 다시 연결 · 업무 설정 링크 · 대기 답장 수
+        page.keyboard.press("Shift+Tab")
     expect(link).to_be_focused()
     page.keyboard.press("Enter")
     expect(page).to_have_url(f"{live_server.url}{held.url(f'w/{KEY}/writes/')}")
