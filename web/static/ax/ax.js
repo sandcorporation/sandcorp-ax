@@ -19,7 +19,7 @@ document.addEventListener("change", (event) => {
   }
   const ok = select.form.querySelector("[data-ok-labels]");
   if (ok) ok.querySelector("[data-ok-text]").textContent = JSON.parse(ok.dataset.okLabels)[select.value] || "확인";
-  // 저절로 채운 배송일은 새 주문에만 쓴다 — 다른 처리로 바꾸면 비운다(#372)
+  // 저절로 채운 배송일은 새 주문에만 쓴다 — 다른 처리로 바꾸면 비운다(이슈 372)
   const date = select.form.querySelector("[data-guessed]");
   if (!date) return;
   if (select.value === "order") date.value ||= date.dataset.guessed;
