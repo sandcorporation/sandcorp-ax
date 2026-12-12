@@ -18,7 +18,7 @@ from connector.models import Snapshot
 from intake import flows, korean, shell
 from intake import services as intake_services
 from intake import views as intake_views
-from intake.models import Message, Printout
+from intake.models import LedgerEntry, Message, Printout
 from orders import customers, dispatch, ledger_writes
 from orders import prices as order_prices
 from orders.models import Customer
@@ -52,6 +52,14 @@ def _customer_step(request: HttpRequest, message_id: str) -> HttpResponse:
     scopes = [s for s in (CONFIRM_SCOPE, WRITE_SCOPE) if shell.can(request, s)]
 
     late = ""  # 건이 그 사이 정해져 주문 칸을 못 남긴 까닭
+    mark = intake_services.sent_mark(message.pk, request.POST)
+    step = request.POST.get("step", "")
+    unmapped = customers.unmapped_fields()  # 화면에 칸이 없는 것은 초안 값을 그대로 둔다
+    values = {
+        name: request.POST.get(name, "").strip()[:200]
+        for name in customers.FIELDS
+        if name not in unmapped
+    }
 
     def keep() -> None:
         """화면의 주문 칸도 함께 왔다(ax.js) — 거래처를 맞추기 전에 남긴다(#378).
@@ -70,15 +78,48 @@ def _customer_step(request: HttpRequest, message_id: str) -> HttpResponse:
         shell.notify(request, text, focus=focus)
         return HttpResponseRedirect(url, status=303)
 
+    def accepted() -> None:
+        """받아들인 전이 바로 뒤(`keep=`): 주문 칸을 남기고, 같은 폼이 한 번 더 오면 알아보게
+        적는다(#395)."""
+        keep()
+        assert proposal is not None
+        intake_services.mark_sent(
+            LedgerEntry.Action.PROPOSAL_MOVED,
+            by,
+            {"sent": mark, "late": late},
+            data__proposal=proposal.pk,
+        )
+
+    def succeeded() -> HttpResponse:
+        """누른 단추가 받아들여졌을 때의 알림 — 두 번 보낸 둘째도 같은 것을 받는다."""
+        if step in MATCH_STEPS:
+            found = Customer.objects.get(code=request.POST.get(MATCH_STEPS[step], ""))
+            return done(f"맞춤 끝 · {found.name}({found.code})")
+        if step == "new":  # 폼이 접힌 화면 아래에 있다
+            return done("등록 초안을 만들었습니다.", focus="customer")
+        if step == "discard":
+            return done("새 거래처와 묶인 주문을 버렸습니다.", inbox)
+        code = values["code"]
+        if step == "write":
+            return done(f"코드 {code}{korean.eul(code)} 장부에 쓰는 중입니다.")
+        return done(f"코드 {code}{korean.i(code)} 장부에 보이면 맞춥니다.")
+
     def turned_down(form: customers.Form, status: int | None = None) -> HttpResponse:
         """거절되는 길은 모두 여기를 지난다(#391·#392): 주문 칸은 [확인] 처럼 폼이 본 초안이
-        지금과 같으면 남기고, 아니면 못 남겼다고 알린다. `status` 가 있으면 폼을 다시 그린다."""
+        지금과 같으면 남기고, 아니면 못 남겼다고 알린다. `status` 가 있으면 폼을 다시 그린다.
+        방금 받아들인 것과 같은 폼이면 거절 대신 그 결과를 알린다(#395)."""
+        nonlocal late
         try:
             with transaction.atomic():
                 customers.lock(message.pk)  # 판단과 같은 차례(제안 → 건)
-                keep()
+                first = intake_services.sent_before(LedgerEntry.Action.PROPOSAL_MOVED, by, mark)
+                if first is None:
+                    keep()
         except flows.Stale:
             return done(f"{form.alert} · {intake_views.STALE}")
+        if first is not None:
+            late = first.data["late"]
+            return succeeded()
         if late or status is None:
             return done(form.alert)
         request.ax_customer = form  # type: ignore[attr-defined]
@@ -94,29 +135,22 @@ def _customer_step(request: HttpRequest, message_id: str) -> HttpResponse:
 
     if proposal is None:  # 연 뒤에 거래처 칸이 없어졌다
         return turned_down(customers.Form(head="거래처 판단이 이미 끝났습니다"))
-    step = request.POST.get("step", "")
-    unmapped = customers.unmapped_fields()  # 화면에 칸이 없는 것은 초안 값을 그대로 둔다
-    values = {
-        name: request.POST.get(name, "").strip()[:200]
-        for name in customers.FIELDS
-        if name not in unmapped
-    }
     if step in MATCH_STEPS:
         field = MATCH_STEPS[step]
         found = Customer.objects.filter(code=request.POST.get(field, "")).first()
         if found is None:
             return turned_down(customers.Form({field: "거래처를 고르세요"}), 400)
-        if result := customers.match(proposal.pk, found.code, by=by, scopes=scopes, keep=keep):
+        if result := customers.match(proposal.pk, found.code, by=by, scopes=scopes, keep=accepted):
             return rejected(result, {})
-        return done(f"맞춤 끝 · {found.name}({found.code})")
+        return succeeded()
     if step == "new":
-        if result := customers.new(proposal.pk, by=by, scopes=scopes, keep=keep):
+        if result := customers.new(proposal.pk, by=by, scopes=scopes, keep=accepted):
             return rejected(result, {})
-        return done("등록 초안을 만들었습니다.", focus="customer")  # 폼이 접힌 화면 아래에 있다
+        return succeeded()
     if step == "discard":
-        if result := customers.discard(proposal.pk, by=by, scopes=scopes, keep=keep):
+        if result := customers.discard(proposal.pk, by=by, scopes=scopes, keep=accepted):
             return rejected(result, {})
-        return done("새 거래처와 묶인 주문을 버렸습니다.", inbox)
+        return succeeded()
     if step not in ("write", "later"):
         return HttpResponse(status=400)
     if WRITE_SCOPE not in scopes:
@@ -129,11 +163,9 @@ def _customer_step(request: HttpRequest, message_id: str) -> HttpResponse:
     ):
         return turned_down(customers.Form(errors, posted=values), 400)
     send = ledger_writes.write if step == "write" else ledger_writes.register_later
-    if result := send(proposal.pk, values, by=by, scopes=scopes, keep=keep):
+    if result := send(proposal.pk, values, by=by, scopes=scopes, keep=accepted):
         return rejected(result, values)
-    if step == "write":
-        return done(f"코드 {values['code']}{korean.eul(values['code'])} 장부에 쓰는 중입니다.")
-    return done(f"코드 {values['code']}{korean.i(values['code'])} 장부에 보이면 맞춥니다.")
+    return succeeded()
 
 
 def _price_taken(

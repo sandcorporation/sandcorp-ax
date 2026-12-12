@@ -390,3 +390,15 @@ for (const back of document.querySelectorAll("[data-back]")) {
   back.hidden = false;
   back.addEventListener("click", () => history.back());
 }
+
+// 보낸 폼은 잠근다 — 두 번 누른 둘째는 보내지 않는다. `requestSubmit()` 은 누른 단추가 없다.
+document.addEventListener("submit", (event) => {
+  const form = event.target;
+  if (event.defaultPrevented || !event.submitter || form.method !== "post") return;
+  if (form.dataset.sent) event.preventDefault();
+  else form.dataset.sent = "1";
+});
+// 뒤로 가기로 되살아난 화면은 다시 보낼 수 있다.
+window.addEventListener("pageshow", () => {
+  for (const form of document.querySelectorAll("form[data-sent]")) delete form.dataset.sent;
+});
