@@ -12,6 +12,7 @@ from django.db import transaction
 from django.db.models import Q
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect, JsonResponse
 from django.shortcuts import get_object_or_404, render
+from django.urls import reverse
 from django.utils import timezone
 from django.utils.http import content_disposition_header
 from sandcorp_kit.core.clock import now
@@ -662,6 +663,10 @@ def _closable(flow: flows.Flow) -> tuple[list[Write], list[flows.LooseWrite]]:
     return writes.waiting(flow.key), _waiting_jobs(flow.loose_writes())
 
 
+def _line_ids(waiting: list[Write]) -> list[str]:
+    return [str(i) for w in waiting for i in w.lines]
+
+
 def _waiting_jobs(loose: list[flows.LooseWrite]) -> list[flows.LooseWrite]:
     return [x for x in loose if x.state == "waiting"]
 
@@ -757,7 +762,16 @@ def _writes_page(
         picked = [x for x in jobs if not only or x.id == only]
         if close_items or picked:
             closing = Closing(close_items, picked)
+    unpriced = flow.unpriced(_line_ids(waiting)) if waiting else 0
+    picked_ids = {x.id for x in closing.writes} if closing else set()
+    closing_writes = [w for w in waiting if w.message_id in picked_ids]
     context = shell.context(request, "writes") | {
+        "unpriced": unpriced,
+        "closing_unpriced": flow.unpriced(_line_ids(closing_writes)) if closing_writes else 0,
+        "review_url": reverse(flow.review.url, kwargs={"slug": current_tenant().slug})
+        if flow.review
+        else "",
+        "review_label": flow.review.label if flow.review else "",
         "loose": [(x, *states[x.state]) for x in loose],
         "closable_jobs": {x.id for x in jobs},
         "closable": bool(waiting or jobs),
@@ -793,7 +807,7 @@ def writes_export(request: HttpRequest, slug: str, flow: str) -> HttpResponse:
     waiting, loose = _closable(chosen)
     if not waiting and not loose:
         return HttpResponseRedirect(shell.flow_url("writes", chosen), status=303)
-    content = chosen.export([str(i) for w in waiting for i in w.lines])
+    content = chosen.export(_line_ids(waiting))
     response = HttpResponse(content, content_type=XLSX)
     name = f"{chosen.write_label}-{timezone.localdate(now()):%m%d}.xlsx"
     response["Content-Disposition"] = content_disposition_header(True, name)

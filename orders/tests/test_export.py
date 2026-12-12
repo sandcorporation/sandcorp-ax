@@ -209,6 +209,27 @@ def test_a_typed_price_is_downloaded_even_without_a_price_column() -> None:
     assert _by_id(_download(admin), "주문번호")[ref]["단가"] == 13000
 
 
+def test_unpriced_lines_are_counted_beside_download_and_in_the_close_box() -> None:
+    admin = _filed(FARM_FULL, FARM_FULL_MAP)
+    ref = _order(admin, "[박말순] [오전 9:00] 고토 6포")
+    told = 'data-unpriced>단가 빈 줄 <span class="ax-mono">1</span>건'
+
+    def pages() -> list[str]:
+        with use_clock(FixedClock(T0 + timedelta(hours=1))):
+            return [
+                admin.client.get(admin.url(f"writes/{q}")).content.decode()
+                for q in ("", "?close=1")
+            ]
+
+    plain, closing = pages()
+    assert plain.count(told) == 1 and closing.count(told) == 2
+    assert f'href="{admin.url("prices/")}">단가 확인 필요</a>' in plain
+
+    with with_tenant(admin.tenant), use_clock(FixedClock(T0)):
+        prices.set_price(ref, 13000)
+    assert all("data-unpriced" not in page for page in pages())
+
+
 def test_cells_that_look_like_formulas_stay_text() -> None:
     admin = _filed(FARM_FULL, FARM_FULL_MAP)
     ref = _order(admin, "[박말순] [오전 9:00] 고토 6포", note="=1+1")

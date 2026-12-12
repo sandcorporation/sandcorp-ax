@@ -86,6 +86,14 @@ def _value(kind: str, raw: object) -> Cell:
     return text
 
 
+def unpriced(ids: Sequence[str], priced: Mapping[str, int]) -> int:
+    """파일에 실릴 줄 가운데 단가가 빈 줄 수(취소 줄 제외)."""
+    return sum(
+        mark != CANCELLED and values.get("price") in (None, "")
+        for values, mark in _lines(ids, priced)
+    )
+
+
 def build(ids: Sequence[str], priced: Mapping[str, int]) -> bytes:
     tab, columns = _layout()
     kinds = {f.name: f.type for f in FIELDS[services.SHEET]}

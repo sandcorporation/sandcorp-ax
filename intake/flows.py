@@ -180,6 +180,10 @@ class Flow:
         """대기 쓰기의 줄 id 들(과 이 흐름의 `loose_writes`)을 엑셀 장부 꼴의 파일로."""
         raise NotImplementedError
 
+    def unpriced(self, ids: Sequence[str]) -> int:
+        """`export(ids)` 파일에서 단가가 빈 줄 수."""
+        return 0
+
     def loose_writes(self) -> list[LooseWrite]:
         return []
 
