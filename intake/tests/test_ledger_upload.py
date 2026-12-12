@@ -222,3 +222,26 @@ def test_only_the_tenant_admin_uploads() -> None:
     assert other.client.post(admin.url(UPLOAD)).status_code == 403
     send(admin, "장부.xlsx", xlsx(OFFICE))
     assert stored(other) == {}
+
+
+def test_a_rejected_upload_keeps_the_choices_on_screen() -> None:
+    admin = seat("alpha", role="admin")
+    send(admin, "거래처.csv", "업체코드,상호\n1001,문구점\n".encode())
+    section = admin.client.get(admin.url(URL)).context["sections"][0]
+    page = admin.client.post(
+        admin.url(UPLOAD),
+        {
+            "file": SimpleUploadedFile("단가표.txt", b"a,b\n"),
+            "tab_0": "거래처",
+            "was_0": "",
+            "sig_0": section.sig,
+            "read_0": "1",
+            "row_0": "1",
+            "kind_0": "customers",
+            "id_0": "A",
+            "col_0_A": "",
+            "col_0_B": "name",
+        },
+    )
+    [shown] = page.context["sections"]
+    assert (shown.kind, shown.id_col, shown.rows[1].field) == ("customers", "A", "name")

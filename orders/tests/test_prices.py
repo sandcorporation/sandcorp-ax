@@ -10,7 +10,7 @@ from accounts.testing import Seat
 from axhelper.excel import FakeExcel, SheetMap
 from axhelper.loop import Helper
 from connector.fake_helper import LocalServer
-from connector.models import Job
+from connector.models import ColumnMap, Job
 from connector.testing import bind
 from orders.models import OrderLine
 from orders.tests.test_hints import SHEET_ROW, T0, _confirm, _load, _paste, _sheet
@@ -176,6 +176,37 @@ def test_price_keeps_update_only_on_open_change_write(two_tenants: tuple[Seat, S
     (line,) = job.payload["lines"]
     assert line["update_only"] is True
     assert line["cells"]["price"] == 9000
+
+
+def _unpriced_map() -> SheetMap:
+    columns = {k: v for k, v in ORDERS.columns.items() if k != "price"}
+    return SheetMap(tab=ORDERS.tab, id_col="A", columns=columns)
+
+
+def test_price_is_written_after_an_order_write_that_lacks_the_price_column(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    """확인 때는 단가 열이 없었고 그 뒤에 맞췄다 — 옛 맞춤을 실은 일감에 합치지 않는다(#332)."""
+    a, _ = two_tenants
+    bind(a.tenant, {"orders": _unpriced_map()})
+    _load(a)
+    m = _paste(a, "[선우길] [오전 5:50] 상토 삼십포")
+    assert _confirm(a, m, timedelta(seconds=10)) == 303
+    with with_tenant(a.tenant):
+        ref = OrderLine.objects.get().ref
+        ColumnMap.objects.create(
+            kind="orders", column="H", model_field="price", source="admin", confirmed_at=T0
+        )
+
+    with use_clock(FixedClock(T0 + timedelta(minutes=1))):
+        assert a.client.post(a.url("prices/"), {"id": ref, "price": "8000"}).status_code == 303
+
+    excel = _excel()
+    helper = Helper(LocalServer(a.tenant), excel, {"orders": ORDERS})
+    with use_clock(FixedClock(T0 + timedelta(minutes=2))):
+        assert helper.tick() == 2  # 주문 일감, 그 뒤 단가 일감
+    (row,) = [r for r in excel.book["주문장부"].values() if r.get("A") == ref]
+    assert row["H"] == 8000
 
 
 def _price_rows(page: str) -> list[tuple[str, str]]:

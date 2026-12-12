@@ -1,4 +1,4 @@
-"""앞 바퀴들의 주문 글 한 표(#313~#315·#321·#322) — 두 단가표 예. DB·네트워크 없음.
+"""앞 바퀴들의 주문 글 한 표(#313~#315·#321·#322·#329~#331) — 두 단가표 예. DB·네트워크 없음.
 
 모르는 글은 막고, 틀린 수량이나 빠진 품목으로 확인되지 않는다.
 """
@@ -16,6 +16,7 @@ PRICE_LISTS = {
         {"code": "F1", "name": "들찬 복합비료 21-17-17", "spec": "20kg", "unit": "포"},
         {"code": "M1", "name": "멀칭비닐", "spec": "0.02x90", "unit": "롤"},
         {"code": "K1", "name": "말뚝", "spec": "", "unit": "개"},
+        {"code": "G1", "name": "고토", "spec": "20kg", "unit": "포"},
     ],
     "office": [
         {"code": "P1", "name": "복사지", "spec": "80g", "unit": "박스"},
@@ -101,6 +102,39 @@ CASES = [
     ("office", "생수 500ml 20병", [("W1", 20, "병")], OK),
     ("office", "볼펜 1,000EA", [("B1", 1000, "EA")], OK),
     ("office", "12,500개", [(None, 12500, "개")], BLOCKED),
+    # 나눠 보내거나 층·곳별로 되풀이하는 주문은 수량을 비워 막는다(#330)
+    ("agri", "고토 10포씩 2번 보내주세요", [("G1", None, None)], BLOCKED),
+    ("agri", "고토 5포씩 3개월", [("G1", None, None)], BLOCKED),
+    ("agri", "상토 10포 매주 3번", [("S1", None, None)], BLOCKED),
+    ("office", "생수 20병씩 4번", [("W1", None, None)], BLOCKED),
+    ("office", "복사지 3박스씩 2층 3층 4층에", [("P1", None, None)], BLOCKED),
+    ("office", "복사지 3박스 2층씩", [("P1", None, None)], BLOCKED),
+    ("agri", "상토 10포씩 두 번", [("S1", None, None)], BLOCKED),
+    ("agri", "상토 10포씩, 3개월", [("S1", None, None)], BLOCKED),
+    ("office", "생수 20병 3일마다", [("W1", None, None)], BLOCKED),
+    ("agri", "상토 10포씩 보내주세요", [("S1", 10, "포")], OK),
+    ("office", "볼펜 10EA 302호", [("B1", 10, "EA")], OK),
+    ("agri", "오후 3시 상토 10포", [("S1", 10, "포")], OK),
+    ("agri", "상토 10포 3만원", [("S1", 10, "포")], OK),
+    # 띄어 쓴 말도 붙여 쓴 말처럼 가른다(#331)
+    ("agri", "고토 3 빠레트", [("G1", 3, "빠레트")], BLOCKED),
+    ("office", "복사지 2 연", [("P1", 2, "연")], BLOCKED),
+    ("office", "볼펜 8 타스", [("B1", 8, "타스")], BLOCKED),
+    ("office", "볼펜 10 dozen", [("B1", 10, "dozen")], BLOCKED),
+    ("agri", "고토 1만 포", [("G1", 1, "만 포")], BLOCKED),
+    ("agri", "고토 1만포", [("G1", 1, "만포")], BLOCKED),
+    ("office", "볼펜 1만 EA", [("B1", 1, "만 EA")], BLOCKED),
+    ("office", "볼펜 10 감사합니다", [("B1", 10, "EA")], OK),
+    ("office", "볼펜 10 급해요", [("B1", 10, "EA")], OK),
+    ("office", "볼펜 10 정도 주세요", [("B1", 10, "EA")], OK),
+    ("office", "볼펜 10 택배로 배송해주세요", [("B1", 10, "EA")], OK),
+    ("office", "볼펜 10 주말 전에 부탁", [("B1", 10, "EA")], OK),
+    ("office", "복사지 3 A4", [("P1", 3, "박스")], OK),
+    ("agri", "상토 10 및 말뚝 5", [("S1", 10, "포"), ("K1", 5, "개")], OK),
+    ("agri", "상토 10개만요", [("S1", 10, "개")], BLOCKED),
+    ("agri", "상토 2만 더", [("S1", 2, "포")], OK),
+    ("agri", "상토 5만 원", [("S1", None, None)], BLOCKED),
+    ("office", "볼펜 0.7 검정 10EA", [("B1", 10, "EA")], OK),
 ]
 
 
@@ -124,3 +158,26 @@ def test_digit_after_latin_letter_is_not_a_quantity(text: str) -> None:
 def test_request_words_do_not_name_the_next_item(ask: str) -> None:
     ref = P.reference_from_dict({"products": PRICE_LISTS["agri"]})
     assert [line.item for line in P.build_lines(ref, f"상토 10{ask} 비료 5포")] == ["상토", "비료"]
+
+
+@pytest.mark.parametrize("remembered", ["포 반", "포반"])
+def test_half_is_added_not_multiplied_so_it_is_not_remembered(remembered: str) -> None:
+    ref = P.reference_from_dict(
+        {"products": PRICE_LISTS["agri"], "customers": [{"code": "C1", "name": "가나상회"}]}
+    )
+
+    def parse(text: str, memory: dict[str, P.UnitMemo]) -> P.Draft:
+        return P.parse(ref, text, sender="가나상회", at="2026-04-25 09:00", unit_memory=memory)
+
+    # 사람이 「두 포 반」을 2.5포로 정해 확인해도 배수로 남지 않는다(#329)
+    first = parse("고토 두 포 반", {})
+    first.lines[0].qty, first.lines[0].unit = 2.5, "포"
+    state = P.confirm(ref, first, P.State(ledger=[])).state
+    assert state.unit_memory == {}
+
+    # 이미 저장돼 있던 기억도 쓰지 않는다
+    old = {P.unit_key("C1", "G1", remembered): P.UnitMemo("포", 1.25)}
+    for text in ("고토 10포 반", "고토 10포반"):
+        for memory in (state.unit_memory, old):
+            (line,) = parse(text, memory).lines
+            assert P.unit_issue(ref, line, line.code), (text, line.qty, line.unit)
