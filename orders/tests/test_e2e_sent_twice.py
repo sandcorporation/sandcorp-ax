@@ -82,3 +82,33 @@ def test_a_restored_page_can_send_again(
     with page.expect_request(lambda r: r.method == "POST"):
         hold.click()
     assert len(posts) == 2
+
+
+def test_a_stopped_request_unlocks_the_button_after_a_moment(
+    page: Page, live_server: LiveServer, transactional_db: None
+) -> None:
+    who = seat("alpha")
+    _load(who)
+    (m,) = _paste(who, PHONED)
+    page.clock.install()
+    _open(page, live_server, who, m)
+    posts: list[str] = []
+    page.route(
+        f"**/m/{m.pk}/**",
+        lambda route: (
+            route.fulfill(status=204)  # 답 없이 끝난 요청 — 브라우저에서 멈춘 화면처럼 남는다
+            if route.request.method == "POST"
+            else route.continue_()
+        ),
+    )
+    page.on("request", lambda r: posts.append(r.url) if r.method == "POST" else None)
+    hold = page.locator('button[value="hold"]')
+    with page.expect_request(lambda r: r.method == "POST"):
+        hold.click()
+    hold.click()
+    assert len(posts) == 1
+
+    page.clock.fast_forward(5_000)
+    with page.expect_request(lambda r: r.method == "POST"):
+        hold.click()
+    assert len(posts) == 2
