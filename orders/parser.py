@@ -1345,29 +1345,45 @@ def _other_item(ref: Reference, text: str, used: list[Line]) -> bool:
 
 # 되풀이 말과 함께면 횟수·곳에 더해 시각·요일도 적힌 수가 한 번 치라는 뜻이다(#345)
 _WHEN = re.compile(r"(?<!\d)\d{1,2}시(?!간)|[월화수목금토일](?:요일|욜)")
-# 되풀이 말이 없어도 같은 꼴(층·호·날짜·요일)이 서로 다르게 둘 이상이면 여러 번·여러 곳이다
-_SPOTS = tuple(
-    re.compile(p)
-    for p in (
-        r"\d+\s?층",
-        r"\d+\s?호",
-        r"(?<!\d)(?:\d{1,2}월\s?)?\d{1,2}일",
-        r"[월화수목금토일](?:요일|욜)",
-    )
+# 되풀이 말이 없어도 날짜·요일이 서로 다르게 둘 이상이면 여러 번이다
+_DAYS = tuple(
+    re.compile(p) for p in (r"(?<!\d)(?:\d{1,2}월\s?)?\d{1,2}일", r"[월화수목금토일](?:요일|욜)")
 )
+# 곳(층·호)은 나눔표로 이어진 토막마다 한 곳이다(#350). 나눔표는 글자·숫자가 아닌 것 전부와 이음말,
+# 숫자 뒤의 띄어쓰기. 토막은 숫자(앞에 글자가 붙은 것 포함)나 「지하」.
+_SEGMENT = r"(?:지하[^\S\n]?\d+|(?:[A-Za-z]+-?|[^\W\d_ㆍᆞ]*)\d+|지하)"  # ㆍ 는 낱말 글자다
+_BETWEEN = r"(?:\s*(?:(?:[^\w\s#]|[ㆍᆞ])+|이?랑|이?나|하고|및|과|와|또는|또|그리고)\s*|(?<=\d)\s+)"
+# 층·호는 토막 뒤에서 확인한다 — 조건으로 두면 긴 숫자 나열을 자리마다 다시 훑는다
+_PLACES = re.compile(rf"({_SEGMENT}(?:{_BETWEEN}{_SEGMENT})*)(\s?[층호])?")
+_WORD_BEFORE = re.compile(r"([^\W_]+)[^\S\n]*\Z")
 
 
-# 호·층 앞의 쉼표는 천 단위가 아니라 늘어놓기다 — 「301,302호」는 두 곳이다(#348)
-_LISTED = re.compile(r"(?<!\d)(\d+(?:,\d+)+)\s?([층호])")
+def _two_places(ref: Reference, text: str) -> bool:
+    """「301,302호」「본관 3층, 별관 3층」 — 곳 이름(바로 앞 낱말까지)이 다른 곳이 둘 이상인가."""
+    units = "|".join(map(re.escape, {*_WRITTEN, *_LATIN, *_UNITS.split("|"), *ref.units}))
+    times = "|".join(w for w in _NOT_COUNT if w not in ("층", "호"))
+    amount = re.compile(rf"(?i)\d+\s?(?:{units}|{times})?{_TAIL.pattern}")  # 곳 이름이 아닌 앞 낱말
+    found: dict[str, set[str]] = {"층": set(), "호": set()}
+    for m in _PLACES.finditer(text):
+        if not m[2]:
+            continue
+        before = _WORD_BEFORE.search(text, 0, m.start())
+        word = before[1] if before else ""
+        if amount.fullmatch(word) or find_aliases(ref, word):
+            word = ""
+        found[m[2][-1]].update(
+            "".join((word + s).split()).upper() for s in re.findall(_SEGMENT, m[1])
+        )
+    return any(len(places) > 1 for places in found.values())
 
 
 def _repeats(ref: Reference, text: str) -> bool:
     """「10포씩 / 2층 3층」「10포 5일, 12일」 — 적힌 수가 전부인지 알 수 없다(#330·#345)."""
     masked = _mask_item_numbers(ref, PHONE.sub(lambda m: "#" * len(m[0]), text))
-    masked = _LISTED.sub(lambda m: " ".join(n + m[2] for n in m[1].split(",")), masked)
     if _EVERY.search(masked):
         return bool(_COUNTED.search(masked) or _WHEN.search(masked))
-    return any(len({"".join(m[0].split()) for m in p.finditer(masked)}) > 1 for p in _SPOTS)
+    days = ({"".join(m[0].split()) for m in p.finditer(masked)} for p in _DAYS)
+    return any(len(d) > 1 for d in days) or _two_places(ref, masked)
 
 
 # 위 숫자(_NOT_COUNT)를 버려도 되는 것은 주소·시각·금액·날짜로 읽힐 때뿐이다(#340)

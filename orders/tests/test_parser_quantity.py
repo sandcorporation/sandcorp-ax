@@ -27,6 +27,7 @@ PRICE_LISTS = {
 
 # (단가표, 글, 줄들 (품목, 수량, 단위), 확인이 막히는가)
 OK, BLOCKED = False, True
+ANY: list[tuple[object, ...]] = []  # 줄 꼴은 보지 않고 막힘만 본다
 VAGUE = [{"pattern": "약", "candidates": [], "why": "약 이름 없음"}]
 
 CASES = [
@@ -184,6 +185,29 @@ CASES = [
     ("agri", "상토 10포 101,102,103호에", [("S1", None, None)], BLOCKED),
     ("agri", "상토 10포 2,3층", [("S1", None, None), (None, None, None)], BLOCKED),
     ("office", "볼펜 1,000EA 302호", [("B1", 1000, "EA")], OK),
+    # 곳은 토막마다 하나, 이름은 앞 낱말까지다 — 둘 이상이면 막는다(#350)
+    ("agri", "상토 13포 B101,B102호로", ANY, BLOCKED),
+    ("agri", "상토 14포 B1,B2층으로", ANY, BLOCKED),
+    ("agri", "상토 10포 301.302호로", ANY, BLOCKED),
+    ("agri", "상토 10포 1.2층", ANY, BLOCKED),
+    ("agri", "상토 10포 2.3.4층", ANY, BLOCKED),
+    ("agri", "상토 10포 본관 3층, 별관 3층", ANY, BLOCKED),
+    ("agri", "상토 10포 지하 1층, 1층", ANY, BLOCKED),
+    ("agri", "상토 10포 B1층, 1층", ANY, BLOCKED),
+    ("agri", "상토 10포 가동 301호, 나동 301호", ANY, BLOCKED),
+    ("agri", "상토 10포 본관3,별관3층", ANY, BLOCKED),
+    ("agri", "상토 10포 지하,1층", ANY, BLOCKED),
+    ("agri", "상토 10포 지하 및 1층", ANY, BLOCKED),
+    ("agri", "상토 10포 1, 지하 1층", ANY, BLOCKED),
+    ("agri", "상토 10포 301-302호", ANY, BLOCKED),
+    ("agri", "상토 10포 B1 1층", ANY, BLOCKED),
+    ("agri", "상토 0.5포 302호", [("S1", 0.5, "포")], OK),
+    ("agri", "상토 10포 지하 1층", [("S1", 10, "포")], OK),
+    ("agri", "상토 1.5포 2층", [("S1", 1.5, "포")], OK),
+    ("office", "볼펜 10EA 본관 3층", [("B1", 10, "EA")], OK),
+    ("office", "볼펜 10EA 3층으로 보내주세요. 3층 사무실이에요", [("B1", 10, "EA")], OK),
+    ("office", "볼펜 10EA 지하1층, 지하 1층", [("B1", 10, "EA")], OK),
+    ("agri", "상토 3층에 10포, 비료 3층에 5포", [("S1", 10, "포"), ("N1", 5, "포")], OK),
     # 이음말 뒤의 품목 이름은 앞 수량의 것이 아니다 — 모르는 품목이 남의 이름을 빌리지 않는다
     ("agri", "퇴비 2포하고 고토 5포", [(None, 2, "포"), ("G1", 5, "포")], BLOCKED),
     ("agri", "퇴비 2포와 고토 5포", [(None, 2, "포"), ("G1", 5, "포")], BLOCKED),
@@ -196,10 +220,34 @@ def test_order_text(who: str, text: str, expected: list[tuple[object, ...]], blo
     ref = P.reference_from_dict({"products": PRICE_LISTS[who], "vague": VAGUE})
     lines = P.build_lines(ref, text)
     found = [(line.code, line.qty, line.unit if line.qty is not None else None) for line in lines]
-    assert found == expected
+    assert expected == ANY or found == expected
     assert blocked == any(
         not line.code or line.qty is None or P.unit_issue(ref, line, line.code) for line in lines
     )
+
+
+# 곳 둘을 나눔표로 이은 꼴의 곱 — 기능 전 해석기가 막던 글이다(#350)
+_BETWEEN = [*",.·ㆍ/ ~-+&、，:;|", ", ", ". "]
+_BETWEEN += ["랑 ", "하고 ", " 및 ", "과 ", "와 ", " 그리고 ", " 또 "]
+_PLACE_PAIRS = [("301", "302", "호"), ("1", "2", "층"), ("B101", "B102", "호"), ("B1", "B2", "층")]
+_PLACE_PAIRS += [("B1", "1", "층"), ("1", "B1", "층"), ("지하1", "1", "층"), ("지하", "1", "층")]
+_PLACE_PAIRS += [("A101", "B101", "호"), ("본관3", "별관3", "층"), ("B-101", "B-102", "호")]
+_PLACE_PAIRS += [("101-301", "101-302", "호"), ("1층", "2", "층"), ("301호", "302", "호")]
+
+
+@pytest.mark.parametrize(("first", "second", "unit"), _PLACE_PAIRS)
+def test_two_joined_places_are_blocked(first: str, second: str, unit: str) -> None:
+    ref = P.reference_from_dict({"products": PRICE_LISTS["agri"]})
+    passed = []
+    for sep in _BETWEEN:
+        if first == "지하" and sep == " ":
+            continue  # 「지하 1층」은 한 곳이다
+        place = f"{first}{sep}{second}{unit}"
+        for text in (f"상토 10포 {place}", f"상토 10포 {place}로 보내주세요", f"{place} 상토 10포"):
+            lines = P.build_lines(ref, text)
+            if all(line.code and line.qty is not None for line in lines):
+                passed.append(text)
+    assert passed == []
 
 
 @pytest.mark.parametrize("text", ["A4", "B5 용지", "M10 볼트"])
