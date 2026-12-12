@@ -89,7 +89,7 @@ def next_day(today: date) -> date:
 
 def board(day: date) -> Board:
     rows, sheet = services.ledger(twins=True)
-    pending = services.unsynced(rows, sheet)
+    pending = {r.id for r in rows if r.unsynced}
     by_hand = writes.manual_lines()
     chosen = picks()
     named = printing.drivers()

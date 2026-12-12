@@ -82,12 +82,23 @@ def _sheet_row(key: str, v: dict[str, Any]) -> parser.Row | None:
         return None
 
 
+def _overlaid(old: parser.Row, line: OrderLine) -> parser.Row:
+    """사본 줄에 앱 확인분을 겹친다. 회차·기사·출고는 사본 것을 둔다. 단가도 사본 것이다 —
+    엑셀에 아직 없는 단가는 단가 일감이 따로 챙긴다(#332)."""
+    new = _line_row(line)
+    new.seq, new.driver, new.shipped, new.price = old.seq, old.driver, old.shipped, old.price
+    new.delivery_date = new.delivery_date or old.delivery_date  # 글 배송일(#376)
+    new.unsynced = True
+    return new
+
+
 def ledger(twins: bool = False, loose: bool = False) -> tuple[list[parser.Row], set[str]]:
     """해석기 장부와 엑셀 사본에서 온 줄 id.
 
     장부 = 엑셀 주문장부 사본(id 가 있는 줄) + 아직 사본에 없는 확인 주문 줄(도우미가 있을 때
-    「직접 넣음」으로 닫은 줄은 빼고 — 손으로 넣은 엑셀 줄이 그 주문이다). 출력 여부와
-    「출력 뒤 변경」 표시는 엑셀이 아니라 출력 틀(`intake.printing`)에 남긴 값을 겹친다.
+    「직접 넣음」으로 닫은 줄은 빼고 — 손으로 넣은 엑셀 줄이 그 주문이다). 사본에 있어도 앱에서
+    고친 것이 아직 반영되지 않은 줄은 앱 값이다(`unsynced`) — 후보·확인·배차표가 같은 값을 본다.
+    출력 여부와 「출력 뒤 변경」 표시는 엑셀이 아니라 출력 틀(`intake.printing`)에 남긴 값을 겹친다.
     엑셀에 같은 id 두 줄이면 첫 줄만 싣고, `twins` 면(배차표) 둘째 줄부터도 사본 차례에 싣는다.
     `loose` 면(중복·지난 주문 판정) 파일 사본의 id 없는 줄도 `anon` 줄로 싣는다.
     """
@@ -102,6 +113,11 @@ def ledger(twins: bool = False, loose: bool = False) -> tuple[list[parser.Row], 
     twice = snapshots.mismatches(SHEET)
     for row in order:
         row.mismatch = row.id in twice
+    pending = OrderLine.objects.filter(ref__in=writes.pending_lines(SHEET) & sheet)
+    lines = {x.ref: x for x in pending}
+    for i, row in enumerate(order):
+        if row.id in lines and not row.mismatch:
+            order[i] = rows[row.id] = _overlaid(row, lines[row.id])
     for line in OrderLine.objects.exclude(ref__in=writes.helped_manual_lines()):
         row = rows.setdefault(line.ref, _line_row(line))
         # 엑셀에 쓴 줄: 주문장부에 누가·언제·출처 열이 없으면 사본엔 빈 값 — 확인 기록으로 채운다.
@@ -130,26 +146,6 @@ def _anon_rows() -> list[parser.Row]:
 def draft_ledger() -> list[parser.Row]:
     """초안을 만들고 확인할 때의 장부 — id 없는 파일 줄까지."""
     return ledger(loose=True)[0]
-
-
-def unsynced(rows: list[parser.Row], sheet: set[str]) -> set[str]:
-    """엑셀 사본에 있는 줄 중 앱에서 고쳤는데 아직 엑셀에 반영되지 않은 줄을 앱 값으로 바꾼다.
-
-    회차·기사·출고·출력 표시는 사본 줄 것을 둔다. 바꾼 줄 id 들을 돌려준다(겹친 줄은 건너뛴다).
-    """
-    pending = writes.pending_lines(SHEET) & sheet
-    lines = {x.ref: x for x in OrderLine.objects.filter(ref__in=pending)}
-    out: set[str] = set()
-    for i, row in enumerate(rows):
-        line = lines.get(row.id)
-        if line is None or row.mismatch:
-            continue
-        new = _line_row(line)
-        new.seq, new.driver, new.shipped = row.seq, row.driver, row.shipped
-        new.printed, new.alert = row.printed, row.alert
-        rows[i] = new
-        out.add(row.id)
-    return out
 
 
 def ledger_rows() -> list[parser.Row]:
@@ -216,7 +212,7 @@ def current_draft(
 def apply_edits(draft: parser.Draft, edits: Edits) -> parser.Draft:
     ref, rows = reference.current(), draft_ledger()
     known = {r.id for r in rows}  # 폼이 보낸 줄 id 는 이 테넌트 장부에 있는 것만
-    linkable = {r.id for r in rows if not r.anon}
+    linkable = {r.id for r in rows if not r.anon and r.status != parser.CANCELLED}
     if edits.kind != draft.kind:
         parser.set_kind(ref, draft, edits.kind, rows)
     if edits.customer != draft.customer.code:

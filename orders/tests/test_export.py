@@ -530,6 +530,48 @@ def test_a_new_delivery_date_over_a_text_one_records_both() -> None:
     assert "배송 4/15 → 4/20" in changed["비고"]
 
 
+# 사본이 오기 전에 같은 주문을 또 바꾼다(#379)
+def _changed_twice(first: str, then: str, **change: str) -> dict[str, Any]:
+    admin = _filed(FARM_FULL, FARM_FULL_MAP)
+    _order(admin, f"[박말순] [오전 9:00] {first}", 0, link="XL1", **change)
+    _order(admin, f"[박말순] [오전 9:05] {then}", 5, link="XL1")
+    return _by_id(_download(admin), "주문번호")["XL1"]
+
+
+def test_a_second_change_keeps_the_first_one() -> None:
+    line = _changed_twice("고토 8포로 변경해주세요", "고토 9포로 변경", delivery_date="2026-04-20")
+
+    assert (line["수량"], line["배송일"]) == (9, datetime(2026, 4, 20))
+    assert line["비고"].count("변경(") == 2
+
+
+def test_a_cancel_after_a_change_keeps_the_change() -> None:
+    line = _changed_twice("고토 8포로 변경해주세요", "8포 취소해주세요")
+
+    assert (line["구분"], line["수량"]) == ("취소", 8)
+    assert "변경(" in line["비고"] and "취소(" in line["비고"]
+
+
+def test_a_cancelled_order_is_not_offered_for_a_change() -> None:
+    admin = _filed(FARM_FULL, FARM_FULL_MAP)
+    _order(admin, "[박말순] [오전 9:00] 4포 취소해주세요", link="XL1")
+    message = _paste(admin, "[박말순] [오전 9:05] 고토 8포로 변경해주세요", timedelta(minutes=5))
+    with with_tenant(admin.tenant):
+        data = dict(flows.of(message).confirm_form(message).lists())
+    assert data["link"] == []
+
+    # 취소 전에 연 화면이 그 주문을 골라 보내도 되살리지 않는다
+    r = admin.client.post(admin.url(f"m/{message.pk}/"), data | {"link": ["XL1"]})
+    assert r.status_code == 400 and "바꿀 기존 주문" in r.content.decode()
+
+
+def test_the_same_order_after_a_cancel_is_not_a_duplicate() -> None:
+    admin = _filed(FARM_FULL, FARM_FULL_MAP)
+    _order(admin, "[박말순] [오전 9:00] 4포 취소해주세요", link="XL1")
+
+    assert _order(admin, "[박말순] [오전 9:05] 고토 4포", 5) != "XL1"
+
+
 def test_order_tab_without_an_id_column_gets_one_after_the_mapped_columns() -> None:
     """둘째 사용 예(사무용품): 주문 탭에 코드 열이 없고 코드가 숫자다."""
     admin = _filed(OFFICE_BOOK, OFFICE_MAP)

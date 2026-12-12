@@ -212,6 +212,7 @@ class Row:
     printed: bool = False
     alert: str = ""
     mismatch: bool = False  # 엑셀 사본에 같은 id 두 줄 — 그 id 로 쓰지 않는다
+    unsynced: bool = False  # 앱에서 고쳤는데 아직 엑셀 사본에 없는 값
     anon: bool = False  # 파일 사본의 id 없는 줄 — 중복·지난 주문 판정에만 쓴다(`id` 는 임시)
 
 

@@ -10,6 +10,17 @@ document.addEventListener("keydown", (event) => {
 
 // 동작 뒤 초점은 web/base.html 끝의 인라인 스크립트가 옮긴다 — 이 파일은 늦게 올 수 있다(이슈 202).
 
+// 거래처 단추는 옆의 주문 칸 값도 함께 보낸다 — 고친 것이 되돌아가지 않게(이슈 378)
+document.addEventListener("formdata", (event) => {
+  const form = event.target;
+  if (!(form instanceof HTMLFormElement) || !form.classList.contains("ax-cust")) return;
+  const draft = form.closest(".ax-draft")?.querySelector("form.ax-draft");
+  if (!draft) return;
+  for (const [name, value] of new FormData(draft)) {
+    if (name !== "csrfmiddlewaretoken") event.formData.append(name, value);
+  }
+});
+
 // 처리를 바꾸면 그 처리에만 쓰는 칸(data-kinds)을 바로 보이거나 숨긴다.
 document.addEventListener("change", (event) => {
   const select = event.target;
