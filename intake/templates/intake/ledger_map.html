@@ -1,6 +1,6 @@
 {% extends "web/app.html" %}
 {% block main %}
-<form method="post" novalidate data-ledger-map>{% csrf_token %}
+<form method="post" action="{% url 'intake:ledger_map' slug=tenant.slug %}" novalidate data-ledger-map>{% csrf_token %}
 <div class="sc-page-head"><div><h1 class="sc-page-head-title">{{ page_title }}</h1><p class="ax-muted lm-version">{{ version_line }}</p></div>
 {% if sections or saved %}<div class="sc-page-head-actions ax-acts"><button type="submit" name="action" value="reread" class="sc-btn sc-btn--secondary">{% if sections %}머리 줄 다시 읽기{% else %}머리 줄 읽기{% endif %}</button></div>{% endif %}</div>
 <div class="sc-panel lm-note"><div class="sc-panel-section lm-picks"><label class="sc-field"><span class="sc-field-label">장부 파일</span><input class="sc-input" type="file" name="file" accept=".xlsx,.csv"></label><button type="submit" formaction="{% url 'intake:ledger_upload' slug=tenant.slug %}" formenctype="multipart/form-data" class="sc-btn sc-btn--secondary">올리기</button></div></div>

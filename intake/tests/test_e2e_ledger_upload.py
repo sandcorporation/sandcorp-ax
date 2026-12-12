@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from playwright.sync_api import Page, expect
+from playwright.sync_api import Locator, Page, expect
 from pytest_django.live_server_helper import LiveServer
 from sandcorp_kit.core.context import with_tenant
 
@@ -157,3 +157,57 @@ def test_the_new_section_is_reached_by_keyboard(
     expect(page.get_by_role("heading", name="단가표", exact=True)).to_be_focused()
     page.keyboard.press("Tab")
     expect(page.get_by_role("region", name="단가표").get_by_label("종류")).to_be_focused()
+
+
+def settle(page: Page) -> None:
+    """주소 조각의 초점은 쪽을 다 읽고 처음 그릴 때 온다 — 그 뒤를 본다."""
+    page.wait_for_load_state()
+    page.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+
+
+def followed_the_link(page: Page, live_server: LiveServer) -> Locator:
+    """올린 뒤 알림의 링크로 단가표 구역에 가서 품목 이름 열까지 고른다."""
+    who = seat("alpha", role="admin")
+    bind_all(who.tenant, "customers")  # 앞 구역이 펼쳐져 오류 상자와 새 구역이 멀어진다
+    send(who, "customers.csv", b"a,b,c,d,e\n")
+    send(who, "단가표.csv", "품번,품명,단위\n2001,볼펜,EA\n".encode())
+    page.context.add_cookies(
+        [{"name": "sessionid", "value": who.client.cookies["sessionid"].value,
+          "url": live_server.url}]
+    )  # fmt: skip
+    page.goto(live_server.url + who.url("settings/ledger-map/"))
+    page.get_by_role("link", name="단가표 맞추기").click()
+    expect(page.get_by_role("heading", name="단가표", exact=True)).to_be_focused()
+    section = page.get_by_role("region", name="단가표")
+    section.get_by_label("종류").select_option("products")
+    section.get_by_label("코드 열").select_option("A")
+    section.get_by_label("품명 앱 칸").select_option("name")
+    return section
+
+
+def test_a_failed_confirm_after_the_link_shows_the_error_on_a_narrow_screen(
+    page: Page, live_server: LiveServer, transactional_db: None
+) -> None:
+    page.set_viewport_size({"width": 390, "height": 844})
+    followed_the_link(page, live_server)
+    page.get_by_role("button", name="확인", exact=True).click()
+
+    error = page.get_by_role("alert").filter(has_text="필수 앱 칸 「단위」")
+    expect(error).to_be_visible()
+    settle(page)
+    expect(error).to_be_focused()
+    expect(error).to_be_in_viewport()
+
+
+def test_a_confirm_by_keyboard_after_the_link_reads_the_result(
+    page: Page, live_server: LiveServer, transactional_db: None
+) -> None:
+    section = followed_the_link(page, live_server)
+    section.get_by_label("단위 앱 칸").select_option("unit")
+    page.get_by_role("button", name="확인", exact=True).press("Enter")
+
+    said = page.get_by_role("status").filter(has_text="확인됨")
+    expect(said).to_be_visible()
+    settle(page)
+    expect(said).to_be_focused()
+    expect(said).to_be_in_viewport()
