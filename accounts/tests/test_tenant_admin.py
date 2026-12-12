@@ -12,6 +12,8 @@ from sandcorp_kit.audit.models import AuditEvent
 from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.core.models import Membership, Tenant
+from sandcorp_kit.jobs import registry, runner
+from sandcorp_kit.jobs.models import JobRun
 from sandcorp_kit.perm.roles import role_keys
 
 from accounts import members, tenants
@@ -51,8 +53,10 @@ _LABELS = """
 REFUSED = _LABELS.split()
 # 아무 값으로는 DB 제약에 걸리는 칸.
 VALID = {"connector.Write": {"target": "mail_reply"}}  # 엑셀 쓰기는 일감이 있어야 한다
-# 초대는 함께 지우고 감사는 남긴다 — 둘 말고는 모두 거절한다.
-ONE_ROW = [m for m in REFUSED if m not in ("accounts.Invite", "kit_audit.AuditEvent")]
+# 거절하지 않는 셋: 초대는 함께 지우고, 감사는 남기고, `JobRun` 은 가만히 있는 고객사에도 워커가
+# 남기는 주기 작업 회차라 자료가 아니다(함께 지운다).
+ALLOWED = ("accounts.Invite", "kit_audit.AuditEvent", "kit_jobs.JobRun")
+ONE_ROW = [m for m in REFUSED if m not in ALLOWED]
 
 
 def _operator(client: Client) -> User:
@@ -285,3 +289,18 @@ def test_only_operator_acts_on_tenants(role: str, action: str) -> None:
     response = _act(who.client, action, email=RIGHT, confirm=who.tenant.name)
     assert response.status_code == 403
     assert Tenant.objects.get(slug="garam").status == "active"
+
+
+@pytest.mark.django_db
+def test_tenant_the_workers_periodic_jobs_ran_on_can_still_be_deleted(client: Client) -> None:
+    _operator(client)
+    _create(client, admin_email=BOSS)
+    tenant = Tenant.objects.get(slug="garam")
+    for job in registry.all_jobs():
+        runner.run_now(job.key, "test")
+    ran = JobRun.objects.filter(tenant=tenant)
+    assert set(ran.values_list("status", flat=True)) == {JobRun.Status.OK}
+    assert _has_delete(client)
+    _delete(client)
+    assert not Tenant.objects.filter(slug="garam").exists()
+    assert not JobRun.objects.filter(tenant_id=tenant.pk).exists()

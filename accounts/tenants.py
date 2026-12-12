@@ -1,7 +1,8 @@
 """운영자의 테넌트 관리: 시연 테넌트·첫 관리자 주소 바꾸기·정지·삭제(빈 테넌트만).
 
-「빈 테넌트」는 허용 목록이다. 만들 때 저절로 생기는 행(초대, 초대됨 멤버십, 시연 멤버십)만
-먼저 지우고, 감사 기록은 판정에서 빼고 남긴다. 그 밖에 테넌트를 가리키는 FK 모델(앱·키트,
+「빈 테넌트」는 허용 목록이다. 만들 때 저절로 생기는 행(초대, 초대됨 멤버십, 시연 멤버십)과
+가만히 있어도 워커가 남기는 주기 작업 회차(`JobRun`)만 먼저 지우고, 감사 기록은 판정에서 빼고
+남긴다. 그 밖에 테넌트를 가리키는 FK 모델(앱·키트,
 `on_delete` 가리지 않음)에 한 행이라도 있으면 지우지 않는다.
 """
 
@@ -21,6 +22,7 @@ from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.core.errors import Conflict, NotFound
 from sandcorp_kit.core.models import Membership, Outbox, Tenant
+from sandcorp_kit.jobs.models import JobRun
 from sandcorp_kit.perm.models import Role, RoleAssignment
 from sandcorp_kit.slack.handlers import TOPIC_INTERACTION
 from sandcorp_kit.slack.posting import TOPIC_POST
@@ -126,7 +128,7 @@ def occupied(tenants: Sequence[Tenant]) -> set[str]:
     demo = [t.pk for t in tenants if is_demo(t)]
     found = Q()
     for model, field in _references():
-        if model in (AuditEvent, Invite):  # 감사는 남기고, 초대는 지울 때 함께 지운다
+        if model in (AuditEvent, Invite, JobRun):  # 감사는 남기고, 나머지 둘은 지울 때 함께
             continue
         rows = model._base_manager.filter(**{field: OuterRef("pk")})
         if model is Membership:  # 초대됨(취소 포함)과 시연 운영자는 들어온 사람이 아니다
@@ -165,6 +167,7 @@ def delete_empty(tenant: Tenant, by: AbstractBaseUser | None) -> None:
             raise NotEmpty("자료가 있어 지울 수 없습니다.")
         Invite.objects.all().delete()
         Membership.objects.filter(tenant=row).delete()
+        JobRun.objects.filter(tenant=row).delete()
         _record(row, "deleted", {"slug": [row.slug, None], "name": [row.name, None]}, by)
         row.delete()
 
