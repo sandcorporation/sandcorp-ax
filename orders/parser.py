@@ -808,11 +808,21 @@ _PLACEHOLDER = re.compile(r"이모티콘|동영상|음성메시지|사진(?:\s?\
 
 
 def _small_talk(line: str, names: Sequence[str]) -> bool:
+    """인사·맺음말·서명·자리표시뿐인 줄. 애매하면 아니라고 본다(남긴다)."""
     if _PLACEHOLDER.fullmatch(line):
         return True
     rest = _CONTACT.sub(" ", line)
+    contact = rest != line
+    named = False
     for name in sorted(filter(None, names), key=len, reverse=True):
+        named = named or name in rest
         rest = rest.replace(name, " ")
+    if contact:
+        # 연락처와 이름뿐이어야 서명이다. 다른 말이 함께면 그 번호를 쓸 일이 있다(#370)
+        return not re.search(r"[0-9A-Za-z가-힣]", rest)
+    # 거래처·사람 이름에 보내 달라는 말이 붙으면 갈 곳이다(#370)
+    if named and re.search(r"배송|보내\s?(?:주세요|주십시오)", rest):
+        return False
     return bool(_ONLY_SMALL_TALK.fullmatch(rest))
 
 
@@ -846,8 +856,18 @@ def keep_dropped(ref: Reference, draft: Draft, dropped: Sequence[Line], seen: st
     kept = {line.line_text for line in draft.lines}
     known = {*seen.split(" / "), *draft.note.split(" / ")}
     names = _party_names(ref, draft.sender, draft.text, draft.customer.code)
-    texts = dict.fromkeys(line.line_text or line.raw for line in dropped)
-    moved = [t for t in texts if t not in kept | known and not _small_talk(t, names)]
+    texts = {x.line_text or x.raw: x.line_text or x.raw for x in dropped}
+    for line in dropped:
+        # 품목과 수량이 읽힌 조각은 싣지 않는다(품목이 두 번 실린다, #370).
+        # 같은 글 줄의 나머지 말은 남긴다
+        if (line.code or line.item_cands) and line.qty_raw is not None:
+            source = line.line_text or line.raw
+            texts[source] = texts[source].replace(line.raw, "", 1).strip(" ,.")
+    moved = [
+        rest
+        for source, rest in texts.items()
+        if rest and source not in kept and rest not in known and not _small_talk(rest, names)
+    ]
     draft.note = " / ".join(filter(None, [draft.note, *moved]))
 
 
