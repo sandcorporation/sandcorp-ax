@@ -870,8 +870,15 @@ def row_summary(ref: Reference, row: Row, *, with_time: bool = False) -> str:
 
 
 def row_origin(row: Row) -> str:
-    when = f"{md(row.at[:10])} {row.at[11:16]}".strip() if row.at else md(row.received_at)
-    return f"{when} · {row.source or ''} · 입력 {row.by or '?'}"
+    """장부 줄의 때 · 받은 길 · 넣은 사람 — 장부에 없는 칸은 빼고."""
+    when = f"{md(row.at[:10])} {row.at[11:16]}".strip() if row.at else ""
+    by = f"입력 {row.by}" if row.by else ""
+    return " · ".join(x for x in (when or md(row.received_at), row.source, by) if x)
+
+
+def _entered_by(rows: Sequence[Row]) -> str:
+    names = "·".join(r.by for r in rows if r.by)
+    return f"입력: {names}, " if names else ""
 
 
 def _strip_honorific(s: str) -> str:
@@ -936,7 +943,7 @@ def refresh_links(ref: Reference, draft: Draft, ledger: Sequence[Row]) -> Draft:
         if r.code:
             groups.setdefault(r.code, []).append(r)
     draft.dup_warn = [
-        f"{row_item_label(ref, g[0])} 장부에 {len(g)}줄(입력: {'·'.join(r.by for r in g)}, "
+        f"{row_item_label(ref, g[0])} 장부에 {len(g)}줄({_entered_by(g)}"
         f"합계 {_n(sum(_num(r.qty) for r in g))}) — 같은 주문이 두 번 들어갔는지 확인"
         for g in groups.values()
         if len(g) > 1

@@ -35,13 +35,6 @@ class Item:
     origin: str
 
 
-def origin(row: parser.Row) -> str:
-    when = f"{parser.md(row.at[:10])} {row.at[11:16]}".strip() if row.at else ""
-    when = when or (parser.md(row.received_at) if row.received_at else "")
-    by = f"입력 {row.by}" if row.by else ""
-    return " · ".join(x for x in (when, row.source, by) if x)
-
-
 def pending_jobs() -> list[Job]:
     """엑셀에 아직 안 쓴 단가 일감, 만든 차례."""
     pending = Job.objects.filter(kind=Job.Kind.WRITE, status__in=_PENDING)
@@ -103,7 +96,7 @@ def items() -> list[Item]:
             item=parser.row_item_label(ref, r),
             qty=f"{parser.number(r.qty)}{r.unit or ''}",
             sending=sent.get(r.id),
-            origin=origin(r),
+            origin=parser.row_origin(r),
         )
         for r in rows
     ]
