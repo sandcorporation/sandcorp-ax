@@ -12,13 +12,14 @@
 </dl>
 {% if closing %}<form method="post" action="{% url 'intake:writes_close' slug=tenant.slug flow=flow_def.key %}" role="alertdialog" aria-labelledby="close-h" class="sc-alert sc-alert--error ax-ask">
 {% csrf_token %}<input type="hidden" name="sure" value="1">
-<p id="close-h" class="sc-alert-title">닫으면 되돌릴 수 없고 다시 보내지 않습니다. 엑셀에 손으로 넣은 것만 닫으세요.</p>
+<p id="close-h" class="sc-alert-title">닫으면 되돌릴 수 없고 다시 보내거나 내려받을 수 없습니다. 엑셀에 이미 넣은 것만 닫으세요.</p>
 {% for x in closing.writes %}<label class="ax-check"><input type="checkbox" name="m" value="{{ x.id }}" checked> {{ x.label }}</label>{% endfor %}
 {% for x in closing.jobs %}<label class="ax-check"><input type="checkbox" name="j" value="{{ x.id }}" checked> {{ x.label }}</label>{% endfor %}
 {% if closing_unpriced %}<p>{% include "intake/_unpriced.html" with n=closing_unpriced %}</p>{% endif %}
 <div class="ax-ask-acts">
 <button type="submit" class="sc-btn sc-btn--danger sc-btn--sm">닫기</button>
 <a class="sc-btn sc-btn--secondary sc-btn--sm" href="?back={{ opened|default:'close' }}" data-esc autofocus>그만두기</a>
+<a class="sc-btn sc-btn--secondary sc-btn--sm" href="{% url 'intake:writes_export' slug=tenant.slug flow=flow_def.key %}">엑셀로 내려받기</a>
 </div>
 </form>{% endif %}
 {% if rows or loose %}<ul class="sc-list" aria-label="{{ flow_def.writes_label }}">
@@ -37,10 +38,11 @@
 </span>{% endif %}
 {% if r.can_act and ask == m.id %}<form method="post" action="{% url 'intake:decide' slug=tenant.slug message_id=m.id %}" role="alertdialog" aria-labelledby="ask-{{ m.id }}" class="sc-alert sc-alert--error ax-ask">
 {% csrf_token %}<input type="hidden" name="next" value="writes"><input type="hidden" name="sure" value="1">
-<p id="ask-{{ m.id }}" class="sc-alert-title">닫으면 되돌릴 수 없고, 이 {{ flow_def.noun }}은 다시 보내지 않습니다. 엑셀에 손으로 넣었으면 닫으세요.</p>
+<p id="ask-{{ m.id }}" class="sc-alert-title">닫으면 되돌릴 수 없고, 이 {{ flow_def.noun }}은 다시 보내{% if closable and r.state == "waiting" %}거나 내려받을 수 없습니다{% else %}지 않습니다{% endif %}. 엑셀에 손으로 넣었으면 닫으세요.</p>
 <div class="ax-ask-acts">
 <button type="submit" name="action" value="manual" class="sc-btn sc-btn--danger sc-btn--sm" aria-label="{{ r.name }} 닫기">닫기</button>
 <a class="sc-btn sc-btn--secondary sc-btn--sm" href="?#w-{{ m.id }}" data-esc autofocus>그만두기</a>
+{% if closable and r.state == "waiting" %}<a class="sc-btn sc-btn--secondary sc-btn--sm" href="{% url 'intake:writes_export' slug=tenant.slug flow=flow_def.key %}">엑셀로 내려받기</a>{% endif %}
 </div>
 </form>{% endif %}
 {% if r.acts and ask != m.id %}<span class="ax-wrow-acts">

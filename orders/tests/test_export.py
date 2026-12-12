@@ -474,3 +474,17 @@ def test_price_typed_before_the_helper_connected_is_offered_again() -> None:
         page = admin.client.get(admin.url("prices/")).content.decode()
     assert f'name="id" value="{ref}"' in page
     assert 'inputmode="numeric" required value="8000"' in page
+
+
+def test_close_boxes_say_to_download_first_and_link_to_it() -> None:
+    """닫은 줄은 내려받을 수 없다 — 닫기 전에 알리고 그 자리에서 받는다(#334)."""
+    admin = _filed(FARM_BOOK, FARM_MAP)
+    _order(admin, "[박말순] [오전 9:00] 고토 6포")
+    with use_clock(FixedClock(T0 + timedelta(hours=1))):
+        many = admin.client.get(admin.url("writes/?close=1")).content.decode()
+        [message_id] = _asked(admin)[0]
+        one = admin.client.get(admin.url(f"writes/?ask={message_id}")).content.decode()
+    for page in (many, one):
+        box = page.split('role="alertdialog"', 1)[1].split("</form>", 1)[0]
+        assert "내려받을 수 없습니다" in box
+        assert f'href="/{admin.url(EXPORT).lstrip("/")}"' in box
