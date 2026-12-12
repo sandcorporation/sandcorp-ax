@@ -1,4 +1,4 @@
-"""첫 화면과 운영자 관리 화면(테넌트·첫 관리자 만들기)."""
+"""첫 화면과 운영자 관리 화면(테넌트 만들기·첫 관리자·정지·삭제)."""
 
 from urllib.parse import urlencode
 
@@ -16,7 +16,7 @@ from sandcorp_kit.perm.roles import RoleProtected, find_membership
 from sandcorp_kit.usage.errors import LimitConflict
 from sandcorp_kit.usage.limits import MANAGE_SCOPE
 
-from accounts import members, tenancy
+from accounts import members, tenancy, tenants
 from accounts.access import member_page, operator_page
 from accounts.models import Invite
 from intake import korean, shell
@@ -31,13 +31,13 @@ def home(request: HttpRequest) -> HttpResponse:
     user = request.user
     if not isinstance(user, User):
         return render(request, "accounts/home.html", {"tenants": [], "login_url": HOME_LOGIN_URL})
-    tenants = members.active_tenants(user)
+    joined = members.active_tenants(user)
     invites = members.open_invites(user.email)
     operator = members.is_operator(user)
-    if len(tenants) == 1 and not invites and not operator:
-        return redirect("intake:inbox", slug=tenants[0].slug)
+    if len(joined) == 1 and not invites and not operator:
+        return redirect("intake:inbox", slug=joined[0].slug)
     context = {
-        "tenants": tenants,
+        "tenants": joined,
         "invites": invites,
         "operator": operator,
         "login_url": HOME_LOGIN_URL,
@@ -56,6 +56,13 @@ def accept_invite(request: HttpRequest, invite_id: int) -> HttpResponse:
     return HttpResponseRedirect("/", status=303)
 
 
+def _not_operator(email: str) -> str:
+    """운영자 화면에서 운영자가 관리자가 되는 길은 「첫 관리자는 나」 하나다."""
+    if email.strip().lower() in members.operator_emails():
+        raise forms.ValidationError("운영자 메일은 넣을 수 없습니다.")
+    return email
+
+
 class TenantForm(forms.Form):
     name = forms.CharField(label="고객사 이름", max_length=200)
     slug = forms.RegexField(
@@ -63,13 +70,33 @@ class TenantForm(forms.Form):
         regex=rf"^{tenancy.SLUG}$",
         error_messages={"invalid": "영문 소문자·숫자·하이픈(-)만 씁니다."},
     )
-    admin_email = forms.EmailField(label="첫 관리자 메일")
+    admin_email = forms.EmailField(label="첫 관리자 메일", required=False)
+    me = forms.BooleanField(label="첫 관리자는 나", required=False)
 
     def clean_slug(self) -> str:
         slug: str = self.cleaned_data["slug"]
         if Tenant.objects.filter(slug=slug).exists():
             raise forms.ValidationError("이미 있는 주소 이름입니다.")
         return slug
+
+    def clean_admin_email(self) -> str:
+        return _not_operator(self.cleaned_data["admin_email"])
+
+    def clean(self) -> dict[str, object]:
+        data = self.cleaned_data
+        if "admin_email" in data:  # 메일 칸이 이미 틀렸으면 그 까닭만 보인다
+            if data.get("me") and data["admin_email"]:
+                self.add_error("admin_email", "「첫 관리자는 나」를 켜면 비워 둡니다.")
+            elif not data.get("me") and not data["admin_email"]:
+                self.add_error("admin_email", "필수 항목입니다.")
+        return data
+
+
+class AdminEmailForm(forms.Form):
+    email = forms.EmailField(label="첫 관리자 메일")
+
+    def clean_email(self) -> str:
+        return _not_operator(self.cleaned_data["email"])
 
 
 MAIL_NOTICE = "ax_mail_notice"
@@ -89,35 +116,100 @@ def _notice(request: HttpRequest) -> dict[str, object] | None:
     return notice
 
 
+OPS_NOTICE = "ax_ops_notice"
+
+
 @operator_page
 def ops_tenants(request: HttpRequest) -> HttpResponse:
-    if request.method == "POST" and request.POST.get("action") == "resend":
-        tenant = get_object_or_404(Tenant, slug=request.POST.get("tenant", ""))
+    if request.method == "POST" and request.POST.get("action"):
+        return _tenant_action(request, request.POST["action"])
+    form = TenantForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        return _create_tenant(request, form.cleaned_data)
+    return _ops_page(request, form)
+
+
+def _ops_page(
+    request: HttpRequest, form: TenantForm, error: str = "", status: int = 200
+) -> HttpResponse:
+    found = list(Tenant.objects.order_by("name"))
+    occupied = tenants.occupied(found)
+    context = {
+        "form": form,
+        "tenants": [(t, members.first_admin_invite(t), t.pk not in occupied) for t in found],
+        "mail_notice": _notice(request),
+        "notice": request.session.pop(OPS_NOTICE, None),
+        "error": error,
+    }
+    return render(request, "accounts/ops_tenants.html", context, status=status)
+
+
+def _create_tenant(request: HttpRequest, data: dict[str, str]) -> HttpResponse:
+    name, slug = data["name"], data["slug"]
+    made_text = f"테넌트 「{name}」를 만들었습니다."
+    if data["me"]:
+        assert isinstance(request.user, User)
+        tenants.create_demo(slug=slug, name=name, operator=request.user)
+        request.session[OPS_NOTICE] = made_text
+    else:
+        tenant = members.create_tenant(
+            slug=slug,
+            name=name,
+            admin_email=data["admin_email"],
+            by=request.user if request.user.is_authenticated else None,
+        )
+        made = members.first_admin_invite(tenant)
+        assert made is not None
+        sent = members.send_invite(made, request.build_absolute_uri("/"))
+        _mailed(request, sent, made, made_text, tenant=tenant.slug)
+    return HttpResponseRedirect(request.path, status=303)
+
+
+def _tenant_action(request: HttpRequest, action: str) -> HttpResponse:
+    """테넌트 표의 단추. 입력이 틀리거나 지울 수 없으면 같은 화면에 까닭(400·409)."""
+    tenant = get_object_or_404(Tenant, slug=request.POST.get("tenant", ""))
+    by = request.user if request.user.is_authenticated else None
+
+    def refuse(why: str, status: int = 400) -> HttpResponse:
+        return _ops_page(request, TenantForm(), why, status)
+
+    if action == "resend":
         made = members.first_admin_invite(tenant)
         if made is None:
             raise Http404
         members.renew(made)
         sent = members.send_invite(made, request.build_absolute_uri("/"))
         _mailed(request, sent, made, tenant=tenant.slug)
-        return HttpResponseRedirect(request.path, status=303)
-    form = TenantForm(request.POST or None)
-    if request.method == "POST" and form.is_valid():
-        tenant = members.create_tenant(
-            slug=form.cleaned_data["slug"],
-            name=form.cleaned_data["name"],
-            admin_email=form.cleaned_data["admin_email"],
-            by=request.user if request.user.is_authenticated else None,
-        )
-        made = members.first_admin_invite(tenant)
-        assert made is not None
+    elif action == "email":
+        form = AdminEmailForm(request.POST)
+        if not form.is_valid():
+            why = " ".join(str(e) for errors in form.errors.values() for e in errors)
+            return refuse(f"주소를 바꾸지 못했습니다 · {why}")
+        try:
+            made = tenants.change_first_admin(tenant, form.cleaned_data["email"], by)
+        except NotFound:
+            raise Http404 from None
+        except members.AlreadyMember:
+            return refuse("주소를 바꾸지 못했습니다 · 이미 들어온 사람입니다.")
         sent = members.send_invite(made, request.build_absolute_uri("/"))
-        _mailed(
-            request, sent, made, f"테넌트 「{tenant.name}」를 만들었습니다.", tenant=tenant.slug
-        )
-        return HttpResponseRedirect(request.path, status=303)
-    tenants = [(t, members.first_admin_invite(t)) for t in Tenant.objects.order_by("name")]
-    context = {"form": form, "tenants": tenants, "mail_notice": _notice(request)}
-    return render(request, "accounts/ops_tenants.html", context)
+        _mailed(request, sent, made, tenant=tenant.slug)
+    elif action in ("suspend", "restore"):
+        status = Tenant.Status.SUSPENDED if action == "suspend" else Tenant.Status.ACTIVE
+        tenants.set_status(tenant, status, by)
+        word = "정지했습니다" if action == "suspend" else "되살렸습니다"
+        request.session[OPS_NOTICE] = f"「{tenant.name}」{korean.eul(tenant.name)} {word}."
+    elif action == "delete":
+        if request.POST.get("confirm", "").strip() != tenant.name.strip():
+            return refuse("이름이 달라 지우지 않았습니다.")
+        name = tenant.name
+        try:
+            tenants.delete_empty(tenant, by)
+        except tenants.NotEmpty as e:
+            return refuse(str(e), 409)
+        request.session[OPS_NOTICE] = f"「{name}」{korean.eul(name)} 지웠습니다."
+    else:
+        raise Http404
+    return HttpResponseRedirect(request.path, status=303)
 
 
 class InviteForm(forms.Form):

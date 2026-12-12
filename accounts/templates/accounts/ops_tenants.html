@@ -4,13 +4,34 @@
 <p class="ax-back"><a class="ax-link" href="/">첫 화면</a></p>
 <div class="sc-page-head"><div><h1 class="sc-page-head-title">테넌트 관리</h1></div></div>
 {% include "accounts/_mail_notice.html" %}
+{% if notice %}<div class="sc-alert ax-alert" role="status" tabindex="-1" data-focus><span>{{ notice }}</span></div>{% endif %}
+{% if error %}<div class="sc-alert sc-alert--error ax-alert" role="alert" tabindex="-1" data-focus>{% include "web/_icon.html" with name="warn" %}<span>{{ error }}</span></div>{% endif %}
 <div class="ax-ops">
 <section class="ax-sec" aria-labelledby="t-h">
 <div class="ax-sec-head"><h2 id="t-h" class="ax-sec-title">테넌트</h2><span class="ax-sec-meta ax-mono">{{ tenants|length }}</span></div>
 {% if tenants %}<table class="ax-tt">
-<thead><tr><th scope="col">이름</th><th scope="col">주소 이름</th><th scope="col">상태</th><th scope="col">첫 관리자 초대</th></tr></thead>
-<tbody>{% for t, invite in tenants %}<tr><td class="ax-tt-name" data-label="이름"><a class="ax-link" href="{% url 'ops_flow' slug=t.slug %}">{{ t.name }}</a></td><td class="ax-mono ax-tt-slug" data-label="주소 이름">{{ t.slug }}</td><td data-label="상태"><span class="ax-status ax-status--{% if t.status == "active" %}on{% else %}warn{% endif %}"><span class="ax-status-dot" aria-hidden="true"></span><span class="ax-status-text">{% if t.status == "active" %}사용 중{% else %}{{ t.get_status_display }}{% endif %}</span></span></td><td class="ax-tt-inv" data-label="첫 관리자 초대">{% if invite %}<span class="ax-mono">{{ invite.email }}</span>
-<form method="post" class="ax-inline">{% csrf_token %}<input type="hidden" name="tenant" value="{{ t.slug }}"><button type="submit" name="action" value="resend" class="sc-btn sc-btn--secondary sc-btn--sm" aria-label="{{ t.name }} 첫 관리자 초대 다시 보내기">다시 보내기</button></form>{% else %}<span class="ax-muted">받아들임</span>{% endif %}</td></tr>{% endfor %}</tbody>
+<thead><tr><th scope="col">이름</th><th scope="col">주소 이름</th><th scope="col">상태</th><th scope="col">첫 관리자 초대</th><th scope="col">동작</th></tr></thead>
+<tbody>{% for t, invite, empty in tenants %}<tr><td class="ax-tt-name" data-label="이름"><a class="ax-link" href="{% url 'ops_flow' slug=t.slug %}">{{ t.name }}</a>{% if t.settings.demo %} <span class="sc-badge sc-badge--info">시연</span>{% endif %}</td><td class="ax-mono ax-tt-slug" data-label="주소 이름">{{ t.slug }}</td><td data-label="상태"><span class="ax-status ax-status--{% if t.status == "active" %}on{% else %}warn{% endif %}"><span class="ax-status-dot" aria-hidden="true"></span><span class="ax-status-text">{% if t.status == "active" %}사용 중{% else %}정지{% endif %}</span></span></td>
+<td data-label="첫 관리자 초대"><div class="ax-tt-acts">{% if invite %}<span class="ax-mono">{{ invite.email }}</span>
+<form method="post" class="ax-inline">{% csrf_token %}<input type="hidden" name="tenant" value="{{ t.slug }}"><button type="submit" name="action" value="resend" class="sc-btn sc-btn--secondary sc-btn--sm" aria-label="{{ t.name }} 첫 관리자 초대 다시 보내기">다시 보내기</button></form>
+<button type="button" class="sc-btn sc-btn--secondary sc-btn--sm" data-open="email-{{ t.slug }}" aria-haspopup="dialog" aria-label="{{ t.name }} 첫 관리자 주소 바꾸기">주소 바꾸기</button>
+<dialog class="sc-dialog" id="email-{{ t.slug }}" aria-labelledby="email-{{ t.slug }}-h">
+<div class="sc-dialog-head"><h2 class="sc-dialog-title" id="email-{{ t.slug }}-h">{{ t.name }} 첫 관리자 주소 바꾸기</h2></div>
+<div class="sc-dialog-body"><form method="post" id="email-{{ t.slug }}-f">{% csrf_token %}<input type="hidden" name="tenant" value="{{ t.slug }}"><input type="hidden" name="action" value="email"><div class="sc-field"><label class="sc-field-label" for="email-{{ t.slug }}-i">새 메일</label><input id="email-{{ t.slug }}-i" name="email" type="email" class="sc-input" required autofocus></div></form></div>
+<div class="sc-dialog-foot"><form method="dialog"><button type="submit" class="sc-btn sc-btn--secondary">그만두기</button></form><button type="submit" form="email-{{ t.slug }}-f" class="sc-btn">바꾸고 초대 메일 보내기</button></div>
+</dialog>{% elif t.settings.demo %}<span class="ax-muted">운영자</span>{% else %}<span class="ax-muted">받아들임</span>{% endif %}</div></td>
+<td data-label="동작"><div class="ax-tt-acts">{% if t.status == "active" %}<button type="button" class="sc-btn sc-btn--secondary sc-btn--sm" data-open="suspend-{{ t.slug }}" aria-haspopup="dialog" aria-label="{{ t.name }} 정지">정지</button>
+<dialog class="sc-dialog" id="suspend-{{ t.slug }}" aria-labelledby="suspend-{{ t.slug }}-h" aria-describedby="suspend-{{ t.slug }}-d">
+<div class="sc-dialog-head"><h2 class="sc-dialog-title" id="suspend-{{ t.slug }}-h">{{ t.name }} 정지</h2></div>
+<div class="sc-dialog-body"><p id="suspend-{{ t.slug }}-d">정지하면 이 고객사 사람은 들어올 수 없습니다. 자료는 그대로이고 [되살리기]로 다시 엽니다.</p></div>
+<div class="sc-dialog-foot"><form method="dialog"><button type="submit" class="sc-btn sc-btn--secondary" autofocus>그만두기</button></form><form method="post">{% csrf_token %}<input type="hidden" name="tenant" value="{{ t.slug }}"><button type="submit" name="action" value="suspend" class="sc-btn sc-btn--danger">정지</button></form></div>
+</dialog>{% else %}<form method="post" class="ax-inline">{% csrf_token %}<input type="hidden" name="tenant" value="{{ t.slug }}"><button type="submit" name="action" value="restore" class="sc-btn sc-btn--secondary sc-btn--sm" aria-label="{{ t.name }} 되살리기">되살리기</button></form>{% endif %}
+{% if empty %}<button type="button" class="sc-btn sc-btn--secondary sc-btn--sm" data-open="delete-{{ t.slug }}" aria-haspopup="dialog" aria-label="{{ t.name }} 삭제">삭제</button>
+<dialog class="sc-dialog" id="delete-{{ t.slug }}" aria-labelledby="delete-{{ t.slug }}-h" aria-describedby="delete-{{ t.slug }}-d">
+<div class="sc-dialog-head"><h2 class="sc-dialog-title" id="delete-{{ t.slug }}-h">{{ t.name }} 삭제</h2></div>
+<div class="sc-dialog-body"><p id="delete-{{ t.slug }}-d">지우면 되돌릴 수 없습니다.</p><form method="post" id="delete-{{ t.slug }}-f">{% csrf_token %}<input type="hidden" name="tenant" value="{{ t.slug }}"><input type="hidden" name="action" value="delete"><div class="sc-field"><label class="sc-field-label" for="delete-{{ t.slug }}-i">확인할 고객사 이름</label><input id="delete-{{ t.slug }}-i" name="confirm" type="text" class="sc-input" required autocomplete="off" placeholder="{{ t.name }}" autofocus></div></form></div>
+<div class="sc-dialog-foot"><form method="dialog"><button type="submit" class="sc-btn sc-btn--secondary">그만두기</button></form><button type="submit" form="delete-{{ t.slug }}-f" class="sc-btn sc-btn--danger">삭제</button></div>
+</dialog>{% endif %}</div></td></tr>{% endfor %}</tbody>
 </table>
 {% else %}<div class="ax-sec-body"><p class="ax-hint">테넌트가 없습니다.</p></div>{% endif %}
 </section>

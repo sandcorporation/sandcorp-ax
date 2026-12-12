@@ -1,0 +1,144 @@
+"""운영자의 테넌트 관리: 시연 테넌트·첫 관리자 주소 바꾸기·정지·삭제(빈 테넌트만).
+
+「빈 테넌트」는 허용 목록이다. 만들 때 저절로 생기는 행(초대, 초대됨 멤버십, 시연 멤버십)만
+먼저 지우고, 감사 기록은 판정에서 빼고 남긴다. 그 밖에 테넌트를 가리키는 FK 모델(앱·키트,
+`on_delete` 가리지 않음)에 한 행이라도 있으면 지우지 않는다.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator, Sequence
+
+from django.apps import apps
+from django.contrib.auth.models import AbstractBaseUser
+from django.db import models, transaction
+from django.db.models import Exists, OuterRef, Q
+from django.db.models.functions import Lower
+from sandcorp_kit.audit.models import AuditEvent
+from sandcorp_kit.audit.record import Changes, record_change
+from sandcorp_kit.core.context import with_tenant
+from sandcorp_kit.core.errors import Conflict, NotFound
+from sandcorp_kit.core.models import Membership, Tenant
+from sandcorp_kit.perm.models import Role, RoleAssignment
+
+from accounts import members
+from accounts.models import Invite
+
+DEMO = "demo"
+"""`Tenant.settings` 의 시연 표시 — 첫 관리자를 운영자 자신으로 만든 테넌트."""
+
+
+def is_demo(tenant: Tenant) -> bool:
+    return bool(tenant.settings.get(DEMO))
+
+
+@transaction.atomic
+def create_demo(*, slug: str, name: str, operator: AbstractBaseUser) -> Tenant:
+    """시연 테넌트 — 초대 없이 운영자가 첫 관리자(소유자)다."""
+    tenant = Tenant.objects.create(slug=slug, name=name, settings={DEMO: True})
+    with with_tenant(tenant):
+        membership = Membership.objects.create(
+            tenant=tenant, user_id=operator.pk, status=Membership.Status.ACTIVE
+        )
+        role = Role.objects.get(tenant=None, key=Invite.Role.OWNER)
+        RoleAssignment.objects.create(membership=membership, role=role, granted_by_id=operator.pk)
+    return tenant
+
+
+@transaction.atomic
+def change_first_admin(tenant: Tenant, email: str, by: AbstractBaseUser | None) -> Invite:
+    """받지 않은 첫 관리자 초대를 거두고 새 주소로 초대한다. 메일은 부른 쪽이 커밋 뒤 보낸다.
+
+    이미 받았으면(걸린 소유자 초대가 없으면) `NotFound`.
+    """
+    with with_tenant(tenant):
+        old = (
+            Invite.objects.select_for_update()
+            .filter(role=Invite.Role.OWNER, accepted_at__isnull=True, canceled_at__isnull=True)
+            .first()
+        )
+        if old is None:
+            raise NotFound("걸린 첫 관리자 초대 없음")
+        if old.email != email.strip().lower():
+            members.withdraw(old, by)
+        return members.invite(email, Invite.Role.OWNER, by)
+
+
+@transaction.atomic
+def set_status(tenant: Tenant, status: Tenant.Status, by: AbstractBaseUser | None) -> None:
+    """정지·되살리기. 정지 화면과 문 닫기는 키트(`tenant_forbidden`) 몫이고 자료는 그대로다."""
+    row = Tenant.objects.select_for_update().get(pk=tenant.pk)
+    if row.status == status:
+        return
+    before = row.status
+    row.status = status
+    row.save(update_fields=["status"])
+    done = "suspended" if status == Tenant.Status.SUSPENDED else "restored"
+    _record(row, done, {"status": [before, status.value]}, by)
+
+
+def _references() -> Iterator[tuple[type[models.Model], str]]:
+    """테넌트를 FK 로 가리키는 (모델, 칸) 전부 — 새 모델도 저절로 든다."""
+    for model in apps.get_models(include_auto_created=True):
+        for field in model._meta.concrete_fields:
+            if field.is_relation and field.related_model is Tenant:
+                yield model, field.name
+
+
+def occupied(tenants: Sequence[Tenant]) -> set[str]:
+    """`tenants` 가운데 비어 있지 않은 테넌트의 pk."""
+    demo = [t.pk for t in tenants if is_demo(t)]
+    found = Q()
+    for model, field in _references():
+        if model in (AuditEvent, Invite):  # 감사는 남기고, 초대는 지울 때 함께 지운다
+            continue
+        rows = model._base_manager.filter(**{field: OuterRef("pk")})
+        if model is Membership:  # 초대됨(취소 포함)과 시연 운영자는 들어온 사람이 아니다
+            rows = (
+                rows.exclude(status=Membership.Status.INVITED)
+                .annotate(mail=Lower("user__email"))
+                .exclude(
+                    tenant_id__in=demo,
+                    status=Membership.Status.ACTIVE,
+                    mail__in=members.operator_emails(),
+                )
+            )
+        found |= Q(Exists(rows))
+    mine = Tenant.objects.filter(found, pk__in=[t.pk for t in tenants])
+    return set(mine.values_list("pk", flat=True))
+
+
+class NotEmpty(Conflict):
+    """자료가 있는 테넌트는 지우지 않는다."""
+
+    code = "tenant_not_empty"
+
+
+@transaction.atomic
+def delete_empty(tenant: Tenant, by: AbstractBaseUser | None) -> None:
+    """빈 테넌트를 지운다. 자료가 있으면 `NotEmpty` — 아무것도 지우지 않는다.
+
+    테넌트 행을 먼저 잠근다: 그 뒤에 커밋하려는 새 행은 FK 검사에서 기다렸다가 실패한다.
+    """
+    row = Tenant.objects.select_for_update().get(pk=tenant.pk)
+    with with_tenant(row):
+        # 초대 받아들이기(`members.accept`)와 같은 차례로 잠근다: 초대 → 멤버십.
+        list(Invite.objects.select_for_update())
+        list(Membership.objects.select_for_update().filter(tenant=row))
+        if occupied([row]):
+            raise NotEmpty("자료가 있어 지울 수 없습니다.")
+        Invite.objects.all().delete()
+        Membership.objects.filter(tenant=row).delete()
+        _record(row, "deleted", {"slug": [row.slug, None], "name": [row.name, None]}, by)
+        row.delete()
+
+
+def _record(tenant: Tenant, done: str, changes: Changes, by: AbstractBaseUser | None) -> None:
+    record_change(
+        f"accounts.tenant.{done}",
+        target_type="kit_core.tenant",
+        target_id=tenant.pk,
+        changes=changes,
+        meta={"by": by.pk if by else None},
+        tenant_id=tenant.pk,
+    )
