@@ -284,6 +284,30 @@ def test_the_whole_written_line_reaches_excel(line: str, qty: str) -> None:
     assert written["cells"]["item_raw"] == line
 
 
+@pytest.mark.parametrize("edited", [None, "경비실에 맡기세요"])
+def test_a_request_without_an_item_reaches_the_note_everywhere(edited: str | None) -> None:
+    ask = "비 오면 비닐 덮어 주세요. 전화 먼저 주세요"
+    who = seat("alpha")
+    with with_tenant(who.tenant):
+        reference.replace(json.loads(DATA.read_text()))
+    message = _paste(who, f"[편옥자] [오전 9:00] 석회고토 3포 부탁드려요\n{ask}")
+    card = who.client.get(who.url()).content.decode()
+    assert f'name="note" class="sc-input" value="{ask}"' in card
+    change = {"lines": "1"} | ({} if edited is None else {"note": edited})  # 비닐 줄은 뺀다
+    _confirm(who, message, timedelta(seconds=20), **change)
+    note = edited or ask
+
+    head, row = _download(who)
+    assert dict(zip(head, row, strict=True))["비고"] == note
+    with with_tenant(who.tenant):
+        job = Write.objects.select_related("job").get(message=message).job
+        line = OrderLine.objects.get(message=message)
+    assert job is not None
+    assert job.payload["lines"][0]["cells"]["note"] == note
+    day = line.delivery_on
+    assert note in who.client.get(who.url(f"dispatch/?day={day}")).content.decode()
+
+
 def test_order_tab_without_an_id_column_gets_one_after_the_mapped_columns() -> None:
     """둘째 사용 예(사무용품): 주문 탭에 코드 열이 없고 코드가 숫자다."""
     admin = _filed(OFFICE_BOOK, OFFICE_MAP)
