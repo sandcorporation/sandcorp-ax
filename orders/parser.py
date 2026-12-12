@@ -1375,17 +1375,27 @@ _NEXT_PLACE = re.compile(rf"{_BETWEEN}(?:[A-Za-z]+-?)?(\d+)(?:{_BETWEEN}{_SEGMEN
 
 def _without_quantities(ref: Reference, text: str, qtys: list[Qty]) -> str:
     """품목 뒤에 단위 없이 적은 수량은 곳 토막이 아니다(#352). 같은 줄에서 같은 자릿수나 이웃한
-    수의 곳 번호로 이어지면 곳이다(「301, 302호」「9, 10층」)."""
+    수의 곳 번호로 이어지면 곳이다(「301, 302호」「9, 10층」「10,301, 302호」)."""
     done = 0
     for q in qtys:
         head = max(done, text.rfind("\n", 0, q.index) + 1)
         done = q.end
         if q.unit is not None or not find_aliases(ref, text[head : q.index]):
             continue
-        eol = text.find("\n", q.end)
-        if found := _NEXT_PLACE.match(text, q.end, len(text) if eol < 0 else eol):
-            a, b = re.sub(r"\D", "", text[q.index : q.end]), found[1]
-            if a and (len(a) == len(b) or abs(int(a) - int(b)) == 1):
+        number = text[q.index : q.end]
+        tails = re.findall(r",(\d{3})", number)
+        eol = text.find("\n", q.end)  # 쉼표 든 수의 끝 토막은 다음 줄의 호와도 이어 본다
+        if found := _NEXT_PLACE.match(text, q.end, len(text) if tails or eol < 0 else eol):
+            b = found[1]
+            if tails:
+                # 끝 토막은 쉼표로 붙인 첫 호일 수 있다(「10,301, 302호」, #355). 1,500 은 수량
+                a = tails[-1]
+                near = abs(int(a) - int(b)) == 1
+                place = a[0] != "0" and (near or (len(b) > 2 and not a.endswith("00")))
+            else:
+                a = re.sub(r"\D", "", number)
+                place = bool(a) and (len(a) == len(b) or abs(int(a) - int(b)) == 1)
+            if place:
                 continue
         text = text[: q.index] + "#" * (q.end - q.index) + text[q.end :]
     return text
