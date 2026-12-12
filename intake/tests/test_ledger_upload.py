@@ -245,3 +245,21 @@ def test_a_rejected_upload_keeps_the_choices_on_screen() -> None:
     )
     [shown] = page.context["sections"]
     assert (shown.kind, shown.id_col, shown.rows[1].field) == ("customers", "A", "name")
+
+
+def test_refresh_keeps_the_choices_made_after_an_upload() -> None:
+    admin = seat("alpha", role="admin")
+    send(admin, "거래처.csv", "업체코드,상호\n1001,문구점\n".encode())
+    with with_tenant(admin.tenant):
+        headers.request()  # 읽기가 대기 중 — 두던 머리 글(올리기 전 = 없음)이 그대로 남는 때
+
+    def section() -> Any:
+        return admin.client.get(admin.url(URL)).context["sections"][0]
+
+    picks = {"tab_0": "거래처", "was_0": "", "kind_0": "customers", "id_0": "A", "col_0_B": "name"}
+    admin.client.post(admin.url(URL), picks | {"action": "keep", "sig_0": section().sig})
+
+    for _ in range(2):  # 새로고침을 거듭해도 남는다(#341)
+        shown = section()
+        assert (shown.kind, shown.id_col) == ("customers", "A")
+        assert {r.column: r.field for r in shown.rows if r.field} == {"B": "name"}
