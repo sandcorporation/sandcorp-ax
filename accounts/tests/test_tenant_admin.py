@@ -19,6 +19,11 @@ from sandcorp_kit.perm.roles import role_keys
 from accounts import members, tenants
 from accounts.models import Invite
 from accounts.testing import BROKEN_MAIL, seat
+from axhelper.excel import SheetMap
+from connector import headers
+from connector.models import ColumnMap, Job, SheetBinding
+from connector.testing import bind
+from orders.models import Customer
 
 OPS = "/ops/tenants/"
 BOSS = "boss@garam.example.test"
@@ -55,7 +60,14 @@ REFUSED = _LABELS.split()
 VALID = {"connector.Write": {"target": "mail_reply"}}  # 엑셀 쓰기는 일감이 있어야 한다
 # 거절하지 않는 셋: 초대는 함께 지우고, 감사는 남기고, `JobRun` 은 가만히 있는 고객사에도 워커가
 # 남기는 주기 작업 회차라 자료가 아니다(함께 지운다).
-ALLOWED = ("accounts.Invite", "kit_audit.AuditEvent", "kit_jobs.JobRun")
+# 칸 맞춤(설정)도 거절하지 않는다 — 빈 고객사와 함께 지운다(#387).
+ALLOWED = (
+    "accounts.Invite",
+    "kit_audit.AuditEvent",
+    "kit_jobs.JobRun",
+    "connector.SheetBinding",
+    "connector.ColumnMap",
+)
 ONE_ROW = [m for m in REFUSED if m not in ALLOWED]
 
 
@@ -289,6 +301,28 @@ def test_only_operator_acts_on_tenants(role: str, action: str) -> None:
     response = _act(who.client, action, email=RIGHT, confirm=who.tenant.name)
     assert response.status_code == 403
     assert Tenant.objects.get(slug="garam").status == "active"
+
+
+@pytest.mark.django_db
+def test_tenant_with_only_ledger_mapping_records_is_empty(client: Client) -> None:
+    """머리 줄 읽기·칸 맞춤 기록만 있으면 지우고, 거래처가 있으면 못 지운다(#387)."""
+    _operator(client)
+    _create(client, admin_email=BOSS)
+    tenant = Tenant.objects.get(slug="garam")
+    with with_tenant(tenant):
+        headers.request()
+    bind(tenant, {"customers": SheetMap(tab="거래처", id_col="A", columns={"name": "B"})})
+    with transaction.atomic():
+        with with_tenant(tenant):
+            Customer.objects.create(code="C1", name="선우길")
+        assert not _has_delete(client)
+        assert _delete(client).status_code == 409
+        transaction.set_rollback(True)
+    assert _has_delete(client)
+    assert _delete(client).status_code == 303
+    assert not Tenant.objects.filter(slug="garam").exists()
+    for model in (Job, SheetBinding, ColumnMap):
+        assert not model._base_manager.filter(tenant_id=tenant.pk).exists()
 
 
 @pytest.mark.django_db
