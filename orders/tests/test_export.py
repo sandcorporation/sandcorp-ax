@@ -200,6 +200,15 @@ def test_price_jobs_are_changes_that_keep_hand_written_cells() -> None:
     assert (row["구분"], row["단가"], row["수량"], row["기사"]) == ("고침", 13000, 4, "@김기사")
 
 
+def test_a_typed_price_is_downloaded_even_without_a_price_column() -> None:
+    admin = _filed(FARM_BOOK, FARM_MAP)
+    ref = _order(admin, "[박말순] [오전 9:00] 고토 6포")
+    with with_tenant(admin.tenant), use_clock(FixedClock(T0)):
+        prices.set_price(ref, 13000)
+
+    assert _by_id(_download(admin), "주문번호")[ref]["단가"] == 13000
+
+
 def test_cells_that_look_like_formulas_stay_text() -> None:
     admin = _filed(FARM_FULL, FARM_FULL_MAP)
     ref = _order(admin, "[박말순] [오전 9:00] 고토 6포", note="=1+1")

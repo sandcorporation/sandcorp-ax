@@ -129,11 +129,14 @@ def prices(request: HttpRequest, slug: str) -> HttpResponse:
                 return HttpResponseRedirect(
                     reverse("orders:prices", kwargs={"slug": slug}), status=303
                 )
+    no_column = order_prices.no_price_column()
     context = shell.context(request, "review") | {
+        "no_column": no_column,
+        "can_map": no_column and shell.can(request, "flow.manage"),
         "items": order_prices.items(),
         "unwritten": order_prices.unwritten(),
         "copy": Snapshot.objects.select_related("uploaded_by").filter(sheet="products").first(),
-        "error": error,
+        "error": "" if no_column else error,
     }
     return render(request, "orders/prices.html", context, status=status)
 

@@ -89,10 +89,16 @@ def _value(kind: str, raw: object) -> Cell:
 def build(ids: Sequence[str], priced: Mapping[str, int]) -> bytes:
     tab, columns = _layout()
     kinds = {f.name: f.type for f in FIELDS[services.SHEET]}
+    lines = _lines(ids, priced)
+    # 맞춤에 단가 열이 없어도 넣은 단가는 파일에서 빠지지 않는다(#326)
+    if all(name != "price" for _, name in columns) and any(v.get("price") for v, _ in lines):
+        columns.append(
+            (next(f.label for f in FIELDS[services.SHEET] if f.name == "price"), "price")
+        )
     rows: list[list[Cell]] = [[*(header for header, _ in columns), MARK]]
     rows += [
         [*(_value(kinds.get(name, ""), values.get(name)) for _, name in columns), mark]
-        for values, mark in _lines(ids, priced)
+        for values, mark in lines
     ]
     book = Workbook()
     sheet = book.worksheets[0]
