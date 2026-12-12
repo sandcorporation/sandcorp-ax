@@ -91,9 +91,9 @@
 {% if d.kind == "order" or d.kind == "change" %}
 <div class="ax-grid2">
 <div class="sc-field"><label class="sc-field-label" for="{{ m.id }}-date">배송일</label>
-<input id="{{ m.id }}-date" name="delivery_date" type="date" class="sc-input" value="{{ d.delivery_date }}"{% if "deliveryDate" in card.missing %} aria-invalid="true"{% endif %}{% if d.date_flag %} aria-describedby="{{ m.id }}-date-n"{% endif %}>
-{% if d.date_flag %}<span id="{{ m.id }}-date-n" class="sc-field-hint">{{ d.date_flag }}</span>{% endif %}</div>
+<input id="{{ m.id }}-date" name="delivery_date" type="date" class="sc-input" value="{% if d.kind == "order" or not d.date_guessed %}{{ d.delivery_date }}{% endif %}"{% if d.date_guessed %} data-guessed="{{ d.delivery_date }}"{% endif %}{% if "deliveryDate" in card.missing %} aria-invalid="true"{% endif %}{% if d.date_flag %} aria-describedby="{{ m.id }}-date-n"{% endif %}>
+{% if d.date_flag %}<span id="{{ m.id }}-date-n" class="sc-field-hint" data-kinds="order"{% if d.kind != "order" %} hidden{% endif %}>{{ d.date_flag }}</span>{% endif %}</div>
 <div class="sc-field"><label class="sc-field-label" for="{{ m.id }}-note">비고</label>
 <input id="{{ m.id }}-note" name="note" class="sc-input" value="{{ d.note }}"></div>
 </div>
-{% else %}<input type="hidden" name="delivery_date" value="{{ d.delivery_date }}"><input type="hidden" name="note" value="{{ d.note }}">{% endif %}
+{% else %}<input type="hidden" name="delivery_date" value="{% if not d.date_guessed %}{{ d.delivery_date }}{% endif %}"{% if d.date_guessed %} data-guessed="{{ d.delivery_date }}"{% endif %}><input type="hidden" name="note" value="{{ d.note }}">{% endif %}

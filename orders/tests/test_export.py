@@ -6,6 +6,7 @@ import io
 import json
 import re
 from datetime import date, datetime, timedelta
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
@@ -386,6 +387,96 @@ def test_a_relative_date_in_a_change_counts_from_the_day_it_came() -> None:
         day = OrderLine.objects.get(ref=ref).delivery_on
     page = who.client.get(who.url(f"dispatch/?day={day}")).content.decode()
     assert "내일(4/15) 문 앞 / 내일(4/16) 문 앞" in page
+
+
+class _CardFields(HTMLParser):
+    """확인 카드 폼에서 사람에게 보이는 칸 이름."""
+
+    def __init__(self, action: str) -> None:
+        super().__init__()
+        self.action, self.inside, self.names = action, False, set[str]()
+        self.off: list[bool] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        a = dict(attrs)
+        if tag == "form":
+            self.inside = (a.get("action") or "").endswith(self.action)
+        off = "hidden" in a or "disabled" in a or bool(self.off and self.off[-1])
+        seen = self.inside and not off and a.get("type") != "hidden"
+        if seen and tag in ("input", "select", "textarea") and a.get("name"):
+            self.names.add(str(a["name"]))
+        if tag not in ("input", "br", "img", "hr", "meta", "link", "source", "wbr"):
+            self.off.append(off)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "form":
+            self.inside = False
+        if self.off:
+            self.off.pop()
+
+
+def test_every_field_shown_on_a_change_card_is_applied() -> None:
+    """변경 카드에 칸을 늘리면 여기에 반영 확인을 더해야 한다(#368·#372)."""
+    who = seat("alpha")
+    with with_tenant(who.tenant):
+        reference.replace(json.loads(DATA.read_text()))
+    ref = _order(who, "[편옥자] [오전 9:00] 석회고토 3포")
+    message = _paste(who, "[편옥자] [오전 9:10] 석회고토 3포 말고 4포", timedelta(minutes=1))
+    typed = {
+        "kind": "change",
+        "customer": "C006",
+        "link": ref,
+        "code-0": "F03",
+        "qty-0": "5",
+        "unit-0": "포",
+        "delivery_date": "2026-04-20",
+        "note": "후문",
+    }
+    card = _CardFields(f"m/{message.pk}/")
+    card.feed(who.client.get(who.url(f"?m={message.pk}")).content.decode())
+    assert card.names - {"customer_other"} == set(typed)
+
+    _confirm(who, message, timedelta(minutes=2), **typed)
+
+    with with_tenant(who.tenant):
+        line = OrderLine.objects.get(ref=ref)
+        job = Write.objects.select_related("job").get(message=message).job
+    assert (line.code, int(line.qty), line.unit, line.customer_code) == ("F03", 5, "포", "C006")
+    assert str(line.delivery_on) == "2026-04-20"
+    assert line.note.startswith("후문 / 변경(")
+    assert line.note.endswith("3포 → 5포, 배송 4/15 → 4/20")
+    assert job is not None
+    cells = job.payload["lines"][0]["cells"]
+    assert cells["delivery_date"] == "2026-04-20"
+    [row] = _by_id(_download(who), "비고").values()
+    assert (row["비고"], row["품목 코드"], row["수량"]) == (line.note, "F03", 5)
+    assert str(row["배송일"])[:10] == "2026-04-20"
+    page = who.client.get(who.url("dispatch/?day=2026-04-20")).content.decode()
+    assert "가축분퇴비" in page and "후문" in page
+
+
+def test_an_order_card_turned_into_a_change_keeps_one_line_and_no_guessed_date() -> None:
+    who = seat("alpha")
+    with with_tenant(who.tenant):
+        reference.replace(json.loads(DATA.read_text()))
+    ref = _order(who, "[편옥자] [오전 9:00] 석회고토 3포", delivery_date="2026-04-17")
+    message = _paste(who, "[편옥자] [오전 9:10] 석회고토 4포\n복합비료 2포", timedelta(minutes=1))
+    with with_tenant(who.tenant):
+        data = dict(flows.of(message).confirm_form(message).lists())
+    assert data["delivery_date"] == ["2026-04-15"]  # 날짜 말이 없어 채운 다음날
+    data |= {"kind": ["change"], "link": [ref]}
+
+    blocked = who.client.post(who.url(f"m/{message.pk}/"), data)
+
+    html = blocked.content.decode()
+    assert blocked.status_code == 400 and "바꿀 품목은 1줄" in html
+    # 채운 다음날은 새 주문의 것 — 변경 카드에는 비어 있다
+    assert re.search(r'name="delivery_date" type="date" class="sc-input" value=""', html)
+    _confirm(who, message, timedelta(minutes=2), kind="change", link=ref,
+             delivery_date="", **{"drop-1": "1"})  # fmt: skip
+    with with_tenant(who.tenant):
+        line = OrderLine.objects.get(ref=ref)
+    assert (int(line.qty), str(line.delivery_on)) == (4, "2026-04-17")
 
 
 def test_order_tab_without_an_id_column_gets_one_after_the_mapped_columns() -> None:

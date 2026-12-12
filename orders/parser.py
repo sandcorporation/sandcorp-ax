@@ -293,6 +293,11 @@ class Draft:
     more: bool = False
     unit_memory: dict[str, UnitMemo] = field(default_factory=dict)
 
+    @property
+    def date_guessed(self) -> bool:
+        """글에 날짜 말이 없어 저절로 채운 배송일. 새 주문에만 쓴다(#372)."""
+        return self.date_flag == DATE_GUESSED
+
 
 @dataclass
 class State:
@@ -871,10 +876,13 @@ def keep_dropped(ref: Reference, draft: Draft, dropped: Sequence[Line], seen: st
     draft.note = " / ".join(filter(None, [draft.note, *moved]))
 
 
+DATE_GUESSED = "날짜 말이 없어 다음날로 채움"
+
+
 def delivery_from(text: str, base: str) -> tuple[str, str]:
     m = re.search(r"(오늘|내일|모레|글피)|([월화수목금토일])(요일|욜)", text)
     if not m:
-        return add_days(base, 1), "날짜 말이 없어 다음날로 채움"
+        return add_days(base, 1), DATE_GUESSED
     if m[1]:
         return add_days(base, {"오늘": 0, "내일": 1, "모레": 2, "글피": 3}[m[1]]), ""
     ahead = (_DAY[m[2]] - _weekday(base) + 7) % 7
@@ -1820,6 +1828,8 @@ def validate(ref: Reference, draft: Draft, ledger: Sequence[Row] | None = None) 
     if draft.kind == "change":
         if len(draft.selected_links) != 1:
             miss.append({"field": "links", "msg": "바꿀 기존 주문 1건"})
+        if len(draft.lines) > 1:  # 첫 줄만 반영하므로 나머지를 말없이 버리지 않는다
+            miss.append({"field": "lines", "msg": "바꿀 품목은 1줄"})
         first = draft.lines[0] if draft.lines else None
         if first is None or not _num(first.qty) > 0:
             miss.append({"field": "line0.qty", "msg": "바꿀 수량"})
@@ -1941,10 +1951,14 @@ def confirm(ref: Reference, draft: Draft, state: State, *, by: str = "한") -> C
         note = dated(draft.note, draft.date)
         if note and f" / {note} / " not in f" / {dated(row.note, row.received_at)} / ":
             add_note(row, note)
-        add_note(row, f"변경({stamp}): {before} → {row.qty}{row.unit or ''}")
+        what = f"{before} → {row.qty}{row.unit or ''}"
+        if draft.delivery_date and draft.delivery_date != row.delivery_date:
+            what += f", 배송 {md(row.delivery_date) or '미정'} → {md(draft.delivery_date)}"
+            row.delivery_date = draft.delivery_date
+        add_note(row, f"변경({stamp}): {what}")
         changed.append(row)
         done.append(f"변경: {row_summary(ref, row)} — 새 줄 없음")
-        after_print(row, f"변경 {before} → {row.qty}{row.unit or ''}")
+        after_print(row, f"변경 {what}")
     elif draft.kind == "inquiry":
         msg = f"거래처 확인 요청({stamp}): {draft.text.replace(chr(10), ' ')}"
         for row_id in draft.selected_links:

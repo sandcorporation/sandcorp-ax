@@ -19,6 +19,11 @@ document.addEventListener("change", (event) => {
   }
   const ok = select.form.querySelector("[data-ok-labels]");
   if (ok) ok.querySelector("[data-ok-text]").textContent = JSON.parse(ok.dataset.okLabels)[select.value] || "확인";
+  // 저절로 채운 배송일은 새 주문에만 쓴다 — 다른 처리로 바꾸면 비운다(#372)
+  const date = select.form.querySelector("[data-guessed]");
+  if (!date) return;
+  if (select.value === "order") date.value ||= date.dataset.guessed;
+  else if (date.value === date.dataset.guessed) date.value = "";
 });
 
 // 처리 바꾸기 단추(data-set-kind): 처리 칸을 그 값으로 바꾼다(위 change 처리가 칸·단추 글을 맞춘다).

@@ -100,3 +100,17 @@ def test_touch_at_390px_closes_the_toast_and_confirms_with_one_tap(
     finally:
         context.tracing.stop()
         context.close()
+
+
+def test_a_guessed_delivery_date_does_not_follow_to_a_change(
+    page: Page, live_server: LiveServer, staff: Seat
+) -> None:
+    _open(page, live_server, staff, 1280, 720)
+    delivery, kind = page.get_by_label("배송일"), page.get_by_label("처리")
+    expect(delivery).not_to_have_value("")
+    guessed = delivery.input_value()
+
+    kind.select_option("change")
+    expect(delivery).to_have_value("")
+    kind.select_option("order")
+    expect(delivery).to_have_value(guessed)
