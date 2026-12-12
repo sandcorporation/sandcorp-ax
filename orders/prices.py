@@ -41,6 +41,7 @@ class Item:
     sending: int | None  # 엑셀로 보내는 중인 단가
     origin: str
     list_price: int | None  # 단가표의 참고 단가
+    typed: int | None  # 전에 넣었지만 엑셀에는 없는 단가 — 다시 물을 때 채워 둔다(#332)
 
 
 def pending_jobs() -> list[Job]:
@@ -109,6 +110,8 @@ def items() -> list[Item]:
         for r in services.ledger_rows()
         if r.id in sent or (parser.needs_price(r) and r.id not in typed)
     ]
+    refs = [r.id for r in rows]
+    typed_before = dict(OrderLine.objects.filter(ref__in=refs).values_list("ref", "price"))
     return [
         Item(
             id=r.id,
@@ -118,6 +121,7 @@ def items() -> list[Item]:
             sending=sent.get(r.id),
             origin=parser.row_origin(r),
             list_price=product.price if (product := ref.product(r.code)) else None,
+            typed=None if r.id in sent else typed_before.get(r.id),
         )
         for r in rows
     ]
@@ -158,12 +162,23 @@ def _what(row: parser.Row) -> str:
     return f"{customer} · {item} {parser.number(row.qty)}{row.unit or ''}"
 
 
+def _drops_price(job: Job) -> bool:
+    """일감이 실은 옛 맞춤엔 단가 열이 없고 지금 맞춤엔 있다."""
+    carried = job.payload.get("map")
+    current = mapping.helper_sheets().get(services.SHEET)
+    if not carried or not current:
+        return False
+    return "price" not in carried["columns"] and "price" in current["columns"]
+
+
 def _refresh_open_writes(line: OrderLine) -> bool:
     """아직 집히지 않은 쓰기 일감이 이 줄을 싣고 있으면 새 단가로 싣는다. 실었으면 True."""
     carried = False
     for job in Job.objects.select_for_update().filter(kind=Job.Kind.WRITE, status=Job.Status.OPEN):
         lines = job.payload.get("lines", [])
         if job.payload.get("purpose") == PURPOSE or not any(x["id"] == line.ref for x in lines):
+            continue
+        if _drops_price(job):  # 합치면 단가만 빠진 채 완료된다 — 뒤에 단가 일감을 따로(#332)
             continue
         (fresh,) = flow.write_lines([line])  # 「있는 줄만」 규칙도 flow 한 곳에서
         job.payload["lines"] = [

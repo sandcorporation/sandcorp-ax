@@ -15,7 +15,7 @@ from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat, assert_closed, assert_isolated, seat
 from connector import jobs, snapshots, writes
-from connector.models import Helper, Job, Write
+from connector.models import ColumnMap, Helper, Job, Write
 from intake import flows
 from intake.models import LedgerEntry, Message
 from intake.tests.test_ledger_copy import (
@@ -447,3 +447,30 @@ def test_price_after_hand_closing_is_counted_and_closable_from_its_row() -> None
         r = admin.client.post(admin.url(CLOSE), {"sure": "1", "j": [job_id]})
     assert r.status_code == 303
     assert _screen(admin) == (0, 2, 0, 0)
+
+
+def test_price_typed_before_the_helper_connected_is_offered_again() -> None:
+    """파일 때 넣은 단가가 단가 열 없는 도우미 맞춤으로 쓰이면, 다시 물을 때 채워 둔다(#332)."""
+    admin = _filed(FARM_BOOK, FARM_MAP)
+    ref = _order(admin, "[박말순] [오전 9:00] 고토 6포")
+    with use_clock(FixedClock(T0 + timedelta(minutes=5))):
+        typed = {"id": ref, "price": "8000"}
+        assert admin.client.post(admin.url("prices/"), typed).status_code == 303
+    # 도우미를 이어 단가 열 없는 맞춤으로 쓰고 사본을 보낸다
+    row = {"received_at": "2026-04-14", "customer_code": "C1", "code": "F03", "qty": 6}
+    with with_tenant(admin.tenant), use_clock(FixedClock(T0 + timedelta(hours=1))):
+        Helper.objects.create(client_id="h", seen_at=T0)
+        jobs.restamp()
+        [job] = jobs.claim()
+        assert "price" not in job.payload["map"]["columns"]
+        jobs.begin(str(job.pk), job.attempts)
+        jobs.report(str(job.pk), job.attempts, "done", {})
+        snapshots.receive("orders", "h1", [{"row": 2, "id": ref, "values": row}])
+    with with_tenant(admin.tenant):  # 단가 열을 맞춘 뒤에야 넣는 칸이 보인다
+        ColumnMap.objects.create(
+            kind="orders", column="H", model_field="price", source="admin", confirmed_at=T0
+        )
+    with use_clock(FixedClock(T0 + timedelta(hours=2))):
+        page = admin.client.get(admin.url("prices/")).content.decode()
+    assert f'name="id" value="{ref}"' in page
+    assert 'inputmode="numeric" required value="8000"' in page
