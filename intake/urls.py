@@ -15,6 +15,7 @@ urlpatterns: list[URLPattern] = [
     path("settings/flow/", flow_settings.flow_settings, name="flow_settings"),
     path("settings/mailbox/", mailbox_page.mailbox_page, name="mailbox"),
     path("settings/ledger-map/", ledger_map_page.ledger_map, name="ledger_map"),
+    path("settings/ledger-map/upload/", ledger_map_page.ledger_upload, name="ledger_upload"),
     path("report.pdf", views.report_pdf, name="report_pdf"),
     path("api/ai", views.api_ai, name="api_ai"),
     path("api/pastes", views.api_pastes, name="api_pastes"),

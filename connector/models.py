@@ -7,6 +7,7 @@ from django.db import models
 from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.ids import new_ulid
 from sandcorp_kit.core.models import TenantScoped
+from sandcorp_kit.storage.fields import KitFileField
 
 
 class Snapshot(TenantScoped):
@@ -114,13 +115,35 @@ class ColumnMap(TenantScoped):
         return f"{self.kind}.{self.column}→{self.model_field}"
 
 
+class LedgerFile(TenantScoped):
+    """올려 둔 장부 파일 자리 — .xlsx 마지막 하나(`tab` 이 빈 글)와 CSV 탭마다 마지막 하나."""
+
+    tab = models.CharField(max_length=100, blank=True)
+    file = KitFileField("ledger_file")
+    uploaded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
+    uploaded_at = models.DateTimeField()
+
+    class Meta:
+        constraints = [  # noqa: RUF012 — Django Meta
+            models.UniqueConstraint(fields=["tenant", "tab"], name="connector_ledgerfile_tab")
+        ]
+
+    def __str__(self) -> str:
+        return self.tab or "xlsx"
+
+
 class SheetHeader(TenantScoped):
-    """도우미가 읽은 탭 하나의 머리 줄."""
+    """탭 하나의 머리 줄. `file` 이 없으면 도우미가, 있으면 올린 파일에서 읽었다."""
 
     tab = models.CharField(max_length=100)
     header_row = models.PositiveIntegerField()
     values = models.JSONField(default=list)  # 열 차례대로의 머리 글
     read_at = models.DateTimeField()
+    file = models.ForeignKey(
+        LedgerFile, null=True, blank=True, on_delete=models.CASCADE, related_name="+"
+    )
 
     class Meta:
         constraints = [  # noqa: RUF012 — Django Meta

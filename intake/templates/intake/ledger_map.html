@@ -1,8 +1,10 @@
 {% extends "web/app.html" %}
 {% block main %}
+<form id="lm-upload" method="post" enctype="multipart/form-data" action="{% url 'intake:ledger_upload' slug=tenant.slug %}">{% csrf_token %}</form>
 <form method="post" novalidate data-ledger-map>{% csrf_token %}
 <div class="sc-page-head"><div><h1 class="sc-page-head-title">{{ page_title }}</h1><p class="ax-muted lm-version">{{ version_line }}</p></div>
 {% if sections or saved %}<div class="sc-page-head-actions ax-acts"><button type="submit" name="action" value="reread" class="sc-btn sc-btn--secondary">{% if sections %}머리 줄 다시 읽기{% else %}머리 줄 읽기{% endif %}</button></div>{% endif %}</div>
+<div class="sc-panel lm-note"><div class="sc-panel-section lm-picks"><label class="sc-field"><span class="sc-field-label">장부 파일</span><input class="sc-input" type="file" name="file" accept=".xlsx,.csv" required form="lm-upload"></label><button type="submit" form="lm-upload" class="sc-btn sc-btn--secondary">올리기</button></div></div>
 {% if errors %}<div id="lm-errors" role="alert" class="sc-alert sc-alert--error ax-alert lm-note" tabindex="-1"{% if not row_focus %} data-focus{% endif %}>{% include "web/_icon.html" with name="warn" %}<div><strong>{{ error_title }}</strong><ul class="lm-errors">{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul></div></div>{% endif %}
 {% if read_failed %}<div role="alert" class="sc-alert sc-alert--error ax-alert lm-note" data-read-failed>{% include "web/_icon.html" with name="warn" %}<span><strong>머리 줄을 읽지 못했습니다</strong> · {{ read_failed }}</span></div>{% endif %}
 <p role="status" class="lm-status" data-reading><span data-reading-text>{{ reading }}</span><span data-reading-again{% if not reading %} hidden{% endif %}> · <a class="ax-link" href="">다시 보기</a></span></p>

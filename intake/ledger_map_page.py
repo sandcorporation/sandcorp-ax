@@ -20,7 +20,7 @@ from sandcorp_kit.perm.check import current_principal
 
 from accounts.access import member_page
 from axhelper.excel import col_index
-from connector import headers, mapping
+from connector import files, headers, mapping
 from connector.common_model import (
     EXTRA_NAME_LIMIT,
     EXTRA_PREFIX,
@@ -384,22 +384,28 @@ def _draft_key() -> str:
     return f"ledger_map_draft:{current_tenant().slug}"
 
 
+def _heads(shown: list[Section]) -> dict[str, list[str]]:
+    return {s.header.tab: [str(v) for v in s.header.values] for s in shown}
+
+
 def _keep(
     request: HttpRequest,
     errors: list[str] | None = None,
     wrong_rows: tuple[int, ...] = (),
     *,
     same_heads: bool = False,
+    heads: dict[str, list[str]] | None = None,
 ) -> None:
     """고르던 값을 둔다. 잘못 고친 머리 줄 번호(`wrong_rows` 의 시트)는 두지 않는다. `same_heads` 는
-    이미 둔 값의 머리 글을 그대로 쓴다(읽기가 끝난 뒤라 지금 화면의 머리 글은 이미 새것이다)."""
+    이미 둔 값의 머리 글을 그대로 쓴다(읽기가 끝난 뒤라 지금 화면의 머리 글은 이미 새것이다).
+    `heads` 는 다시 읽기 전에 떠 둔 머리 글(파일 탭은 바로 바뀐다)."""
     skip = {"csrfmiddlewaretoken", "action", *(f"row_{i}" for i in wrong_rows)}
     data = {k: str(v) for k, v in request.POST.items() if k not in skip}
     before: Draft | None = request.session.get(_draft_key())
     if same_heads and before is not None:
         heads = before.get("heads", {})
-    else:
-        heads = {s.header.tab: [str(v) for v in s.header.values] for s in sections()}
+    elif heads is None:
+        heads = _heads(sections())
     request.session[_draft_key()] = Draft(
         version=mapping.version(), data=data, errors=errors or [], heads=heads
     )
@@ -463,12 +469,27 @@ def _ask(tab: str | None = None, header_row: int | None = None) -> None:
 
 
 def _reread(request: HttpRequest) -> HttpResponse:
-    """번호를 고친 시트가 있으면 그 시트만, 없으면 모든 탭을 다시 읽게 한다. 새로고침이 일감을
-    또 만들지 않게 화면 요청은 값을 두고 GET 으로 돌린다."""
-    posted = _apply(request.POST, sections())
+    """번호를 고친 시트가 있으면 그 시트만, 없으면 모든 탭을 다시 읽는다. 파일로 읽은 탭은 저장한
+    파일에서 바로, 도우미 탭은 일감으로. 새로고침이 일감을 또 만들지 않게 화면 요청은 값을 두고
+    GET 으로 돌린다."""
+    shown = sections()
+    heads = _heads(shown)
+    posted = _apply(request.POST, shown)
     changed: list[str] = []
-    errors = []
+    errors: list[str] = []
     wrong: list[int] = []
+
+    def read(header: SheetHeader, number: int, i: int | None = None) -> None:
+        if header.file is None:
+            _ask(header.tab, number)
+            return
+        try:
+            files.reread(header, number)
+        except files.FileRejected as e:
+            errors.append(str(e))
+            if i is not None:
+                wrong.append(i)
+
     for i, s in posted:
         if s.row_number == str(s.header.header_row):
             continue
@@ -477,14 +498,19 @@ def _reread(request: HttpRequest) -> HttpResponse:
             errors.append(f"{s.header.tab}: 머리 줄 번호는 1~{MAX_HEADER_ROW}입니다")
             wrong.append(i)
             continue
-        _ask(s.header.tab, number)
+        read(s.header, number, i)
         changed.append(s.header.tab)
     if not changed and not errors:
-        _ask()
+        filed = list(SheetHeader.objects.filter(file__isnull=False))
+        for header in filed:
+            read(header, header.header_row)
+        helper_tabs = SheetHeader.objects.filter(file__isnull=True).exists()
+        if not filed or helper_tabs or Helper.objects.exists():
+            _ask()
     if "application/json" in request.headers.get("Accept", ""):
-        _keep(request, wrong_rows=tuple(wrong))
+        _keep(request, wrong_rows=tuple(wrong), heads=heads)
         return JsonResponse({"tabs": changed, "status": _reading(), "errors": errors})
-    _keep(request, errors, tuple(wrong))
+    _keep(request, errors, tuple(wrong), heads=heads)
     return _back()
 
 
@@ -610,3 +636,26 @@ def ledger_map(request: HttpRequest, slug: str) -> HttpResponse:
     return _render(
         request, shown, errors=errors, error_title="머리 줄을 읽지 못했습니다", reading=reading
     )
+
+
+@member_page("flow.manage")
+def ledger_upload(request: HttpRequest, slug: str) -> HttpResponse:
+    """장부 파일(.xlsx·CSV)을 올려 머리 줄을 읽는다."""
+    if request.method != "POST":
+        return _back()
+    assert isinstance(request.user, User)  # member_page 가 로그인을 지킨다
+    sent = request.FILES.get("file")
+    try:
+        if sent is None:
+            raise files.FileRejected("파일을 고르세요")
+        # 한도를 넘는 파일은 한도 + 1바이트만 읽어도 거절된다.
+        data = sent.read(files.MAX_BYTES + 1)
+        done = files.upload(current_principal(request), request.user, str(sent.name), data)
+    except files.FileRejected as e:
+        return _render(request, sections(), errors=[str(e)], error_title="올리지 못했습니다")
+    request.session.pop(_draft_key(), None)
+    line = f"{sent.name} 읽음 · 탭 {len(done.tabs)}"
+    if done.skipped:
+        line += f" · 도우미가 읽은 탭은 그대로: {', '.join(done.skipped)}"
+    shell.notify(request, line)
+    return _back()

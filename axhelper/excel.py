@@ -47,6 +47,11 @@ class SaveFailed(Exception):
     """저장 오류 — 쓴 것은 완료가 아니다."""
 
 
+class HeaderSource(Protocol):
+    def header(self, tab: str, row: int) -> list[str]:
+        """탭의 줄 `row` 를 A열부터 글로(`header_values`)."""
+
+
 class ExcelPort(Protocol):
     def __enter__(self) -> Any: ...
 
@@ -98,7 +103,7 @@ def header_values(cells: list[Any]) -> list[str]:
     return out
 
 
-def pick_header_row(excel: ExcelPort, tab: str) -> int:
+def pick_header_row(excel: HeaderSource, tab: str) -> int:
     """위 10줄 중 글자 칸(숫자·날짜 아님)이 가장 많은 줄의 60% 이상인 첫 줄. 글자가 없으면 1.
 
     빈칸이 섞인 머리가 아래 자료 줄보다 글자 칸이 조금 적어도 머리를 고른다."""
