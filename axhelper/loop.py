@@ -228,7 +228,7 @@ class Helper:
                 row = found.get(line["id"])
                 changes = payload.get("update_only") or line.get("update_only")
                 if row is not None and payload.get("resume") and not changes:
-                    # 결과 모름 — 새로 더하던 줄이 있으면 우리가 쓴 것이니 대조만(변경 줄은 다시 덮는다)
+                    # 결과 모름 — 새로 더하던 줄이 있으면 우리가 쓴 것이니 대조만(변경 줄은 덮는다)
                     placed[line["id"]] = row
                     continue
                 if row is None:

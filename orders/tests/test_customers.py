@@ -5,9 +5,9 @@ import re
 from pathlib import Path
 
 import pytest
-from sandcorp_kit.core.clock import now
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
+from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat, assert_isolated, seat
