@@ -1140,6 +1140,13 @@ def make_line(ref: Reference, raw: str, item_text: str, q: Qty | None) -> Line:
     return apply_unit(ref, line)
 
 
+# 줄 나누기. 자릿수 쉼표(「1,000」)와 숫자 사이의 점(「0.5」)은 나눔표가 아니다(#293).
+_PIECES = re.compile(
+    r"[\n;·]|그리고|(?<!\S)하고(?!\S)"
+    r"|(?<!\d),|,(?!\d{3}(?!\d))|(?<!\d)\.|\.(?!\d)"
+)
+
+
 def build_lines(ref: Reference, text: str) -> list[Line]:
     lines = []
     # 점으로 적은 전화번호가 문장 나누기에 쪼개지지 않게 먼저 붙임표로 바꾼다.
@@ -1148,7 +1155,7 @@ def build_lines(ref: Reference, text: str) -> list[Line]:
         lambda m: m[0].replace(".", "-"), src
     )  # 같은 길이 — 줄 원문은 src 에서 되찾는다
     spans, start = [], 0
-    for sep in [*re.finditer(r"[\n,.;·]|그리고|(?<!\S)하고(?!\S)", body), None]:
+    for sep in [*_PIECES.finditer(body), None]:
         end = sep.start() if sep else len(body)
         piece = body[start:end]
         if piece.strip():
