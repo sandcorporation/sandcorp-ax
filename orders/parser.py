@@ -469,12 +469,13 @@ def _native(s: str) -> int:
     return value
 
 
-def _mask_names(ref: Reference | None, text: str) -> str:
-    """품목 이름 속 숫자를 가린다 — 「복합비료 21-17-17」의 21 은 수량이 아니다.
-    목록 이름 그대로(#71)뿐 아니라 별칭 바로 뒤에 이름의 숫자 꼬리가 붙은 꼴(#160)도.
-    길이는 그대로라 찾은 자리로 원문을 자를 수 있다."""
+def _mask_item_numbers(ref: Reference | None, text: str) -> str:
+    """품목 이름·규격 속 숫자를 가린다 — 「복합비료 21-17-17」의 21, 「생수 500ml」의 500 은 수량이
+    아니다. 이름은 목록 그대로(#71)뿐 아니라 별칭 바로 뒤에 이름의 숫자 꼬리가 붙은 꼴(#160)도,
+    규격은 글에서 잡힌 품목의 것만(#294). 길이는 그대로라 찾은 자리로 원문을 자를 수 있다."""
     if ref is None:
         return text
+    found = set(find_aliases(ref, text))
     for p in sorted(ref.products, key=lambda x: len(x.name), reverse=True):
         if any(ch.isdigit() for ch in p.name):
             # 이름으로 찾을 때처럼(#285) 띄어쓰기·대소문자는 가리지 않는다.
@@ -493,7 +494,26 @@ def _mask_names(ref: Reference | None, text: str) -> str:
             lambda m: m[0][: m.start(1) - m.start()] + re.sub(r"\d", "#", m[1]),
             text,
         )
+    for spec in [p.spec for p in ref.products if p.code in found]:
+        # 붙여 쓴 규격 전체, 그다음 그 낱말들. 띄어쓰기·대소문자는 가리지 않는다.
+        for word in dict.fromkeys(["".join(spec.split()), *spec.split()]):
+            if any(ch.isdigit() for ch in word):
+                text = re.sub(_spec_pattern(ref, word), lambda m: re.sub(r"\d", "#", m[0]), text)
     return text
+
+
+def _spec_pattern(ref: Reference, word: str) -> str:
+    """규격 낱말 하나를 찾는 정규식. 다른 수의 일부(「0.5」 속 5)는 아니다. 맨 숫자나 숫자+수량
+    단위(「100」「1000개」)는 그대로 수량일 수 있어, 그 줄 뒤에 수가 또 있을 때만 규격이다."""
+    pattern = r"\s*".join(map(re.escape, word))
+    if word[0].isdigit():
+        pattern = r"(?<!\d)(?<!\d[.,])" + pattern
+    if word[-1].isdigit():
+        pattern += r"(?!\d|[.,]\d)"
+    units = {*_UNITS.split("|"), *ref.units}
+    if (m := re.fullmatch(r"\d[\d,]*(\D*)", word)) and (not m[1] or m[1].casefold() in units):
+        pattern += r"(?=[^\d\n]*\d)"
+    return f"(?i){pattern}"
 
 
 def _digit_tail(name: str) -> str:
@@ -518,8 +538,9 @@ _DUE = re.compile(
 def find_qtys(text: str, ref: Reference | None = None) -> list[Qty]:
     out = []
     # 전화번호의 숫자는 수량이 아니다(#229). 길이는 그대로 둔다.
-    masked = PHONE.sub(lambda m: "#" * len(m[0]), _mask_names(ref, text))
+    masked = PHONE.sub(lambda m: "#" * len(m[0]), text)
     masked = _DUE.sub(lambda m: "#" * len(m[0]), masked)
+    masked = _mask_item_numbers(ref, masked)  # 전화·기한을 먼저 가려야 「뒤의 수」에 안 든다
     units = ref.units if ref else {}
     for m in _qty_pattern(frozenset(units)).finditer(masked):
         if m[1] is not None:
