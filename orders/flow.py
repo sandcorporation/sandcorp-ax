@@ -18,6 +18,7 @@ from sandcorp_kit.core.clock import now
 
 from axhelper.loop import norm
 from connector import snapshots, writes
+from connector.cells import uncomma
 from connector.models import Job
 from intake import flows, shell
 from intake.models import Message
@@ -42,11 +43,16 @@ class Answer:
     round: str
 
 
+QTY_LIMIT = 999_999_999  # `OrderLine.qty`(12,3)에 담기는 크기
+
+
 def _number(raw: str) -> parser.Number | None:
-    try:
-        return parser.number(raw) if raw.strip() else None
-    except ValueError:
+    """수량 칸 글 → 수. 비었거나 수가 아니거나 장부에 담기지 않으면 빈 수량(#397)."""
+    text = raw.strip()
+    if not text:
         return None
+    value = parser.number(uncomma(text))  # 못 읽는 글은 NaN
+    return value if abs(value) < QTY_LIMIT else None  # NaN 은 어떤 비교도 거짓이다
 
 
 MAX_LINES = 20

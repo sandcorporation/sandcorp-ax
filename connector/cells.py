@@ -56,6 +56,11 @@ def _day(found: re.Match[str]) -> str | None:
         return None
 
 
+def uncomma(text: str) -> str:
+    """천 단위 쉼표 수(「12,000」)면 쉼표를 뺀다. 그 밖의 글은 그대로."""
+    return text.replace(",", "") if _COMMA_NUMBER.fullmatch(text) else text
+
+
 def _cell(value: Any, kind: str) -> Any:
     if isinstance(value, datetime):
         day = value.date().isoformat()
@@ -70,7 +75,7 @@ def _cell(value: Any, kind: str) -> Any:
     if not text:
         return None
     if _COMMA_NUMBER.fullmatch(text):
-        text = text.replace(",", "")
+        text = uncomma(text)
     elif kind != "number" or not _NUMBER.fullmatch(text):
         return text
     return float(text) if "." in text else int(text)
