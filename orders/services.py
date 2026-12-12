@@ -237,8 +237,8 @@ def apply_edits(draft: parser.Draft, edits: Edits) -> parser.Draft:
     if edits.delivery_date != draft.delivery_date:
         draft.date_flag = ""  # 사람이 고친 날짜는 채운 값이 아니다
     draft.delivery_date = edits.delivery_date
-    seen, draft.note = draft.note, edits.note
-    parser.keep_dropped(ref, draft, dropped, seen)
+    draft.note = edits.note
+    parser.keep_dropped(draft, dropped)
     draft.selected_links = [x for x in edits.selected_links if x in linkable]
     return draft
 

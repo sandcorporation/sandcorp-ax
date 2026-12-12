@@ -1,6 +1,7 @@
 """품목 없는 글 줄의 부탁은 비고 초깃값이 된다(#365)."""
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -13,7 +14,9 @@ REF = P.reference_from_dict(
 OFFICE = P.reference_from_dict(
     {
         "products": [{"code": "P1", "name": "복사지", "unit": "박스"}],
-        "customers": [{"code": "C1", "name": "가나상회", "contact": "김하나"}],
+        "customers": [
+            {"code": "C1", "name": "가나상회", "contact": "김하나", "phone": "010-0000-0000"}
+        ],
     }
 )
 ASK = "비 오면 비닐 덮어 주세요. 전화 먼저 주세요"
@@ -55,9 +58,9 @@ SMALL_TALK = (  # noqa: SIM905
     "고생하세요|고생 많으십니다|좋은 하루 되십시오|좋은 하루 되세요|즐거운 주말|"
     "좋은 주말 보내세요|안녕하세요^^|안녕하십니까|안녕히 계세요|네 알겠습니다|"
     "가나상회 김하나 과장입니다|김하나 드림|담당자님 안녕하세요|사장님 늘 감사합니다|이상입니다|"
-    "이모티콘|삭제된 메시지입니다.|동영상|사진 3장|Mobile 010-0000-0000|Tel. 02-000-0000|"
+    "이모티콘|삭제된 메시지입니다.|동영상|사진 3장|Mobile 010-0000-0000|Tel. 010-0000-0000|"
     "010-0000-0000|E-mail: hana@example.com|hana@example.com|www.example.com|"
-    "홈페이지 https://example.com|T. 02-000-0000 / F. 02-000-0001"
+    "홈페이지 https://example.com|T. 010-0000-0000 / H.P 01000000000"
 ).split("|")
 
 ASKED = [
@@ -80,13 +83,18 @@ ASKED = [
     # 거래처 이름과 보낼 곳 말
     "가나상회 배송 부탁드립니다",
     "가나상회 보내주세요",
+    # 거래처 장부에 없는 번호는 받는 사람 것일 수 있다(#374)
+    "010-1234-5678",
+    "Tel. 02-000-0000",
+    "연락처 010-1234-5678",
+    "T. 010-0000-0000 / F. 02-000-0001",
 ]
 
 
 def test_small_talk_lines_stay_out_of_the_note() -> None:
     assert len(SMALL_TALK) == 44
     notes = {
-        line: P.parse(OFFICE, f"복사지 3박스\n{line}", today="2026-04-20").note
+        line: P.parse(OFFICE, f"가나상회 복사지 3박스\n{line}", today="2026-04-20").note
         for line in SMALL_TALK
     }
     assert {line: note for line, note in notes.items() if note} == {}
@@ -94,7 +102,13 @@ def test_small_talk_lines_stay_out_of_the_note() -> None:
 
 @pytest.mark.parametrize("line", ASKED)
 def test_a_line_that_says_something_stays_in_the_note(line: str) -> None:
-    assert line in P.parse(OFFICE, f"복사지 3박스\n{line}", today="2026-04-20").note
+    assert line in P.parse(OFFICE, f"가나상회 복사지 3박스\n{line}", today="2026-04-20").note
+
+
+@pytest.mark.parametrize("lead", ["도착하면 아래 번호로 전화 주세요", "받는 분 연락처"])
+def test_a_number_on_its_own_line_stays_with_the_line_that_points_to_it(lead: str) -> None:
+    draft = P.parse(REF, f"석회고토 3포\n{lead}\n010-1234-5678", today="2026-04-20")
+    assert draft.note == f"{lead} / 010-1234-5678"
 
 
 DROPPED = [
@@ -109,44 +123,39 @@ DROPPED = [
 ]
 
 
-@pytest.mark.parametrize(("ref", "first", "line"), DROPPED)
-def test_a_dropped_line_moves_to_the_note(ref: P.Reference, first: str, line: str) -> None:
-    draft = P.parse(ref, f"{first}\n{line}", today="2026-04-20")
-    dropped = [x for x in draft.lines if x.line_text == line]
-    draft.lines = [x for x in draft.lines if x.line_text != line]
-    P.keep_dropped(ref, draft, dropped, draft.note)
-    assert dropped and line in draft.note
-
-
-# 품목과 수량이 다 읽힌 줄 — 빼면 다른 줄의 비고로 옮기지 않는다(#370)
-DROPPED_ITEMS = [
+# 품목·수량이 읽히는 줄 — 쉼표 없이 붙은 부탁·연락처도 있다(#370·#374)
+DROPPED += [
     (REF, "석회고토 3포", "원예용 상토 5포"),
     (REF, "석회고토 3포", "들찬 복합비료 21-17-17 2포"),
     (REF, "석회고토 3포", "석회고토 7포"),
-    (REF, "석회고토 3포", "멀칭비닐 2롤"),  # 품목 후보가 여럿
+    (REF, "석회고토 3포", "멀칭비닐 2롤"),
     (OFFICE, "복사지 3박스", "복사지 4박스"),
+    (REF, "석회고토 3포", "석회고토 1포는 경비실에 맡겨 주세요"),
+    (REF, "석회고토 3포", "비닐 1장 덮어 주세요"),
+    (REF, "석회고토 3포", "석회고토는 2포씩 묶어서 창고 안에 넣어 주세요"),
+    (REF, "석회고토 3포", "석회고토 2포는 010-1234-5678 박사장님께 주세요"),
+    (REF, "석회고토 3포", "원예용 상토 5포 받는 분 010-1234-5678"),
+    (REF, "석회고토 3포", "원예용 상토 2포, 문 앞에 놔 주세요"),
+    (OFFICE, "복사지 3박스", "복사지 2박스 있던 자리에 놔 주세요"),
 ]
 
 
-def _drop(ref: P.Reference, text: str, line: str) -> str:
-    """`line` 글 줄의 품목 줄을 모두 빼고 난 비고."""
+def _drop(ref: P.Reference, text: str, gone: Callable[[P.Line], bool]) -> str:
+    """`gone` 인 품목 줄을 빼고 난 비고."""
     draft = P.parse(ref, text, today="2026-04-20")
-    dropped = [x for x in draft.lines if x.line_text == line]
+    dropped = [x for x in draft.lines if gone(x)]
     assert dropped
-    draft.lines = [x for x in draft.lines if x.line_text != line]
-    P.keep_dropped(ref, draft, dropped, draft.note)
+    draft.lines = [x for x in draft.lines if not gone(x)]
+    P.keep_dropped(draft, dropped)
     return draft.note
 
 
-@pytest.mark.parametrize(("ref", "first", "line"), DROPPED_ITEMS)
-def test_a_dropped_item_line_does_not_reach_the_note(
-    ref: P.Reference, first: str, line: str
-) -> None:
-    assert _drop(ref, f"{first}\n{line}", line) == ""
+@pytest.mark.parametrize(("ref", "first", "line"), DROPPED)
+def test_a_dropped_line_moves_to_the_note_whole(ref: P.Reference, first: str, line: str) -> None:
+    note = _drop(ref, f"{first}\n{line}", lambda x: x.line_text == line)
+    assert note.endswith(f"뺀 줄: {line}")
 
 
-def test_a_request_sharing_a_line_with_a_dropped_item_stays() -> None:
-    line = "원예용 상토 2포, 문 앞에 놔 주세요"
-    note = _drop(REF, f"석회고토 3포\n{line}", line)
-    assert "문 앞에 놔 주세요" in note
-    assert "상토" not in note
+def test_a_dropped_piece_of_a_kept_line_is_named_alone() -> None:
+    note = _drop(REF, "석회고토 2포, 복합비료 1포", lambda x: x.raw == "복합비료 1포")
+    assert note.endswith("뺀 줄: 복합비료 1포")

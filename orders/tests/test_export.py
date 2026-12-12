@@ -334,13 +334,14 @@ def test_a_dropped_line_survives_a_blocked_confirm() -> None:
 
     head, *rows = _download(who)
     named = [dict(zip(head, row, strict=True)) for row in rows]
+    moved = f"뺀 줄: {door}"  # 막혔다 다시 보내도 한 번만 적는다
     lines = [(r["받은 품목 글"], r["비고"]) for r in named]
-    assert sorted(lines) == [("석회고토", door), ("석회고토 3포", door)]
+    assert sorted(lines) == [("석회고토", moved), ("석회고토 3포", moved)]
     with with_tenant(who.tenant):
         job = Write.objects.select_related("job").get(message=message).job
         day = OrderLine.objects.filter(message=message)[0].delivery_on
     assert job is not None
-    assert [x["cells"]["note"] for x in job.payload["lines"]] == [door, door]
+    assert [x["cells"]["note"] for x in job.payload["lines"]] == [moved, moved]
     assert door in who.client.get(who.url(f"dispatch/?day={day}")).content.decode()
 
 
