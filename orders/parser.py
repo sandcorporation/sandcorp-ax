@@ -1345,6 +1345,40 @@ def _repeats(text: str) -> bool:
     return bool(_EVERY.search(masked) and _COUNTED.search(masked))
 
 
+# 위 숫자(_NOT_COUNT)를 버려도 되는 것은 주소·시각·금액·날짜로 읽힐 때뿐이다(#340)
+_DROPPED = re.compile(
+    rf"({_NUMBER})\s?(?:{'|'.join(_NOT_COUNT)})"
+    r"|(?<![가-힣])(?:두|세|네|다섯|여섯|일곱|여덟|아홉|열)\s?(?:번(?![째호])|차례|달)"
+)
+_READ = re.compile(
+    rf"{_NUMBER}\s?(?:(?:만|천|억)?원|번지|번길|번째|호|층|월분)|"  # 금액·주소
+    r"(?<!\d)(?:(?:19|20)\d\d년|(?:1[0-2]|[1-9])월|\d{1,2}분\s?(?:전|뒤|후))|"
+    # 날짜. 「3일 간격」「3일에 한 번」은 아니다
+    r"(?<!\d)\d{1,2}일(?=\s?(?:에(?!\s?한\s?번)|날|자|뒤|후|내|이내|쯤|경|도착|출고|\(|\d{1,2}시|"
+    rf"{_SPEECH.pattern})|\s*(?:[,.!~)]|$))",
+    re.MULTILINE,
+)
+# 때 말이 앞뒤에 붙은 시각. 둘 이상이면 여러 번이라는 뜻일 수 있어 읽었다고 하지 않는다
+_CLOCK = r"\d{1,2}시(?:\s?\d{1,2}분|\s?반)?"
+_TIME = re.compile(
+    rf"(?:오전|오후|아침|저녁|점심|낮|밤|일|오늘|내일|모레|글피)\s?{_CLOCK}"
+    rf"|(?<!\d){_CLOCK}\s?(?:에|부터|이전|이후|전|경|배송|배달|도착|출고)"
+)
+
+
+def _dropped(ref: Reference, text: str) -> bool:
+    """수량으로 쓰지 않고 버린 숫자+셈 말이 글에 남았는가 — 있으면 적힌 수가 전부가 아닐 수 있다."""
+    masked = _DUE.sub(lambda m: "#" * len(m[0]), PHONE.sub(lambda m: "#" * len(m[0]), text))
+    masked = _mask_item_numbers(ref, masked)
+    times = [m.span() for m in _TIME.finditer(masked)]
+    read = [m.span() for m in _READ.finditer(masked)] + (times if len(times) < 2 else [])
+    return any(
+        not any(a <= m.start() < b for a, b in read)
+        and (not m[1] or _after_number(ref, masked[m.end(1) :]) is None)
+        for m in _DROPPED.finditer(masked)
+    )
+
+
 def build_lines(ref: Reference, text: str) -> list[Line]:
     lines = []
     # 점으로 적은 전화번호가 문장 나누기에 쪼개지지 않게 먼저 붙임표로 바꾼다.
@@ -1352,6 +1386,7 @@ def build_lines(ref: Reference, text: str) -> list[Line]:
     body = PHONE.sub(
         lambda m: m[0].replace(".", "-"), src
     )  # 같은 길이 — 줄 원문은 src 에서 되찾는다
+    dropped = _dropped(ref, body)
     spans, start = [], 0
     for sep in [*(m for m in _PIECES.finditer(body) if not m[1]), None]:
         end = sep.start() if sep else len(body)
@@ -1369,7 +1404,8 @@ def build_lines(ref: Reference, text: str) -> list[Line]:
         raw = src[lo + _lead(seg[: qs[0].index]) : hi].strip()
         # 「10포씩, 3개월」처럼 쉼표 너머에 있어도 같은 줄이면 함께 본다
         end = body.find("\n", hi)
-        repeats = _repeats(body[body.rfind("\n", 0, lo) + 1 : end if end >= 0 else len(body)])
+        own = body[body.rfind("\n", 0, lo) + 1 : end if end >= 0 else len(body)]
+        repeats = dropped or _repeats(own)
         prev, first, borrowed = 0, len(lines), False
         for i, q in enumerate(qs):
             item_text, borrowed = seg[prev : q.index], False
@@ -1474,7 +1510,8 @@ def parse(
         else:
             found = re.search(r"[가-힣]*비닐|[가-힣]*약|[가-힣]*비료", body_text)
             item_text = found[0] if found else ""
-        line = make_line(ref, body_text, item_text, None if _repeats(body_text) else q)
+        unsure = _repeats(body_text) or _dropped(ref, no_photo)
+        line = make_line(ref, body_text, item_text, None if unsure else q)
         line.from_qty = qtys[0].raw if len(qtys) > 1 else ""
         draft.lines = [line]
         draft.note = extract_note(body_text)
