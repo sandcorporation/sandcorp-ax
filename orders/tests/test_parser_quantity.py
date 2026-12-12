@@ -102,6 +102,20 @@ CASES = [
     ("office", "생수 500ml 20병", [("W1", 20, "병")], OK),
     ("office", "볼펜 1,000EA", [("B1", 1000, "EA")], OK),
     ("office", "12,500개", [(None, 12500, "개")], BLOCKED),
+    # 나눠 보내거나 층·곳별로 되풀이하는 주문은 수량을 비워 막는다(#330)
+    ("agri", "고토 10포씩 2번 보내주세요", [("G1", None, None)], BLOCKED),
+    ("agri", "고토 5포씩 3개월", [("G1", None, None)], BLOCKED),
+    ("agri", "상토 10포 매주 3번", [("S1", None, None)], BLOCKED),
+    ("office", "생수 20병씩 4번", [("W1", None, None)], BLOCKED),
+    ("office", "복사지 3박스씩 2층 3층 4층에", [("P1", None, None)], BLOCKED),
+    ("office", "복사지 3박스 2층씩", [("P1", None, None)], BLOCKED),
+    ("agri", "상토 10포씩 두 번", [("S1", None, None)], BLOCKED),
+    ("agri", "상토 10포씩, 3개월", [("S1", None, None)], BLOCKED),
+    ("office", "생수 20병 3일마다", [("W1", None, None)], BLOCKED),
+    ("agri", "상토 10포씩 보내주세요", [("S1", 10, "포")], OK),
+    ("office", "볼펜 10EA 302호", [("B1", 10, "EA")], OK),
+    ("agri", "오후 3시 상토 10포", [("S1", 10, "포")], OK),
+    ("agri", "상토 10포 3만원", [("S1", 10, "포")], OK),
 ]
 
 

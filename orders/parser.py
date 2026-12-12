@@ -434,10 +434,16 @@ _LATIN = frozenset("bag box cc ea g kg km l m mg ml pack pc pcs roll set t ton".
 _DIMENSION = ("mm", "cm", "um")  # 길이 치수 — 단가표가 그 단위로 팔지 않으면 규격이다
 # 이 말이 붙은 숫자는 수량이 아니다(때·기간·횟수·돈·곳)
 _NOT_COUNT = tuple("개월 만원 천원 억원 원 시 번 호 층 월분 월 일 분 년".split())  # noqa: SIM905
+# 나눠 보내거나 층·곳별로 되풀이한다는 말과, 그 횟수·기간·곳 — 둘 다 있으면 적힌 수가 전부가 아니다
+_EVERY = re.compile(r"씩|마다|매주|매일|매월|매달|일주일에|한\s?달에")
+_COUNTED = re.compile(
+    rf"{_NUMBER}\s?(?:번(?!지|길)|일|개월|달|월|층|호)"
+    r"|(?<![가-힣])(?:두|세|네|다섯|여섯|일곱|여덟|아홉|열)\s?(?:번|달|층)"
+)
 # 단위나 숫자 뒤에 덧붙는 조사·말끝
 _TAIL = re.compile(
     r"(?:씩|만|요|이요|이랑|랑|이나|으로|로|까지|부터|정도|쯤|더|도|은|는|이|가|을|를|과|와|에|의|좀|꼭|"
-    r"밖에|이면|면|짜리|입니다|이에요|예요|이고|인데|하고|이상|이하|추가)*"
+    r"밖에|이면|면|마다|짜리|입니다|이에요|예요|이고|인데|하고|이상|이하|추가)*"
 )
 # 여기부터는 부탁·인사·때 말이라 뒤를 보지 않는다
 _SPEECH = re.compile(
@@ -1322,6 +1328,12 @@ def _other_item(ref: Reference, text: str, used: list[Line]) -> bool:
     return any(v.regex.search(text) and not seen.issuperset(v.candidates) for v in ref.vague)
 
 
+def _repeats(text: str) -> bool:
+    """「10포씩 2번」「3박스씩 2층 3층에」 — 횟수·곳에 따라 합이 달라 수량을 비운다(#330)."""
+    masked = _DUE.sub(" ", PHONE.sub(" ", text))
+    return bool(_EVERY.search(masked) and _COUNTED.search(masked))
+
+
 def build_lines(ref: Reference, text: str) -> list[Line]:
     lines = []
     # 점으로 적은 전화번호가 문장 나누기에 쪼개지지 않게 먼저 붙임표로 바꾼다.
@@ -1344,6 +1356,9 @@ def build_lines(ref: Reference, text: str) -> list[Line]:
                 lines.append(make_line(ref, src[lo:hi], seg, None))
             continue
         raw = src[lo + _lead(seg[: qs[0].index]) : hi].strip()
+        # 「10포씩, 3개월」처럼 쉼표 너머에 있어도 같은 줄이면 함께 본다
+        end = body.find("\n", hi)
+        repeats = _repeats(body[body.rfind("\n", 0, lo) + 1 : end if end >= 0 else len(body)])
         prev, first, borrowed = 0, len(lines), False
         for i, q in enumerate(qs):
             item_text, borrowed = seg[prev : q.index], False
@@ -1356,7 +1371,7 @@ def build_lines(ref: Reference, text: str) -> list[Line]:
                     item_text, borrowed = after, True
                 else:  # 흐린 말(「비료」)로 걸린 조각도 거래처·시간 말은 뺀다(#267)
                     item_text = _item_words(item_text)
-            lines.append(make_line(ref, raw, item_text, q))
+            lines.append(make_line(ref, raw, item_text, None if repeats else q))
             prev = q.end
         # 마지막 수량 뒤에 남은 품목은 수량 빈 줄로 막는다(#321). 「10포 상토」처럼 뒤에서 가져온
         # 이름과, 이미 쓴 품목을 다시 말한 꼴은 빼고.
@@ -1448,7 +1463,7 @@ def parse(
         else:
             found = re.search(r"[가-힣]*비닐|[가-힣]*약|[가-힣]*비료", body_text)
             item_text = found[0] if found else ""
-        line = make_line(ref, body_text, item_text, q)
+        line = make_line(ref, body_text, item_text, None if _repeats(body_text) else q)
         line.from_qty = qtys[0].raw if len(qtys) > 1 else ""
         draft.lines = [line]
         draft.note = extract_note(body_text)
