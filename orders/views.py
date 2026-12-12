@@ -101,6 +101,16 @@ def customer(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
     return done(f"코드 {values['code']}{korean.i(values['code'])} 장부에 보이면 맞춥니다.")
 
 
+def _price_taken(
+    request: HttpRequest, before: list[order_prices.Item], line_id: str, price: int
+) -> None:
+    """넣은 결과를 알리고, 초점을 단가가 빈 다음 줄(없으면 목록 제목)로 보낸다."""
+    at = next((i for i, x in enumerate(before) if x.id == line_id), len(before))
+    label = "".join(f"{x.customer} · {x.item} " for x in before[at : at + 1])
+    spot = next((f"p-{x.id}" for x in before[at + 1 :] if x.sending is None), "prices")
+    shell.notify(request, f"{label}단가 {price:,}원 넣음", focus=spot)
+
+
 @member_page("intake.paste")
 def prices(request: HttpRequest, slug: str) -> HttpResponse:
     error, status = "", 200
@@ -109,11 +119,13 @@ def prices(request: HttpRequest, slug: str) -> HttpResponse:
         if not raw.strip().isdigit() or int(raw) <= 0:
             error, status = "단가는 0보다 큰 원 단위 숫자로 넣습니다.", 400
         else:
+            before = order_prices.items()
             try:
                 order_prices.set_price(line_id, int(raw))
             except order_prices.NotPriceable:
                 error, status = "그 줄에 단가를 넣을 수 없습니다. 목록을 새로 열어 봅니다.", 409
             else:
+                _price_taken(request, before, line_id, int(raw))
                 return HttpResponseRedirect(
                     reverse("orders:prices", kwargs={"slug": slug}), status=303
                 )

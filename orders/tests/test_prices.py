@@ -1,5 +1,6 @@
 """단가 확인: 줄마다 거래처·품목·수량·단가가 보이고 그 자리에서 단가를 넣는다(#30)."""
 
+import re
 from datetime import timedelta
 
 from sandcorp_kit.core.clock import FixedClock, use_clock
@@ -166,3 +167,19 @@ def test_price_rows_show_the_list_price_and_prefill_it(two_tenants: tuple[Seat, 
     (listed, box), (unlisted, blank) = _price_rows(a.client.get(a.url("prices/")).content.decode())
     assert '단가(참고) <span class="ax-mono">5500</span>원' in listed and 'value="5500"' in box
     assert "단가(참고)" not in unlisted and "value=" not in blank
+
+
+def test_taking_a_price_says_so_and_moves_to_the_next_row(two_tenants: tuple[Seat, Seat]) -> None:
+    """넣은 결과를 알리고 초점은 다음 빈 줄, 없으면 목록 제목(#318)."""
+    a, _ = two_tenants
+    _load_orders(a)
+    _sheet(a, ("XL1", SHEET_ROW), ("XL2", SHEET_ROW | {"code": "M05"}))
+
+    def take(line_id: str) -> tuple[str, str]:
+        form = {"id": line_id, "price": "12,000"}
+        r = a.client.post(a.url("prices/"), form, follow=True)
+        [spot] = re.findall(r"<(?:h1|input) id=\"([^\"]+)\"[^>]* data-focus", r.content.decode())
+        return r.context["toast"]["text"], spot
+
+    assert take("XL1") == ("박말순 · 흙살이 가축분퇴비 20kg 단가 12,000원 넣음", "price-XL2")
+    assert take("XL2") == ("박말순 · 원예용 상토 50L 단가 12,000원 넣음", "p-h")
