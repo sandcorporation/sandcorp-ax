@@ -392,7 +392,7 @@ for (const back of document.querySelectorAll("[data-back]")) {
 }
 
 // 보낸 폼은 잠깐 잠근다 — 두 번 누른 둘째는 보내지 않는다. `requestSubmit()` 은 누른 단추가 없다.
-// 요청을 멈춰도 화면에는 사건이 없어 시간으로 푼다(#399). 그 뒤 다시 보낸 것은 서버가 받는다(#395).
+// 요청을 멈춰도 화면에는 사건이 없어 시간으로 푼다(이슈 399). 그 뒤 다시 보낸 것은 서버가 받는다(이슈 395).
 const SENT_LOCK_MS = 3000;
 document.addEventListener("submit", (event) => {
   const form = event.target;
