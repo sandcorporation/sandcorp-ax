@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from contextlib import suppress
 from datetime import date
 from urllib.parse import urlencode
 
@@ -46,45 +45,55 @@ def _customer_step(request: HttpRequest, message_id: str) -> HttpResponse:
     inbox = shell.flow_url("inbox", flow)
     back = f"{inbox}?m={message.pk}"
     proposal = customers.of(message.pk)
-    if request.method != "POST" or proposal is None:
+    if request.method != "POST":
         return HttpResponseRedirect(back, status=303)
     assert request.user.is_authenticated
     by = request.user
     scopes = [s for s in (CONFIRM_SCOPE, WRITE_SCOPE) if shell.can(request, s)]
 
-    def refuse(form: customers.Form, status: int) -> HttpResponse:
-        request.ax_customer = form  # type: ignore[attr-defined]
-        return intake_views.page_at(request, message_id, status)
+    late = ""  # 건이 그 사이 정해져 주문 칸을 못 남긴 까닭
 
     def keep() -> None:
         """화면의 주문 칸도 함께 왔다(ax.js) — 거래처를 맞추기 전에 남긴다(#378).
-        제안을 잠근 채, 그 단계를 아직 할 수 있을 때만 부른다(#381)."""
+        제안을 잠근 채 부른다. 폼이 본 초안이 지금과 다르면 `flows.Stale`."""
+        nonlocal late
         if "kind" not in request.POST:
             return
-        with suppress(intake_services.AlreadyDecided):  # 정한 건은 거래처만 맞춘다
+        try:
             intake_services.rework(message.pk, request.POST, "keep")
-
-    def retry(form: customers.Form) -> HttpResponse:
-        """고른 값만 틀렸다 — 아직 고를 수 있는 제안이면 주문 칸은 남기고 다시 그린다."""
-        with transaction.atomic():
-            customers.lock(message.pk)
-            held = customers.of(message.pk)
-            if held and held.state in (State.PROPOSED, State.DRAFT):
-                keep()
-        return refuse(form, 400)
+        except intake_services.AlreadyDecided as e:  # 정한 건은 거래처만 맞춘다
+            late = intake_views.LATE[e.args[0]]
 
     def done(text: str, url: str = back, focus: bool | str = True) -> HttpResponse:
+        if late:  # 고친 값이 안 들어갔다 — 알리고 그 건을 보여 준다
+            return intake_views.decided(request, message, f"{text.rstrip('.')} · {late}")
         shell.notify(request, text, focus=focus)
         return HttpResponseRedirect(url, status=303)
 
+    def turned_down(form: customers.Form, status: int | None = None) -> HttpResponse:
+        """거절되는 길은 모두 여기를 지난다(#391·#392): 주문 칸은 [확인] 처럼 폼이 본 초안이
+        지금과 같으면 남기고, 아니면 못 남겼다고 알린다. `status` 가 있으면 폼을 다시 그린다."""
+        try:
+            with transaction.atomic():
+                customers.lock(message.pk)  # 판단과 같은 차례(제안 → 건)
+                keep()
+        except flows.Stale:
+            return done(f"{form.alert} · {intake_views.STALE}")
+        if late or status is None:
+            return done(form.alert)
+        request.ax_customer = form  # type: ignore[attr-defined]
+        return intake_views.page_at(request, message_id, status)
+
     def rejected(result: Rejected, posted: dict[str, str]) -> HttpResponse:
         if result.refusal == Refusal.ALREADY:  # 먼저 누른 사람이 있다 — 거래처 칸이 없을 수 있다
-            return done(result.reason)
+            return turned_down(customers.Form(head=result.reason))
         if result.refusal == Refusal.DUPLICATE_CODE:
-            return refuse(customers.Form({"code": result.reason}, posted=posted), 409)
+            return turned_down(customers.Form({"code": result.reason}, posted=posted), 409)
         status = 403 if result.refusal == Refusal.FORBIDDEN else 409
-        return refuse(customers.Form(head=result.reason, posted=posted), status)
+        return turned_down(customers.Form(head=result.reason, posted=posted), status)
 
+    if proposal is None:  # 연 뒤에 거래처 칸이 없어졌다
+        return turned_down(customers.Form(head="거래처 판단이 이미 끝났습니다"))
     step = request.POST.get("step", "")
     unmapped = customers.unmapped_fields()  # 화면에 칸이 없는 것은 초안 값을 그대로 둔다
     values = {
@@ -96,7 +105,7 @@ def _customer_step(request: HttpRequest, message_id: str) -> HttpResponse:
         field = MATCH_STEPS[step]
         found = Customer.objects.filter(code=request.POST.get(field, "")).first()
         if found is None:
-            return retry(customers.Form({field: "거래처를 고르세요"}))
+            return turned_down(customers.Form({field: "거래처를 고르세요"}), 400)
         if result := customers.match(proposal.pk, found.code, by=by, scopes=scopes, keep=keep):
             return rejected(result, {})
         return done(f"맞춤 끝 · {found.name}({found.code})")
@@ -111,14 +120,14 @@ def _customer_step(request: HttpRequest, message_id: str) -> HttpResponse:
     if step not in ("write", "later"):
         return HttpResponse(status=400)
     if WRITE_SCOPE not in scopes:
-        return refuse(customers.Form(head="거래처 장부 쓰기 권한 없음"), 403)
+        return turned_down(customers.Form(head="거래처 장부 쓰기 권한 없음"), 403)
     if step == "write" and not customers.has_helper():
-        return refuse(customers.Form(head="도우미 없음", posted=values), 409)
+        return turned_down(customers.Form(head="도우미 없음", posted=values), 409)
     # 이미 넘어간 제안은 칸을 보지 않는다 — 전이가 「이미 …」로 답한다.
     if proposal.state in (State.PROPOSED, State.DRAFT) and (
         errors := customers.check_fields(proposal.pk, values)
     ):
-        return retry(customers.Form(errors, posted=values))
+        return turned_down(customers.Form(errors, posted=values), 400)
     send = ledger_writes.write if step == "write" else ledger_writes.register_later
     if result := send(proposal.pk, values, by=by, scopes=scopes, keep=keep):
         return rejected(result, values)
