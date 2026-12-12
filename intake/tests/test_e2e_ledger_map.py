@@ -95,6 +95,8 @@ def test_extra_column_and_role(page: Page, live_server: LiveServer, admin: Seat)
 
 
 def test_narrow_screen_and_reread(page: Page, live_server: LiveServer, admin: Seat) -> None:
+    with with_tenant(admin.tenant):
+        Helper.objects.create(client_id="helper", seen_at=now())
     page.set_viewport_size({"width": 390, "height": 844})
     _open(page, live_server, admin)
     row = page.get_by_role("list", name="거래처 칸").get_by_role("listitem").nth(1)
@@ -149,9 +151,11 @@ def test_confirmed_map_without_a_read_header_fits_a_narrow_screen(
     who = seat("alpha", role="admin")
     columns = {"name": "B", "phone": "C"}
     bind(who.tenant, {"customers": SheetMap(tab="거래처", id_col="A", columns=columns)})
+    with with_tenant(who.tenant):
+        Helper.objects.create(client_id="helper", seen_at=now())
     page.set_viewport_size({"width": 390, "height": 844})
     _open(page, live_server, who)
     expect(page.get_by_role("list", name="거래처 칸").get_by_role("listitem")).to_have_count(2)
     assert page.evaluate("document.documentElement.scrollWidth - window.innerWidth") <= 0
     page.get_by_role("button", name="머리 줄 읽기").click()
-    expect(page.get_by_text("머리 줄 읽기 대기 · 도우미 없음")).to_be_visible()
+    expect(page.get_by_text("머리 줄 읽기 일감 보냄 · 도우미 대기")).to_be_visible()

@@ -16,7 +16,7 @@ from sandcorp_kit.core.errors import InvalidArgs
 
 from accounts.testing import Seat, assert_closed, seat
 from axhelper.excel import SheetMap
-from connector import jobs, mapping, snapshots
+from connector import headers, jobs, mapping, snapshots
 from connector.api import do_map
 from connector.models import ColumnMap, Helper, Job, SheetBinding, SheetHeader
 from connector.testing import bind
@@ -259,9 +259,25 @@ def test_reread_queues_a_job_and_shows_the_helper_is_off() -> None:
         assert [j.payload for j in Job.objects.all()] == [{}]
 
 
+def test_without_a_helper_no_header_read_is_asked_and_the_upload_leads() -> None:
+    admin = seat("alpha", role="admin")
+    page = admin.client.get(admin.url(URL)).content.decode()
+    assert 'value="reread"' not in page  # 누르면 고른 파일만 잃는다(#386)
+    assert 'sc-btn--accent">올리기</button>' in page
+    assert admin.client.post(admin.url(URL), {"action": "reread"}).status_code == 302
+    with with_tenant(admin.tenant):
+        assert not Job.objects.exists()
+        headers.request()  # 전에 만든 일감 — 읽을 도우미가 없어 끝나지 않는다
+    assert "머리 줄 읽기 대기" not in admin.client.get(admin.url(URL)).content.decode()
+    state = admin.client.get(admin.url(URL), headers={"accept": "application/json"}).json()
+    assert (state["pending"], state["status"]) == (False, "")
+
+
 def test_changed_row_number_rereads_that_tab_only() -> None:
     admin = seat("alpha", role="admin")
     read(admin)
+    with with_tenant(admin.tenant):
+        Helper.objects.create(client_id="helper", seen_at=now())
     response = post(admin, action="reread", row_0="3")
     assert response.status_code == 302
     assert "다시 읽는 중" in admin.client.get(admin.url(URL)).content.decode()
@@ -477,7 +493,10 @@ def test_confirmed_map_is_shown_before_any_header_is_read() -> None:
     assert "머리 줄을 읽기 전이라 바꿀 수 없습니다" in page  # 읽기 전용인 까닭(#254-7)
     assert "B열 B열" not in page  # 머리 글이 없는 열은 열 글자만(#227-11)
     assert "읽은 머리 줄이 없습니다." not in page
-    assert 'value="reread"' in page and 'value="confirm"' not in page
+    assert 'value="confirm"' not in page
+    with with_tenant(admin.tenant):
+        Helper.objects.create(client_id="helper", seen_at=now())
+    assert 'value="reread"' in admin.client.get(admin.url(URL)).content.decode()
 
     read(admin)
     page = admin.client.get(admin.url(URL)).content.decode()

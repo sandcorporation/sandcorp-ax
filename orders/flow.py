@@ -80,6 +80,22 @@ def edits(post: QueryDict) -> services.Edits:
     )
 
 
+def card_edits(message: Message, post: QueryDict) -> services.Edits:
+    """카드 폼의 `edits`. 화면을 연 뒤 거래처만 맞춰졌고(`draft-customer`) 사람이 거래처 칸을
+    건드리지 않았으면, 나머지 고친 값은 지금 거래처에 얹는다(#385)."""
+    change = edits(post)
+    seen = post.get("draft-customer")
+    now = message.customer_code
+    if seen is None or seen == now or (change.customer or "") != seen:
+        return change
+    shown = {x["id"] for x in message.draft.get("links", [])}  # 옛 거래처의 주문은 잇지 않는다
+    return replace(
+        change,
+        customer=now or None,
+        selected_links=[x for x in change.selected_links if x in shown],
+    )
+
+
 def _md(ymd: str) -> str:
     return parser.md(ymd) if ymd else "—"
 
@@ -300,7 +316,7 @@ class OrderFlow(flows.Flow):
         return out
 
     def failed_card(self, message: Message, post: QueryDict, error: flows.Missing) -> flows.Card:
-        change = edits(post)
+        change = card_edits(message, post)
         draft = services.apply_edits(services.current_draft(message), change)
         card = flows.Card(
             message,
@@ -315,7 +331,9 @@ class OrderFlow(flows.Flow):
 
     def confirm(self, message: Message, post: QueryDict, by: AbstractBaseUser) -> flows.Confirmed:
         try:
-            return services.confirm(message, edits(post), by, pending=_pending(message))
+            return services.confirm(
+                message, card_edits(message, post), by, pending=_pending(message)
+            )
         except parser.MissingFields as e:
             raise flows.Missing([{"field": m["field"], "msg": m["msg"]} for m in e.missing]) from e
 
@@ -361,7 +379,7 @@ class OrderFlow(flows.Flow):
         빈 줄 하나를 더하고, 거래처 단추(`keep`)는 남기기만 한다."""
         if action not in ("add_line", "keep"):
             return False
-        change = edits(post)
+        change = card_edits(message, post)
         draft = services.current_draft(message)
         if action == "keep":
             # 거래처를 기다리는 화면은 빈 거래처를 싣는다 — 고른 거래처를 덮지 않는다
@@ -385,6 +403,14 @@ class OrderFlow(flows.Flow):
         message.draft = parser.draft_to_dict(draft)
         flows.save_draft(message, ["ai"])
         return True
+
+    def versioned(self, draft: Mapping[str, Any]) -> Any:
+        """사람이 고치는 칸만. 거래처와 거기서 나오는 것(후보·지난 주문)은 뺀다(#385)."""
+        lines = [
+            [line.get(k) for k in ("code", "qty", "unit", "dup_ok")]
+            for line in draft.get("lines", [])
+        ]
+        return [draft.get("kind"), lines, draft.get("delivery_date"), draft.get("note")]
 
     def customer_code(self, draft: Mapping[str, Any]) -> str:
         picked = draft.get("customer") or {}

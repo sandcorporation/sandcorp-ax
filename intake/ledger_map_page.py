@@ -12,6 +12,7 @@ from typing import TypedDict
 
 from django.contrib.auth.models import User
 from django.db import transaction
+from django.db.models import QuerySet
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect, JsonResponse
 from django.shortcuts import render
 from django.urls import reverse
@@ -152,10 +153,17 @@ def _copies() -> dict[str, Snapshot]:
     return {s.sheet: s for s in Snapshot.objects.select_related("uploaded_by")}
 
 
+def _waiting() -> QuerySet[Job]:
+    """대기 중인 머리 줄 읽기 일감. 도우미가 없으면 읽을 쪽이 없으니 대기도 없다(#386)."""
+    if not Helper.objects.exists():
+        return Job.objects.none()
+    return Job.objects.filter(kind=Job.Kind.HEADER, status__in=PENDING)
+
+
 def sections() -> list[Section]:
     """읽은 머리 줄마다. DB 업무의 맞춤만 있는 탭은 이 화면에서 다루지 않는다."""
     bindings = list(SheetBinding.objects.order_by("-version", "kind"))
-    pending = list(Job.objects.filter(kind=Job.Kind.HEADER, status__in=PENDING))
+    pending = list(_waiting())
     copies = _copies()
     out = []
     for header in SheetHeader.objects.select_related("file").order_by("tab"):
@@ -537,10 +545,9 @@ def _restore(request: HttpRequest, shown: list[Section], reading: bool) -> list[
 
 
 def _ask(tab: str | None = None, header_row: int | None = None) -> None:
-    """같은 일감이 이미 대기 중이면 더 만들지 않는다."""
+    """도우미가 없거나 같은 일감이 이미 대기 중이면 만들지 않는다."""
     payload = {} if tab is None else {"tab": tab, "header_row": header_row}
-    waiting = Job.objects.filter(kind=Job.Kind.HEADER, status__in=PENDING)
-    if not any(j.payload == payload for j in waiting):
+    if Helper.objects.exists() and not any(j.payload == payload for j in _waiting()):
         headers.request(tab, header_row)
 
 
@@ -577,12 +584,9 @@ def _reread(request: HttpRequest) -> HttpResponse:
         read(s.header, number, i)
         changed.append(s.header.tab)
     if not changed and not errors:
-        filed = list(SheetHeader.objects.filter(file__isnull=False))
-        for header in filed:
+        for header in SheetHeader.objects.filter(file__isnull=False):
             read(header, header.header_row)
-        helper_tabs = SheetHeader.objects.filter(file__isnull=True).exists()
-        if not filed or helper_tabs or Helper.objects.exists():
-            _ask()
+        _ask()
     if "application/json" in request.headers.get("Accept", ""):
         _keep(request, wrong_rows=tuple(wrong), heads=heads)
         return JsonResponse({"tabs": changed, "status": _reading(), "errors": errors})
@@ -606,7 +610,7 @@ def _keep_and_show(request: HttpRequest) -> HttpResponse:
 
 
 def _pending() -> bool:
-    return Job.objects.filter(kind=Job.Kind.HEADER, status__in=PENDING).exists()
+    return _waiting().exists()
 
 
 def _state() -> JsonResponse:
@@ -621,9 +625,7 @@ def _state() -> JsonResponse:
 
 def _helper_off() -> str:
     helper = Helper.objects.first()
-    if helper is None:
-        return "도우미 없음"
-    if shell.helper_state().on:
+    if helper is None or shell.helper_state().on:
         return ""
     seen = timezone.localtime(helper.seen_at)
     today = seen.date() == timezone.localdate()
@@ -681,6 +683,7 @@ def _render(
     error_title: str = "확인하지 못했습니다",
     reading: str | None = None,
 ) -> HttpResponse:
+    helper = Helper.objects.exists()
     return render(
         request,
         "intake/ledger_map.html",
@@ -688,6 +691,8 @@ def _render(
         | {
             "sections": shown,
             "saved": saved(),
+            "helper": helper,
+            "rereadable": helper or any(s.header.file for s in shown),
             "recheck": _recheck(),
             "errors": errors or [],
             "row_focus": any(r.focus for s in shown for r in s.rows),

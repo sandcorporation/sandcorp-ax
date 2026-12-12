@@ -1,9 +1,10 @@
 """운영자의 테넌트 관리: 시연 테넌트·첫 관리자 주소 바꾸기·정지·삭제(빈 테넌트만).
 
 「빈 테넌트」는 허용 목록이다. 만들 때 저절로 생기는 행(초대, 초대됨 멤버십, 시연 멤버십)과
-가만히 있어도 워커가 남기는 주기 작업 회차(`JobRun`)만 먼저 지우고, 감사 기록은 판정에서 빼고
-남긴다. 그 밖에 테넌트를 가리키는 FK 모델(앱·키트,
-`on_delete` 가리지 않음)에 한 행이라도 있으면 지우지 않는다.
+가만히 있어도 워커가 남기는 주기 작업 회차(`JobRun`), 장부 칸 맞추기만 눌러도 남는 머리 줄 읽기
+일감과 칸 맞춤만 먼저 지우고, 감사 기록은 판정에서 빼고 남긴다.
+그 밖에 테넌트를 가리키는 FK 모델(앱·키트, `on_delete` 가리지 않음)에
+한 행이라도 있으면 지우지 않는다.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ from sandcorp_kit.slack.posting import TOPIC_POST
 
 from accounts import members
 from accounts.models import Invite
+from connector.models import ColumnMap, Job, SheetBinding
 
 DEMO = "demo"
 """`Tenant.settings` 의 시연 표시 — 첫 관리자를 운영자 자신으로 만든 테넌트."""
@@ -115,6 +117,10 @@ def set_status(tenant: Tenant, status: Tenant.Status, by: AbstractBaseUser | Non
     _record(row, done, {"status": [before, status.value]}, by)
 
 
+MAPPING = (SheetBinding, ColumnMap)
+"""칸 맞춤(설정) — 업무 자료가 아니라 빈 테넌트와 함께 지운다(#387)."""
+
+
 def _references() -> Iterator[tuple[type[models.Model], str]]:
     """테넌트를 FK 로 가리키는 (모델, 칸) 전부 — 새 모델도 저절로 든다."""
     for model in apps.get_models(include_auto_created=True):
@@ -128,9 +134,11 @@ def occupied(tenants: Sequence[Tenant]) -> set[str]:
     demo = [t.pk for t in tenants if is_demo(t)]
     found = Q()
     for model, field in _references():
-        if model in (AuditEvent, Invite, JobRun):  # 감사는 남기고, 나머지 둘은 지울 때 함께
+        if model in (AuditEvent, Invite, JobRun, *MAPPING):  # 감사는 남기고, 나머지는 지울 때 함께
             continue
         rows = model._base_manager.filter(**{field: OuterRef("pk")})
+        if model is Job:  # 머리 줄 읽기 요청은 대기 기록이다
+            rows = rows.exclude(kind=Job.Kind.HEADER)
         if model is Membership:  # 초대됨(취소 포함)과 시연 운영자는 들어온 사람이 아니다
             rows = (
                 rows.exclude(status=Membership.Status.INVITED)
@@ -168,6 +176,9 @@ def delete_empty(tenant: Tenant, by: AbstractBaseUser | None) -> None:
         Invite.objects.all().delete()
         Membership.objects.filter(tenant=row).delete()
         JobRun.objects.filter(tenant=row).delete()
+        Job.objects.filter(kind=Job.Kind.HEADER).delete()
+        for model in MAPPING:
+            model._base_manager.filter(tenant=row).delete()
         _record(row, "deleted", {"slug": [row.slug, None], "name": [row.name, None]}, by)
         row.delete()
 

@@ -119,7 +119,7 @@ class Stale(Exception):
 
 def version(message: Message) -> str:
     """저장한 초안의 판. 카드가 싣고 가면 `services.check_card` 가 견준다."""
-    text = json.dumps(message.draft, sort_keys=True, ensure_ascii=False)
+    text = json.dumps(of(message).versioned(message.draft), sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
@@ -187,6 +187,10 @@ class Flow:
     write_label: str = ""  # 쓰는 장부 이름(쓰기 상태 화면)
     spec: Mapping[str, Any] = {}  # DB 업무 정의(`ConfigFlow`), 코드 업무는 빈 값
     exports: bool = False  # 쓰기 대기를 엑셀로 내려받고 여럿을 「직접 넣음」으로 닫는 업무
+
+    def versioned(self, draft: Mapping[str, Any]) -> Any:
+        """초안 판(`version`)이 견주는 부분."""
+        return draft
 
     def export(self, ids: Sequence[str]) -> bytes:
         """대기 쓰기의 줄 id 들(과 이 흐름의 `loose_writes`)을 엑셀 장부 꼴의 파일로."""
