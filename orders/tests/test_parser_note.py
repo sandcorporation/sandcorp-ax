@@ -69,6 +69,17 @@ ASKED = [
     "오늘 배송 부탁드려요",
     "이사 갑니다",
     "늘 오던 뒷문으로 오세요",
+    # 번호가 인사·직함 말과 함께 있으면 서명이 아니다(#370)
+    "배송 연락처 010-1234-5678",
+    "배송 연락처: 010-1234-5678",
+    "담당자 연락처 010-1234-5678",
+    "소장님 010-1234-5678",
+    "사장님 전화 010-1234-5678",
+    "받는 분 010-1234-5678",
+    "도착 전 연락 010-1234-5678",
+    # 거래처 이름과 보낼 곳 말
+    "가나상회 배송 부탁드립니다",
+    "가나상회 보내주세요",
 ]
 
 
@@ -105,3 +116,37 @@ def test_a_dropped_line_moves_to_the_note(ref: P.Reference, first: str, line: st
     draft.lines = [x for x in draft.lines if x.line_text != line]
     P.keep_dropped(ref, draft, dropped, draft.note)
     assert dropped and line in draft.note
+
+
+# 품목과 수량이 다 읽힌 줄 — 빼면 다른 줄의 비고로 옮기지 않는다(#370)
+DROPPED_ITEMS = [
+    (REF, "석회고토 3포", "원예용 상토 5포"),
+    (REF, "석회고토 3포", "들찬 복합비료 21-17-17 2포"),
+    (REF, "석회고토 3포", "석회고토 7포"),
+    (REF, "석회고토 3포", "멀칭비닐 2롤"),  # 품목 후보가 여럿
+    (OFFICE, "복사지 3박스", "복사지 4박스"),
+]
+
+
+def _drop(ref: P.Reference, text: str, line: str) -> str:
+    """`line` 글 줄의 품목 줄을 모두 빼고 난 비고."""
+    draft = P.parse(ref, text, today="2026-04-20")
+    dropped = [x for x in draft.lines if x.line_text == line]
+    assert dropped
+    draft.lines = [x for x in draft.lines if x.line_text != line]
+    P.keep_dropped(ref, draft, dropped, draft.note)
+    return draft.note
+
+
+@pytest.mark.parametrize(("ref", "first", "line"), DROPPED_ITEMS)
+def test_a_dropped_item_line_does_not_reach_the_note(
+    ref: P.Reference, first: str, line: str
+) -> None:
+    assert _drop(ref, f"{first}\n{line}", line) == ""
+
+
+def test_a_request_sharing_a_line_with_a_dropped_item_stays() -> None:
+    line = "원예용 상토 2포, 문 앞에 놔 주세요"
+    note = _drop(REF, f"석회고토 3포\n{line}", line)
+    assert "문 앞에 놔 주세요" in note
+    assert "상토" not in note
