@@ -421,23 +421,32 @@ _ONES = "다섯|여섯|일곱|여덟|아홉|하나|한|두|둘|세|셋|석|네|�
 _UNITS = "포대|포|묶음|개|단|롤|병|봉지|봉|박스|상자|통"
 # 숫자 하나(자릿수 쉼표·소수 포함). 수량 찾기와 줄 나누기가 같은 것을 한 수로 본다(#293·#313).
 _NUMBER = r"\d+(?:,\d{3}(?!\d))*(?:\.\d+)?"
-# 숫자에 붙여 쓴 한글은 이 낱말일 때만 단위다(#307·#314).
-# 부탁·조사·때·돈 말은 끝이 없어 거르는 목록으로는 다 못 막는다.
-_WRITTEN = sorted(
+# 숫자 뒤 말은 아는 것만 지나간다 — 모르는 말은 적힌 그대로 단위로 남겨 확인을 막는다(#307·#322).
+# 아는 단위
+_WRITTEN = frozenset(
     """가마 가마니 갑 개 개입 곽 관 권 그램 그루 근 꾸러미 다발 다스 단 대 돈 되 드럼 롤
     리터 마리 말 매 모 묶음 뭉치 미터 밀리 바구니 박스 벌 병 봉 봉지 부 상자 세트 셋트 속
     손 송이 쌍 알 자루 장 접 쪽 짝 채 척 축 카톤 캔 컨테이너 케이스 켤레 코 키로 킬로
-    킬로그램 타 타래 통 톤 파레트 파렛트 판 팔레트 팩 평 포 포기 포대 포트 홉""".split(),  # noqa: SIM905 — 낱말 목록
-    key=len,
-    reverse=True,
+    킬로그램 타 타래 통 톤 파레트 파렛트 판 팔레트 팩 평 포 포기 포대 포트 홉""".split()  # noqa: SIM905 — 낱말 목록
 )
-# 단위 뒤에 더 붙을 수 있는 조사·말끝
-_TAIL = re.compile(
-    r"(?:씩|만|요|이요|이랑|랑|이나|으로|로|까지|부터|정도|쯤|더|도|은|는|이|가|을|를|과|와|에|의|"
-    r"짜리|입니다|이에요|예요|이고|인데|하고|이상|이하|추가)*"
-)
-_ASKS = re.compile(r"부탁|보내|주세|주셔|주문|주라|줄래|줘|필요|갖다|가져|해")
+# 한 칸 띄어 써도 단위로 읽는 영문
+_LATIN = frozenset("bag box cc ea g kg km l m mg ml pack pc pcs roll set t ton".split())  # noqa: SIM905
 _DIMENSION = ("mm", "cm", "um")  # 길이 치수 — 단가표가 그 단위로 팔지 않으면 규격이다
+# 이 말이 붙은 숫자는 수량이 아니다(때·기간·횟수·돈·곳)
+_NOT_COUNT = tuple("개월 만원 천원 억원 원 시 번 호 층 월분 월 일 분 년".split())  # noqa: SIM905
+# 단위나 숫자 뒤에 덧붙는 조사·말끝
+_TAIL = re.compile(
+    r"(?:씩|만|요|이요|이랑|랑|이나|으로|로|까지|부터|정도|쯤|더|도|은|는|이|가|을|를|과|와|에|의|좀|꼭|"
+    r"밖에|이면|면|짜리|입니다|이에요|예요|이고|인데|하고|이상|이하|추가)*"
+)
+# 여기부터는 부탁·인사·때 말이라 뒤를 보지 않는다
+_SPEECH = re.compile(
+    r"부탁|보내|주세|주셔|주문|주라|줄래|줘|필요|갖다|가져|해|드려|드림|드립|요청|감사|고맙|"
+    r"됨|됩|돼|오늘|내일|모레|글피|이번|다음|오전|오후|아침|저녁|점심|먼저|빨리|급|[월화수목금토일]요일"
+)
+_HALF = re.compile(r"\s?반(?![가-힣])")  # 「두 포 반」 — 반을 버리지 않는다
+# 곱하기·치수 꼴(「2x15」「0.02 x 90」). 곱하지 않는다(#321).
+_TIMES = re.compile(rf"{_NUMBER}\s?[xX×*]\s?{_NUMBER}(?!\d|\.\d)")
 
 
 @lru_cache(maxsize=64)
@@ -450,7 +459,7 @@ def _qty_pattern(tenant_units: frozenset[str]) -> re.Pattern[str]:
         for u in words
     )
     return re.compile(
-        rf"({_NUMBER})\s?({units})?(?!\d|\.\d)(?!\s?(?:번지|번길))"  # 「1번지」는 주소
+        rf"({_NUMBER})(?!\d|\.\d)(?!\s?(?:번지|번길))"  # 「1번지」는 주소
         rf"|(?<![가-힣])((?:{_TENS})(?:{_ONES})?|(?:{_ONES}))\s?({units})"
         rf"|(?<![가-힣])([일이삼사오육칠팔구십백천]+)\s?({_UNITS})"
     )
@@ -489,22 +498,62 @@ def _native(s: str) -> int:
     return value
 
 
-def _written_unit(after: str) -> str:
-    """숫자 바로 뒤에 붙여 쓴, 단가표에 없는 단위(「2톤」「40kg」「2다스」). 없으면 빈 글.
-    영문은 적힌 그대로, 한글은 아는 단위 낱말 뒤에 조사·부탁 말만 올 때다."""
-    m = re.match(r"[A-Za-z]+|[가-힣]+", after)
-    if not m or _ASKS.match(m[0]):
-        return ""
+def _names_item(ref: Reference | None, text: str) -> bool:
+    """`text` 가 품목 이름(다른 이름·흐린 말)으로 시작하는가."""
+    if ref is None:
+        return False
+    rest = norm(text)
+    return any(rest.startswith(a.word) for a in ref.aliases) or any(
+        v.regex.match(text) for v in ref.vague
+    )
+
+
+def _follows(ref: Reference | None, text: str) -> bool:
+    """단위(또는 숫자) 바로 뒤에 와도 되는 글인가 — 조사·부탁·때 말이거나 품목 이름."""
+    m = re.match(r"[가-힣]*", text)
+    run = m[0] if m else ""
+    if not run or _names_item(ref, text):
+        return True
+    cut = _SPEECH.search(run)
+    return bool(_TAIL.fullmatch(run[: cut.start()] if cut else run))
+
+
+@dataclass(frozen=True)
+class _Unit:
+    name: str | None = None  # None 이면 안 적었다
+    size: int = 0  # 숫자 뒤에서 단위가 차지한 글자 수
+    listed: bool = True  # 거짓이면 목록에 없어 적힌 그대로
+
+
+def _after_number(ref: Reference | None, after: str) -> _Unit | None:
+    """숫자 뒤 글의 단위. 수량이 아닌 숫자(때·돈·치수)면 None. 한 칸 띄면 아는 단위만 읽는다."""
+    units = ref.units if ref else {}
+    spaced = after.startswith(" ")
+    text = after[spaced:]
+    m = re.match(r"[A-Za-z]+|[가-힣]+", text)
+    if not m:
+        return _Unit()
     run = m[0]
-    if run.isascii():  # 「90x120」은 치수
-        return "" if run in ("x", "X") else run
-    for unit in _WRITTEN:
-        if run.startswith(unit):
-            rest = run[len(unit) :]
-            ask = _ASKS.search(rest)
-            if _TAIL.fullmatch(rest[: ask.start()] if ask else rest):
-                return unit
-    return ""
+    if run.isascii():
+        low = run.casefold()
+        if low in units:
+            return _Unit(units[low], spaced + len(run))
+        if low in _DIMENSION:
+            return None
+        if spaced and low not in _LATIN:
+            return _Unit()
+        return _Unit(run, spaced + len(run), False)
+    for word in sorted({*_WRITTEN, *_UNITS.split("|"), *units}, key=len, reverse=True):
+        if run.startswith(word) and _follows(ref, text[len(word) :]):
+            name = units.get(word) or UNIT_ALIAS.get(word)
+            return _Unit(name or word, spaced + len(word), name is not None)
+    if any(run.startswith(w) and _follows(ref, text[len(w) :]) for w in _NOT_COUNT):
+        return None
+    if spaced or _follows(ref, text):
+        return _Unit()
+    cut = _SPEECH.search(run)
+    word = run[: cut.start()] if cut else run
+    return _Unit(word, len(word), False)
 
 
 def _part_of_word(before: str) -> bool:
@@ -578,6 +627,31 @@ _DUE = re.compile(
 )
 
 
+def _digits(
+    ref: Reference | None, text: str, start: int, stop: int
+) -> tuple[Number, _Unit, int] | None:
+    """`text[start:stop]` 의 수가 수량이면 (값, 단위, 끝 자리), 아니면 None."""
+    after = _after_number(ref, text[stop:])
+    if times := _TIMES.match(text, start):
+        # 「2x15EA」는 「x15EA」를 단위로 남겨 막고, 단위 없는 「90x120」은 치수다
+        stop2 = times.end()
+        after = _after_number(ref, text[stop2:])
+        if after is None or after.name is None:
+            return None
+        end = stop2 + after.size
+        return number(text[start:stop].replace(",", "")), _Unit(text[stop:end], 0, False), end
+    if after is None:
+        return None
+    if _part_of_word(text[:start]):  # 「A4」는 아니고 「USB3EA」·「20kg3포」는 맞다(#321)
+        written = text[stop : stop + after.size]
+        known = after.listed or written in _WRITTEN or written.casefold() in _LATIN
+        if not (after.name and known and not written.startswith(" ")):
+            return None
+    if "." in text[start:stop] and after.name is None:  # 단위 없는 소수(「0.7」)는 규격이다
+        return None
+    return number(text[start:stop].replace(",", "")), after, stop + after.size
+
+
 def find_qtys(text: str, ref: Reference | None = None) -> list[Qty]:
     out = []
     # 전화번호의 숫자는 수량이 아니다(#229). 길이는 그대로 둔다.
@@ -585,28 +659,33 @@ def find_qtys(text: str, ref: Reference | None = None) -> list[Qty]:
     masked = _DUE.sub(lambda m: "#" * len(m[0]), masked)
     masked = _mask_item_numbers(ref, masked)  # 전화·기한을 먼저 가려야 「뒤의 수」에 안 든다
     units = ref.units if ref else {}
+    done = 0  # 앞 수량이 먹은 자리(「1천개」의 천개, 「2x15」의 15)
     for m in _qty_pattern(frozenset(units)).finditer(masked):
-        written = ""
+        if m.start() < done:
+            continue
+        unit: str | None = None
+        listed = True
         if m[1] is not None:
-            if _part_of_word(masked[: m.start(1)]):
+            if times := _TIMES.match(masked, m.start(1)):
+                done = times.end()
+            if not (found := _digits(ref, masked, m.start(1), m.end(1))):
                 continue
-            value, unit_raw = number(m[1].replace(",", "")), m[2]
-            if not unit_raw:
-                written = _written_unit(masked[m.end(1) :])
-                # 치수와 단위 없는 소수(「0.7」)는 규격이다
-                if written.casefold() in _DIMENSION or ("." in m[1] and not written):
-                    continue
-        elif m[3] is not None:
-            value, unit_raw = _native(m[3]), m[4]
+            value, after, end = found
+            unit, listed = after.name, after.listed
         else:
-            value, unit_raw = _sino(m[5]), m[6]
+            if m[2] is not None:
+                value, unit_raw = _native(m[2]), m[3]
+            else:
+                value, unit_raw = _sino(m[4]), m[5]
+            end = m.end()
+            # 단가표에 그 이름이 있으면 그 표기, 없으면 고정 목록의 이름
+            unit = units.get(unit_raw.casefold()) or UNIT_ALIAS[unit_raw]
         if not value:
             continue
-        unit, end, listed = None, m.end(), True
-        if unit_raw:  # 단가표에 그 이름이 있으면 그 표기, 없으면 고정 목록의 이름
-            unit = units.get(unit_raw.casefold()) or UNIT_ALIAS[unit_raw]
-        elif written:
-            unit, end, listed = written, m.end(1) + len(written), False
+        if half := _HALF.match(masked, end):
+            end = half.end()
+            unit, listed = f"{unit or ''}{half[0]}".strip(), False
+        done = max(done, end)
         out.append(Qty(value, unit, masked[m.start() : end].strip(), m.start(), end, listed))
     return out
 
