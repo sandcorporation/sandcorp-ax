@@ -419,12 +419,18 @@ def _keep(
     *,
     same_heads: bool = False,
     heads: dict[str, list[str]] | None = None,
+    chosen_only: bool = False,
 ) -> None:
     """고르던 값을 둔다. 잘못 고친 머리 줄 번호(`wrong_rows` 의 시트)는 두지 않는다. `same_heads` 는
     이미 둔 값의 머리 글을 그대로 쓴다(읽기가 끝난 뒤라 지금 화면의 머리 글은 이미 새것이다).
-    `heads` 는 다시 읽기 전에 떠 둔 머리 글(파일 탭은 바로 바뀐다)."""
+    `heads` 는 다시 읽기 전에 떠 둔 머리 글(파일 탭은 바로 바뀐다). `chosen_only` 면 종류를 고른 적
+    없는 시트는 두지 않는다 — 올린 뒤 오는 AI 제안을 빈 값이 덮지 않게."""
     skip = {"csrfmiddlewaretoken", "action", *(f"row_{i}" for i in wrong_rows)}
     data = {k: str(v) for k, v in request.POST.items() if k not in skip}
+    if chosen_only:
+        for _, i in _posted(data):
+            if not data.get(f"kind_{i}") and not data.get(f"was_{i}"):
+                data[f"tab_{i}"] = ""  # 어느 시트에도 얹히지 않는다
     before: Draft | None = request.session.get(_draft_key())
     if same_heads and before is not None:
         heads = before.get("heads", {})
@@ -678,6 +684,8 @@ def ledger_upload(request: HttpRequest, slug: str) -> HttpResponse:
         return _back()
     assert isinstance(request.user, User)  # member_page 가 로그인을 지킨다
     sent = request.FILES.get("file")
+    shown = sections()
+    heads = _heads(shown)  # 같은 이름의 탭이 바뀌기 전 머리 글
     try:
         if sent is None:
             raise files.FileRejected("파일을 고르세요")
@@ -685,12 +693,15 @@ def ledger_upload(request: HttpRequest, slug: str) -> HttpResponse:
         data = sent.read(files.MAX_BYTES + 1)
         done = files.upload(current_principal(request), request.user, str(sent.name), data)
     except files.FileRejected as e:
-        return _render(request, sections(), errors=[str(e)], error_title="올리지 못했습니다")
-    request.session.pop(_draft_key(), None)
+        _apply(request.POST, shown)  # 고르던 값을 둔 화면
+        return _render(request, shown, errors=[str(e)], error_title="올리지 못했습니다")
+    _keep(request, heads=heads, chosen_only=True)  # 확인하지 않은 고른 값(#333)
     line = f"{sent.name} 읽음 · 탭 {len(done.tabs)}"
     if done.skipped:
         line += f" · 도우미가 읽은 탭은 그대로: {', '.join(done.skipped)}"
     shell.notify(request, " · ".join([line, *done.copies.results]))
     if done.copies.errors:
-        return _render(request, sections(), errors=done.copies.errors, error_title=NOT_COPIED)
+        shown = sections()
+        _restore(request, shown, bool(_reading()))
+        return _render(request, shown, errors=done.copies.errors, error_title=NOT_COPIED)
     return _back()

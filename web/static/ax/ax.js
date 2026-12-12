@@ -213,6 +213,7 @@ let ledgerPolling = false;
 async function ledgerRefresh(form) {
   const body = new FormData(form);
   body.set("action", "keep");
+  body.delete("file"); // 고르던 값만 — 아직 안 올린 파일은 보내지 않는다
   const response = await fetch(window.location.href, { method: "POST", body });
   if (!response.ok) return;
   const page = new DOMParser().parseFromString(await response.text(), "text/html");
