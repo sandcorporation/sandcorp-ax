@@ -1,0 +1,45 @@
+"""무엇이 수량이고 무엇이 단위인가(#313·#314·#315) — 두 단가표 예. DB·네트워크 없음."""
+
+from __future__ import annotations
+
+import pytest
+
+from orders import parser as P
+
+PRICE_LISTS = {
+    "agri": [
+        {"code": "S1", "name": "상토", "spec": "50L", "unit": "포"},
+        {"code": "N1", "name": "비료", "spec": "20kg", "unit": "포"},
+        {"code": "F1", "name": "들찬 복합비료 21-17-17", "spec": "20kg", "unit": "포"},
+    ],
+    "office": [
+        {"code": "P1", "name": "복사지", "spec": "80g", "unit": "박스"},
+        {"code": "W1", "name": "생수", "spec": "500ml", "unit": "병"},
+        {"code": "B1", "name": "볼펜", "spec": "", "unit": "EA"},
+    ],
+}
+
+CASES = [
+    # 소수는 한 수(#313)
+    ("agri", "상토 0.5포", [("S1", 0.5, "포")]),
+    ("agri", "상토 1.5포", [("S1", 1.5, "포")]),
+    ("office", "복사지 0.5박스", [("P1", 0.5, "박스")]),
+    # 단위 없는 소수·길이 치수는 규격이다
+    ("office", "볼펜 0.7 10EA", [("B1", 10, "EA")]),
+    ("office", "볼펜 0.5mm 10EA", [("B1", 10, "EA")]),
+    ("agri", "상토 1.5", [("S1", None, None)]),
+    # 그대로여야 하는 것
+    ("agri", "들찬 복합비료 21-17-17 3포", [("F1", 3, "포")]),
+    ("office", "생수 500ml 20병", [("W1", 20, "병")]),
+    ("office", "볼펜 1,000EA", [("B1", 1000, "EA")]),
+]
+
+
+@pytest.mark.parametrize(("who", "text", "expected"), CASES, ids=[c[1] for c in CASES])
+def test_quantity_and_unit(who: str, text: str, expected: list[tuple[object, ...]]) -> None:
+    ref = P.reference_from_dict({"products": PRICE_LISTS[who]})
+    found = [
+        (line.code, line.qty, line.unit if line.qty is not None else None)
+        for line in P.build_lines(ref, text)
+    ]
+    assert found == expected

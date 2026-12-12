@@ -419,6 +419,9 @@ UNIT_ALIAS = {
 _TENS = "열|스물|스무|서른|마흔|쉰|예순|일흔|여든|아흔"
 _ONES = "다섯|여섯|일곱|여덟|아홉|하나|한|두|둘|세|셋|석|네|넷|넉"
 _UNITS = "포대|포|묶음|개|단|롤|병|봉지|봉|박스|상자|통"
+# 숫자 하나(자릿수 쉼표·소수 포함). 수량 찾기와 줄 나누기가 같은 것을 한 수로 본다(#293·#313).
+_NUMBER = r"\d+(?:,\d{3}(?!\d))*(?:\.\d+)?"
+_DIMENSION = ("mm", "cm", "um")  # 길이 치수 — 단가표가 그 단위로 팔지 않으면 규격이다
 # 숫자에 붙은 글 중 단위가 아닌 것: 조사·말끝(떼고 본다), 부탁 말, 때·차례·돈·자리 말.
 _ENDINGS = re.compile(
     r"(?:(?<!송)이|이랑|랑|이요|요|이나|나|으로|(?<!키)로|까지|부터|정도|쯤|씩|만|더|도|은|는|가|을|를|"
@@ -444,7 +447,7 @@ def _qty_pattern(tenant_units: frozenset[str]) -> re.Pattern[str]:
         for u in words
     )
     return re.compile(
-        rf"(\d[\d,]*)\s?({units})?(?![\d])(?!\s?(?:번지|번길))"  # 「1번지」는 주소
+        rf"({_NUMBER})\s?({units})?(?!\d|\.\d)(?!\s?(?:번지|번길))"  # 「1번지」는 주소
         rf"|(?<![가-힣])((?:{_TENS})(?:{_ONES})?|(?:{_ONES}))\s?({units})"
         rf"|(?<![가-힣])([일이삼사오육칠팔구십백천]+)\s?({_UNITS})"
     )
@@ -452,7 +455,7 @@ def _qty_pattern(tenant_units: frozenset[str]) -> re.Pattern[str]:
 
 @dataclass(frozen=True)
 class Qty:
-    value: int
+    value: Number
     unit: str | None
     raw: str
     index: int
@@ -566,8 +569,14 @@ def find_qtys(text: str, ref: Reference | None = None) -> list[Qty]:
     masked = _mask_item_numbers(ref, masked)  # 전화·기한을 먼저 가려야 「뒤의 수」에 안 든다
     units = ref.units if ref else {}
     for m in _qty_pattern(frozenset(units)).finditer(masked):
+        written = ""
         if m[1] is not None:
-            value, unit_raw = int(m[1].replace(",", "")), m[2]
+            value, unit_raw = number(m[1].replace(",", "")), m[2]
+            if not unit_raw:
+                written = _written_unit(masked[m.end(1) :])
+                # 치수와 단위 없는 소수(「0.7」)는 규격이다
+                if written.casefold() in _DIMENSION or ("." in m[1] and not written):
+                    continue
         elif m[3] is not None:
             value, unit_raw = _native(m[3]), m[4]
         else:
@@ -577,8 +586,8 @@ def find_qtys(text: str, ref: Reference | None = None) -> list[Qty]:
         unit, end, listed = None, m.end(), True
         if unit_raw:  # 단가표에 그 이름이 있으면 그 표기, 없으면 고정 목록의 이름
             unit = units.get(unit_raw.casefold()) or UNIT_ALIAS[unit_raw]
-        elif m[1] is not None and (word := _written_unit(masked[m.end(1) :])):
-            unit, end, listed = word, m.end(1) + len(word), False
+        elif written:
+            unit, end, listed = written, m.end(1) + len(written), False
         out.append(Qty(value, unit, masked[m.start() : end].strip(), m.start(), end, listed))
     return out
 
@@ -1187,11 +1196,8 @@ def make_line(ref: Reference, raw: str, item_text: str, q: Qty | None) -> Line:
     return apply_unit(ref, line)
 
 
-# 줄 나누기. 자릿수 쉼표(「1,000」)와 숫자 사이의 점(「0.5」)은 나눔표가 아니다(#293).
-_PIECES = re.compile(
-    r"[\n;·]|그리고|(?<!\S)하고(?!\S)"
-    r"|(?<!\d),|,(?!\d{3}(?!\d))|(?<!\d)\.|\.(?!\d)"
-)
+# 줄 나누기. 수를 먼저 통째로 집어 그 안의 쉼표·점(「1,000」「0.5」)은 나눔표가 되지 않는다(#293).
+_PIECES = re.compile(rf"({_NUMBER})|[\n;·,.]|그리고|(?<!\S)하고(?!\S)")
 
 
 def build_lines(ref: Reference, text: str) -> list[Line]:
@@ -1202,7 +1208,7 @@ def build_lines(ref: Reference, text: str) -> list[Line]:
         lambda m: m[0].replace(".", "-"), src
     )  # 같은 길이 — 줄 원문은 src 에서 되찾는다
     spans, start = [], 0
-    for sep in [*_PIECES.finditer(body), None]:
+    for sep in [*(m for m in _PIECES.finditer(body) if not m[1]), None]:
         end = sep.start() if sep else len(body)
         piece = body[start:end]
         if piece.strip():
