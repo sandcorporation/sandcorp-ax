@@ -149,3 +149,20 @@ def test_price_keeps_update_only_on_open_change_write(two_tenants: tuple[Seat, S
     (line,) = job.payload["lines"]
     assert line["update_only"] is True
     assert line["cells"]["price"] == 9000
+
+
+def _price_rows(page: str) -> list[tuple[str, str]]:
+    """단가 확인 줄마다 (줄 글, 단가 칸 태그)."""
+    rows = page.split('aria-label="단가 빈 주문">', 1)[1].split("</ul>", 1)[0].split("</li>")[:-1]
+    return [(row, row.split('name="price"', 1)[1].split(">", 1)[0]) for row in rows]
+
+
+def test_price_rows_show_the_list_price_and_prefill_it(two_tenants: tuple[Seat, Seat]) -> None:
+    """단가표에 있는 품목은 참고 단가가 보이고 칸이 미리 찬다. 없는 품목은 빈 칸(#316)."""
+    a, _ = two_tenants
+    _load_orders(a)
+    _sheet(a, ("XL1", SHEET_ROW), ("XL2", SHEET_ROW | {"code": "ZZ9"}))
+
+    (listed, box), (unlisted, blank) = _price_rows(a.client.get(a.url("prices/")).content.decode())
+    assert '단가(참고) <span class="ax-mono">5500</span>원' in listed and 'value="5500"' in box
+    assert "단가(참고)" not in unlisted and "value=" not in blank

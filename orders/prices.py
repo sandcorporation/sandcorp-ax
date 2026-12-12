@@ -34,6 +34,7 @@ class Item:
     qty: str
     sending: int | None  # 엑셀로 보내는 중인 단가
     origin: str
+    list_price: int | None  # 단가표의 참고 단가
 
 
 def pending_jobs() -> list[Job]:
@@ -110,6 +111,7 @@ def items() -> list[Item]:
             qty=f"{parser.number(r.qty)}{r.unit or ''}",
             sending=sent.get(r.id),
             origin=parser.row_origin(r),
+            list_price=product.price if (product := ref.product(r.code)) else None,
         )
         for r in rows
     ]
