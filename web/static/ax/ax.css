@@ -106,7 +106,9 @@ textarea.sc-input{min-height:4.5rem;resize:vertical;line-height:1.5}
 .ax-ok-hint:empty{display:none}
 .ax-kbd{display:none}
 @media (pointer:fine){form:has(input:focus) .ax-kbd{display:inline}}
-.ax-kbd{font-family:var(--font-mono);font-size:0.6875rem;font-weight:500;padding:0 5px;border:1px solid currentColor;border-radius:var(--radius);line-height:1.5;opacity:0.75}
+/* 단추 흐름 밖의 배지 — 초점에 따라 켜지고 꺼져도 단추 줄이 밀리지 않는다(#299). */
+.ax-actions .sc-btn:has(.ax-kbd){position:relative}
+.ax-kbd{position:absolute;top:-0.5rem;right:-0.25rem;pointer-events:none;background:var(--color-canvas);color:var(--color-ink);font-family:var(--font-mono);font-size:0.6875rem;font-weight:500;padding:0 5px;border:1px solid currentColor;border-radius:var(--radius);line-height:1.5;opacity:0.75}
 
 /* 쓰기 상태 행 */
 .sc-list>li.ax-wrow{display:flex;flex-direction:column;align-items:stretch;gap:6px;padding:var(--space-3) var(--space-3)}
