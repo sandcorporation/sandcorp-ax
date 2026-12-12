@@ -343,6 +343,28 @@ def test_a_dropped_line_survives_a_blocked_confirm() -> None:
     assert door in who.client.get(who.url(f"dispatch/?day={day}")).content.decode()
 
 
+@pytest.mark.parametrize("typed", ["경비실에 맡기세요", "뒷문에 놔 주세요"])
+def test_a_note_typed_on_a_change_reaches_excel_and_dispatch(typed: str) -> None:
+    first = "뒷문에 놔 주세요"
+    kept = first if typed == first else f"{first} / {typed}"  # 적힌 말은 되풀이하지 않는다
+    who = seat("alpha")
+    with with_tenant(who.tenant):
+        reference.replace(json.loads(DATA.read_text()))
+    ref = _order(who, "[편옥자] [오전 9:00] 석회고토 3포", note=first)
+    message = _paste(who, "[편옥자] [오전 9:10] 석회고토 3포 말고 4포", timedelta(minutes=1))
+    _confirm(who, message, timedelta(minutes=2), note=typed)
+
+    row = _by_id(_download(who), "비고")
+    [note] = row
+    assert note.startswith(f"{kept} / 변경(") and note.endswith("3포 → 4포")
+    with with_tenant(who.tenant):
+        job = Write.objects.select_related("job").get(message=message).job
+        day = OrderLine.objects.get(ref=ref).delivery_on
+    assert job is not None
+    assert job.payload["lines"][0]["cells"]["note"] == note
+    assert kept in who.client.get(who.url(f"dispatch/?day={day}")).content.decode()
+
+
 def test_order_tab_without_an_id_column_gets_one_after_the_mapped_columns() -> None:
     """둘째 사용 예(사무용품): 주문 탭에 코드 열이 없고 코드가 숫자다."""
     admin = _filed(OFFICE_BOOK, OFFICE_MAP)
