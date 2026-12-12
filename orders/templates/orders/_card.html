@@ -82,6 +82,7 @@
 {% for r in dups %}<label class="ax-check"><input type="checkbox" name="dup-{{ i }}" value="{{ r.id }}"{% if r.id in line.dup_ok %} checked{% endif %}{% if "dup" in miss %} aria-invalid="true"{% endif %}><span><strong title="같은 주문이 장부에 이미 있어도 이 건을 한 줄 더 넣습니다">장부에 같은 주문 · 따로 넣기</strong> — {{ r.summary }} ({{ r.origin }})</span></label>{% endfor %}
 {% endif %}{% endwith %}
 {% if d.lines|length > 1 %}<label class="ax-check"><input type="checkbox" name="drop-{{ i }}" value="1"><span>{{ forloop.counter }}줄 빼기</span></label>{% endif %}
+{% if card.extra.at %}<input type="hidden" name="at-{{ i }}" value="{{ card.extra.at|get:i }}">{% endif %}
 </div>
 {% endwith %}{% endfor %}
 </fieldset>

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -306,6 +307,40 @@ def test_a_request_without_an_item_reaches_the_note_everywhere(edited: str | Non
     assert job.payload["lines"][0]["cells"]["note"] == note
     day = line.delivery_on
     assert note in who.client.get(who.url(f"dispatch/?day={day}")).content.decode()
+
+
+def test_a_dropped_line_survives_a_blocked_confirm() -> None:
+    door = "공동현관 비밀번호 1234 누르고 들어오세요"
+    who = seat("alpha")
+    with with_tenant(who.tenant):
+        reference.replace(json.loads(DATA.read_text()))
+    message = _paste(who, f"[편옥자] [오전 9:00] 석회고토 3포\n{door}\n석회고토")
+    with with_tenant(who.tenant):
+        data = dict(flows.of(message).confirm_form(message).lists())
+    url = who.url(f"m/{message.pk}/")
+    blocked = who.client.post(url, data | {"drop-1": "1"})  # 셋째 줄은 수량이 비어 막힌다
+    assert blocked.status_code == 400
+    card = blocked.content.decode()
+    # 막힌 화면이 다시 보내는 값: 남은 두 줄, 원래 줄 번호와 옮겨 적은 비고
+    again = {k: v for k, v in data.items() if not k.endswith(("-0", "-1", "-2"))} | {"lines": "2"}
+    for i, src in enumerate((0, 2)):
+        again |= {f"{key}-{i}": data[f"{key}-{src}"] for key in ("code", "qty", "unit")}
+    again |= {k: v for k, v in re.findall(r'name="(at-\d)" value="(\d)"', card)}
+    again |= {"qty-1": "2", "unit-1": "포"}
+    again["note"] = re.findall(r'name="note" class="sc-input" value="([^"]*)"', card)[0]
+    with use_clock(FixedClock(T0 + timedelta(seconds=40))):
+        assert who.client.post(url, again).status_code == 303
+
+    head, *rows = _download(who)
+    named = [dict(zip(head, row, strict=True)) for row in rows]
+    lines = [(r["받은 품목 글"], r["비고"]) for r in named]
+    assert sorted(lines) == [("석회고토", door), ("석회고토 3포", door)]
+    with with_tenant(who.tenant):
+        job = Write.objects.select_related("job").get(message=message).job
+        day = OrderLine.objects.filter(message=message)[0].delivery_on
+    assert job is not None
+    assert [x["cells"]["note"] for x in job.payload["lines"]] == [door, door]
+    assert door in who.client.get(who.url(f"dispatch/?day={day}")).content.decode()
 
 
 def test_order_tab_without_an_id_column_gets_one_after_the_mapped_columns() -> None:

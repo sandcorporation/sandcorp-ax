@@ -777,14 +777,51 @@ def extract_note(text: str) -> str:
     return ", ".join(h[0] for h in hits)
 
 
-# 이름을 빼고 이것만 남는 줄은 인사·서명이라 비고에 옮기지 않는다
-_GREETING = re.compile(
-    r"(?<![가-힣])(?:안녕(?:하세요|하십니까|하셨어요)|(?:감사|고맙)(?:합니다|해요|드립니다|드려요|습니다)|"
-    r"수고(?:하세요|하십니다|많으세요|많으십니다|하셨습니다)|"
-    r"(?:잘\s?)?부탁(?:드립니다|드려요|드릴게요|해요|합니다)|(?:주문|연락)(?:합니다|드립니다|드려요)|"
-    r"보내\s?주세요|좋은\s?(?:하루|주말)\s?(?:되세요|보내세요)|(?:사장|담당자|실장|과장|대리)님|"
-    r"입니다|드림|올림|님|네|넵)(?![가-힣])"
+# 인사·맺음말·서명(#367). 한 줄이 이름과 아래 말·기호로만 되면 비고에 옮기지 않는다.
+# 뜻이 남는 말(「전화」「연락」 한 낱말, 「더」)은 넣지 않는다.
+_SMALL_TALK = (
+    r"안녕히\s?(?:계세요|계십시오|가세요)|안녕(?:하세요|하십니까|하셨어요)?|알겠습니다",
+    r"(?:감사|고맙)(?:합니다|해요|드립니다|드려요|습니다)",
+    r"(?:수고|고생)\s?(?:많(?:으세요|으십니다|으셨습니다|으셨어요)|"
+    r"(?:하)?(?:세요|셔요|십니다|셨습니다|셨어요))",
+    r"(?:좋은|즐거운)\s?(?:하루|주말|아침|저녁|오후|한\s?주)"
+    r"(?:\s?(?:되세요|보내세요|되십시오)|입니다)?",
+    r"(?:잘\s?)?부탁(?:드립니다|드려요|드릴게요|해요|합니다|드림)?",
+    r"(?:주문|발주)(?:합니다|해요|드립니다|드려요|이요|요|입니다|할게요|드릴게요)?",
+    r"연락(?:드립니다|드려요|합니다)|보내\s?(?:주세요|주십시오)",
+    r"확인|배송|항상|늘|아래(?:와\s?같이)?|다음과\s?같이|이상|좀",
+    r"(?:사장|담당자|실장|과장|대리|부장|차장|팀장|사원|주임|이사|대표|점장|소장|원장)(?:님)?",
+    r"입니다|드림|올림|배상|님|네|넵|예",
 )
+# 말 하나씩 되짚지 않고 먹는다 — 긴 줄에서 조합이 터지지 않게
+_ONLY_SMALL_TALK = re.compile(rf"(?>{'|'.join(_SMALL_TALK)}|[^0-9A-Za-z가-힣])*+")
+# 서명의 전화·메일·누리집. 앞에 붙은 이름표까지
+_CONTACT = re.compile(
+    r"(?:(?<![가-힣A-Za-z])(?:tel|mobile|phone|h\.?p|fax|e-?mail|[tfm]|전화|휴대폰|핸드폰|연락처|"
+    r"팩스|이메일|홈페이지)\s*[.:)]?\s*)?"
+    r"(?:(?:https?://|www\.)\S+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+|(?<!\d)0\d{1,2}[\s.)-]?\d{3,4}"
+    r"[\s.-]?\d{4}(?!\d))",
+    re.IGNORECASE,
+)
+# 메신저가 글 대신 남기는 줄
+_PLACEHOLDER = re.compile(r"이모티콘|동영상|음성메시지|사진(?:\s?\d+장)?|삭제된 메시지입니다\.?")
+
+
+def _small_talk(line: str, names: Sequence[str]) -> bool:
+    if _PLACEHOLDER.fullmatch(line):
+        return True
+    rest = _CONTACT.sub(" ", line)
+    for name in sorted(filter(None, names), key=len, reverse=True):
+        rest = rest.replace(name, " ")
+    return bool(_ONLY_SMALL_TALK.fullmatch(rest))
+
+
+def _party_names(ref: Reference, sender: str, text: str, code: str | None) -> list[str]:
+    """서명에 쓸 만한 이름: 보낸 사람·글 안 거래처·고른 거래처와 그 담당자."""
+    buyer = ref.customer(code)
+    names = [sender, *(c.base for c in names_in(ref, text))]
+    names += [c.contact for c in ref.customers if c.contact in text]
+    return names + ([buyer.name, buyer.base, buyer.contact] if buyer else [])
 
 
 def order_note(ref: Reference, text: str, names: Sequence[str]) -> str:
@@ -795,13 +832,23 @@ def order_note(ref: Reference, text: str, names: Sequence[str]) -> str:
         # 흐린 말(「비닐」)만 걸린 줄은 부탁일 수 있어 품목 줄로 치지 않는다
         if find_qtys(line, ref) or find_aliases(ref, line):
             used.append(line)
-            continue
-        rest = line
-        for name in sorted(filter(None, names), key=len, reverse=True):
-            rest = rest.replace(name, " ")
-        if re.search(r"[가-힣A-Za-z0-9]", _GREETING.sub(" ", rest)):
+        elif not _small_talk(line, names):
             asked.append(line)
     return " / ".join(filter(None, [extract_note("\n".join(used)), *asked]))
+
+
+def keep_dropped(ref: Reference, draft: Draft, dropped: Sequence[Line], seen: str) -> None:
+    """사람이 뺀 줄의 원문은 비고에 옮긴다 — 품목으로 확인하지 않은 글이 사라지지 않게(#367).
+
+    남는 줄의 「받은 품목 글」에 든 것은 두 번 적지 않는다. `seen` 은 비고 칸에 이미 보여 준 글이라
+    거기 있던 말을 사람이 지웠으면 다시 넣지 않는다.
+    """
+    kept = {line.line_text for line in draft.lines}
+    known = {*seen.split(" / "), *draft.note.split(" / ")}
+    names = _party_names(ref, draft.sender, draft.text, draft.customer.code)
+    texts = dict.fromkeys(line.line_text or line.raw for line in dropped)
+    moved = [t for t in texts if t not in kept | known and not _small_talk(t, names)]
+    draft.note = " / ".join(filter(None, [draft.note, *moved]))
 
 
 def delivery_from(text: str, base: str) -> tuple[str, str]:
@@ -1657,9 +1704,7 @@ def parse(
     if kind == "order":
         draft.lines = build_lines(ref, body_text)
         draft.delivery_date, draft.date_flag = delivery_from(body_text, day)
-        buyer = ref.customer(draft.customer.code)
-        names = [who, *(c.base for c in names_in(ref, body_text))]
-        names += [buyer.name, buyer.base, buyer.contact] if buyer else []
+        names = _party_names(ref, who, body_text, draft.customer.code)
         draft.note = order_note(ref, body_text, names)
     elif kind == "change":
         q = qtys[-1] if qtys else None

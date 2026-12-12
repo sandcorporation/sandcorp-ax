@@ -45,3 +45,63 @@ def test_requests_on_lines_without_an_item_prefill_the_note(
 ) -> None:
     draft = P.parse(ref, text, today="2026-04-20")
     assert (draft.kind, draft.note) == ("order", note)
+
+
+# 인사·맺음말·서명만 있는 줄 44개
+SMALL_TALK = (  # noqa: SIM905
+    "주문 부탁드립니다|확인 부탁드립니다|배송 부탁드립니다|발주합니다|주문이요|주문할게요|"
+    "발주 부탁드려요|주문드립니다|아래와 같이 주문합니다|잘 부탁드립니다|항상 감사합니다|"
+    "늘 감사합니다|감사드립니다|고맙습니다~|수고 많으십니다|수고하세요|수고 많으셨습니다|"
+    "고생하세요|고생 많으십니다|좋은 하루 되십시오|좋은 하루 되세요|즐거운 주말|"
+    "좋은 주말 보내세요|안녕하세요^^|안녕하십니까|안녕히 계세요|네 알겠습니다|"
+    "가나상회 김하나 과장입니다|김하나 드림|담당자님 안녕하세요|사장님 늘 감사합니다|이상입니다|"
+    "이모티콘|삭제된 메시지입니다.|동영상|사진 3장|Mobile 010-0000-0000|Tel. 02-000-0000|"
+    "010-0000-0000|E-mail: hana@example.com|hana@example.com|www.example.com|"
+    "홈페이지 https://example.com|T. 02-000-0000 / F. 02-000-0001"
+).split("|")
+
+ASKED = [
+    "010-0000-0000으로 전화 주세요",
+    "받는 사람 홍길동 010-0000-0000",
+    "빨리 부탁드려요",
+    "연락 부탁드립니다",
+    "전화 부탁드려요",
+    "오늘 배송 부탁드려요",
+    "이사 갑니다",
+    "늘 오던 뒷문으로 오세요",
+]
+
+
+def test_small_talk_lines_stay_out_of_the_note() -> None:
+    assert len(SMALL_TALK) == 44
+    notes = {
+        line: P.parse(OFFICE, f"복사지 3박스\n{line}", today="2026-04-20").note
+        for line in SMALL_TALK
+    }
+    assert {line: note for line, note in notes.items() if note} == {}
+
+
+@pytest.mark.parametrize("line", ASKED)
+def test_a_line_that_says_something_stays_in_the_note(line: str) -> None:
+    assert line in P.parse(OFFICE, f"복사지 3박스\n{line}", today="2026-04-20").note
+
+
+DROPPED = [
+    (REF, "석회고토 3포", "101동 1203호 문 앞에 놔 주세요"),
+    (REF, "석회고토 3포", "공동현관 비밀번호 1234 누르고 들어오세요"),
+    (REF, "석회고토 3포", "석회고토는 비 안 맞게 창고 안쪽에 넣어 주세요"),
+    (REF, "석회고토 3포", "경비실에 1포만 두고 나머지는 하우스 안에 넣어 주세요"),
+    (REF, "석회고토 3포", "5톤 차는 못 들어와요"),
+    (REF, "석회고토 3포", "개 2마리 있으니 조심하세요"),
+    (OFFICE, "복사지 3박스", "세금계산서 2부 같이 넣어 주세요"),
+    (OFFICE, "복사지 3박스", "복사지는 3층 총무팀, 전화 먼저 주세요"),
+]
+
+
+@pytest.mark.parametrize(("ref", "first", "line"), DROPPED)
+def test_a_dropped_line_moves_to_the_note(ref: P.Reference, first: str, line: str) -> None:
+    draft = P.parse(ref, f"{first}\n{line}", today="2026-04-20")
+    dropped = [x for x in draft.lines if x.line_text == line]
+    draft.lines = [x for x in draft.lines if x.line_text != line]
+    P.keep_dropped(ref, draft, dropped, draft.note)
+    assert dropped and line in draft.note
