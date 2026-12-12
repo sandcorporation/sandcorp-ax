@@ -7,10 +7,12 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import Locator, Page, expect
 from pytest_django.live_server_helper import LiveServer
+from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import seat
 from connector import headers
+from connector.models import Helper
 from connector.testing import bind_all
 from intake.tests.test_ledger_upload import send, xlsx
 
@@ -77,6 +79,7 @@ def test_refresh_buttons_keep_choices_not_yet_confirmed(
     who = seat("alpha", role="admin")
     send(who, "거래처.csv", "업체코드,상호\n1001,문구점\n".encode())
     with with_tenant(who.tenant):
+        Helper.objects.create(client_id="helper", seen_at=now())
         headers.request()  # 읽기가 대기 중이라 「다시 보기」가 보인다
     page.context.add_cookies(
         [{"name": "sessionid", "value": who.client.cookies["sessionid"].value,
