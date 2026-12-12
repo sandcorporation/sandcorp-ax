@@ -31,6 +31,17 @@ document.addEventListener("click", (event) => {
   select.focus();
 });
 
+// 품목을 바꾸면 그 줄의 단가(참고)를 단가표 값으로 바꾼다.
+document.addEventListener("change", (event) => {
+  const select = event.target;
+  if (!(select instanceof HTMLSelectElement) || !select.name.startsWith("code-")) return;
+  const out = select.closest(".ax-line")?.querySelector("[data-list-price]");
+  if (!out) return;
+  const price = [...select.options].find((o) => o.value === select.value && o.dataset.price)?.dataset.price;
+  out.textContent = price || "없음";
+  out.parentElement.className = price ? "ax-muted" : "sc-tone-warning";
+});
+
 // 거래처를 고르면 「기존 주문」 후보를 그 거래처의 것으로 바로 바꾼다(고르기 전엔 거래처 후보들).
 document.addEventListener("change", (event) => {
   const input = event.target;
