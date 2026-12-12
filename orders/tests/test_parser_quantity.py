@@ -28,6 +28,18 @@ CASES = [
     ("office", "볼펜 0.7 10EA", [("B1", 10, "EA")]),
     ("office", "볼펜 0.5mm 10EA", [("B1", 10, "EA")]),
     ("agri", "상토 1.5", [("S1", None, None)]),
+    # 숫자 뒤 부탁 말은 단위가 아니다(#314)
+    ("agri", "상토 10해주세요", [("S1", 10, "포")]),
+    ("agri", "상토 10줘", [("S1", 10, "포")]),
+    ("agri", "상토 10드려요", [("S1", 10, "포")]),
+    ("agri", "상토 10부탁해요", [("S1", 10, "포")]),
+    ("agri", "상토 10해주세요 비료 5포", [("S1", 10, "포"), ("N1", 5, "포")]),
+    # 적은 단위는 남긴다
+    ("agri", "상토 2톤", [("S1", 2, "톤")]),
+    ("agri", "상토 40kg", [("S1", 40, "kg")]),
+    ("office", "볼펜 2다스", [("B1", 2, "다스")]),
+    ("office", "볼펜 2다스만 보내주세요", [("B1", 2, "다스")]),
+    ("office", "볼펜 2톤주세요", [("B1", 2, "톤")]),
     # 그대로여야 하는 것
     ("agri", "들찬 복합비료 21-17-17 3포", [("F1", 3, "포")]),
     ("office", "생수 500ml 20병", [("W1", 20, "병")]),
@@ -43,3 +55,9 @@ def test_quantity_and_unit(who: str, text: str, expected: list[tuple[object, ...
         for line in P.build_lines(ref, text)
     ]
     assert found == expected
+
+
+@pytest.mark.parametrize("ask", ["해주세요", " 주세요", "줘", " 부탁드려요"])
+def test_request_words_do_not_name_the_next_item(ask: str) -> None:
+    ref = P.reference_from_dict({"products": PRICE_LISTS["agri"]})
+    assert [line.item for line in P.build_lines(ref, f"상토 10{ask} 비료 5포")] == ["상토", "비료"]
