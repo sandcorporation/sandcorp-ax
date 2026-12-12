@@ -87,19 +87,22 @@ def edits(post: QueryDict) -> services.Edits:
 
 
 def card_edits(message: Message, post: QueryDict) -> services.Edits:
-    """카드 폼의 `edits`. 화면을 연 뒤 거래처만 맞춰졌고(`draft-customer`) 사람이 거래처 칸을
-    건드리지 않았으면, 나머지 고친 값은 지금 거래처에 얹는다(#385)."""
+    """카드 폼의 `edits` — 모든 카드 단추가 거래처 칸을 여기서 읽는다(#398).
+
+    거래처 칸이 안 왔거나(거래처를 기다리는 화면은 칸이 없다), 화면을 연 뒤 거래처만 맞춰졌고
+    (`draft-customer`) 사람이 그 칸을 건드리지 않았으면 지금 거래처에 나머지를 얹는다(#385).
+    그 밖의 빈 칸은 사람이 비운 것이다."""
     change = edits(post)
     seen = post.get("draft-customer")
     now = message.customer_code
-    if seen is None or seen == now or (change.customer or "") != seen:
+    sent = "customer" in post or "customer_other" in post
+    if sent and (seen is None or seen == now or (change.customer or "") != seen):
+        return change
+    change = replace(change, customer=now or None)
+    if seen is None or seen == now:
         return change
     shown = {x["id"] for x in message.draft.get("links", [])}  # 옛 거래처의 주문은 잇지 않는다
-    return replace(
-        change,
-        customer=now or None,
-        selected_links=[x for x in change.selected_links if x in shown],
-    )
+    return replace(change, selected_links=[x for x in change.selected_links if x in shown])
 
 
 def _md(ymd: str) -> str:
@@ -386,11 +389,7 @@ class OrderFlow(flows.Flow):
         if action not in ("add_line", "keep"):
             return False
         change = card_edits(message, post)
-        draft = services.current_draft(message)
-        if action == "keep":
-            # 거래처를 기다리는 화면은 빈 거래처를 싣는다 — 고른 거래처를 덮지 않는다
-            change = replace(change, customer=change.customer or draft.customer.code)
-        draft = services.apply_edits(draft, change)
+        draft = services.apply_edits(services.current_draft(message), change)
         if action == "add_line" and len(draft.lines) < MAX_LINES:
             draft.lines.append(parser.Line())
         hints = message.ai.get("lines") if isinstance(message.ai, dict) else None

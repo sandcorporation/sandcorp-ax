@@ -3,7 +3,7 @@
 <label class="sc-field-label" for="{{ m.id }}-kind">처리</label>
 <select id="{{ m.id }}-kind" name="kind" class="sc-select">{% for k, label in kinds.items %}<option value="{{ k }}"{% if k == d.kind %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
 </div>
-{% if card.extra.customer and d.kind == "order" %}<input type="hidden" name="customer" value="">
+{% if card.extra.customer and d.kind == "order" %}
 {% elif not card.extra.customer_options %}<div class="sc-field">
 <label class="sc-field-label" for="{{ m.id }}-customer">거래처 <span class="ax-req" aria-hidden="true">*</span></label>
 <select id="{{ m.id }}-customer" name="customer" class="sc-select"{% if "customer" in card.missing %} aria-invalid="true"{% endif %}{% if d.customer.reason %} aria-describedby="{{ m.id }}-customer-why"{% endif %}>

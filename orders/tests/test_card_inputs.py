@@ -1,11 +1,13 @@
-"""확인 카드가 보낸 값 읽기: 숫자가 아닌 수량(#397)."""
+"""확인 카드가 보낸 값 읽기: 숫자가 아닌 수량(#397), 사람이 비운 거래처(#398)."""
 
 import pytest
+from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat
 from intake.models import Message
 from orders import flow
 from orders.tests.test_customers import (
+    HEAD,
     PHONED,
     _card,
     _fresh,
@@ -112,3 +114,39 @@ def test_a_blocked_confirm_shows_an_empty_quantity(two_tenants: tuple[Seat, Seat
     assert "1줄 수량" in page
     assert 'value="nan"' not in page and 'value=""' in _tag(page, f"{m.pk}-qty-0")
     assert _state(a, m) == "pending"
+
+
+# ── 거래처 칸 (#398) ─────────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("action", ["hold", "add_line"])
+def test_a_cleared_customer_stays_cleared(two_tenants: tuple[Seat, Seat], action: str) -> None:
+    a, _ = two_tenants
+    _load(a)
+    m, form = _one(a)
+    cleared = {k: v for k, v in form.items() if k not in ("customer", "customer_other")}
+
+    assert _press(a, m, cleared | {"customer": ""}, action).status_code == 303
+
+    assert _fresh(a, m).draft["customer"]["code"] is None
+    assert _card(a, m).get("customer", "") == ""
+    confirm = _press(a, m, _card(a, m), "confirm")
+    assert confirm.status_code == 400 and "거래처" in confirm.content.decode()
+    with with_tenant(a.tenant):
+        assert Message.objects.get(pk=m.pk).customer_code == ""
+
+
+def test_a_hidden_customer_box_keeps_the_customer_matched_meanwhile(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    a, _ = two_tenants
+    _load(a)
+    _paste(a, PHONED)
+    first, second = _paste(a, HEAD + "[길동농장] [오전 9:05] 상토 5포 010-0000-1007")
+    form = _card(a, second) | {"note": NOTE}  # 거래처를 기다리는 화면
+    assert _step(a, first, "same", candidate="C007", **_card(a, first)).status_code == 303
+
+    assert _press(a, second, form, "hold").status_code == 303
+
+    draft = _fresh(a, second).draft
+    assert (draft["customer"]["code"], draft["note"], _state(a, second)) == ("C007", NOTE, "held")
