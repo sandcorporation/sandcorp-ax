@@ -47,6 +47,25 @@ def customer(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
         request.ax_customer = form  # type: ignore[attr-defined]
         return intake_views.page_at(request, message_id, status)
 
+    def keep() -> None:
+        """화면의 주문 칸도 함께 왔다(ax.js) — 거래처를 맞추기 전에 남긴다(#378).
+        제안을 잠근 채, 그 단계를 아직 할 수 있을 때만 부른다(#381)."""
+        if "kind" not in request.POST:
+            return
+        locked = Message.objects.select_for_update().get(pk=message.pk)
+        if locked.state in Message.OPEN:
+            flow.rework(locked, request.POST, "keep")
+            card_hooks.card_changed(locked)
+
+    def retry(form: customers.Form) -> HttpResponse:
+        """고른 값만 틀렸다 — 아직 고를 수 있는 제안이면 주문 칸은 남기고 다시 그린다."""
+        with transaction.atomic():
+            customers.lock(message.pk)
+            held = customers.of(message.pk)
+            if held and held.state in (State.PROPOSED, State.DRAFT):
+                keep()
+        return refuse(form, 400)
+
     def done(text: str, url: str = back, focus: bool | str = True) -> HttpResponse:
         shell.notify(request, text, focus=focus)
         return HttpResponseRedirect(url, status=303)
@@ -59,14 +78,6 @@ def customer(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
         status = 403 if result.refusal == Refusal.FORBIDDEN else 409
         return refuse(customers.Form(head=result.reason, posted=posted), status)
 
-    # 화면의 주문 칸도 함께 왔다(ax.js) — 거래처를 맞추기 전에 남긴다(#378)
-    if "kind" in request.POST:
-        with transaction.atomic():
-            locked = Message.objects.select_for_update().get(pk=message.pk)
-            if locked.state in Message.OPEN:
-                flow.rework(locked, request.POST, "keep")
-                card_hooks.card_changed(locked)
-
     step = request.POST.get("step", "")
     unmapped = customers.unmapped_fields()  # 화면에 칸이 없는 것은 초안 값을 그대로 둔다
     values = {
@@ -78,16 +89,16 @@ def customer(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
         field = MATCH_STEPS[step]
         found = Customer.objects.filter(code=request.POST.get(field, "")).first()
         if found is None:
-            return refuse(customers.Form({field: "거래처를 고르세요"}), 400)
-        if result := customers.match(proposal.pk, found.code, by=by, scopes=scopes):
+            return retry(customers.Form({field: "거래처를 고르세요"}))
+        if result := customers.match(proposal.pk, found.code, by=by, scopes=scopes, keep=keep):
             return rejected(result, {})
         return done(f"맞춤 끝 · {found.name}({found.code})")
     if step == "new":
-        if result := customers.new(proposal.pk, by=by, scopes=scopes):
+        if result := customers.new(proposal.pk, by=by, scopes=scopes, keep=keep):
             return rejected(result, {})
         return done("등록 초안을 만들었습니다.", focus="customer")  # 폼이 접힌 화면 아래에 있다
     if step == "discard":
-        if result := customers.discard(proposal.pk, by=by, scopes=scopes):
+        if result := customers.discard(proposal.pk, by=by, scopes=scopes, keep=keep):
             return rejected(result, {})
         return done("새 거래처와 묶인 주문을 버렸습니다.", inbox)
     if step not in ("write", "later"):
@@ -100,9 +111,9 @@ def customer(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
     if proposal.state in (State.PROPOSED, State.DRAFT) and (
         errors := customers.check_fields(proposal.pk, values)
     ):
-        return refuse(customers.Form(errors, posted=values), 400)
+        return retry(customers.Form(errors, posted=values))
     send = ledger_writes.write if step == "write" else ledger_writes.register_later
-    if result := send(proposal.pk, values, by=by, scopes=scopes):
+    if result := send(proposal.pk, values, by=by, scopes=scopes, keep=keep):
         return rejected(result, values)
     if step == "write":
         return done(f"코드 {values['code']}{korean.eul(values['code'])} 장부에 쓰는 중입니다.")
