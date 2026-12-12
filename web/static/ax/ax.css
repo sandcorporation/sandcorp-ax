@@ -155,7 +155,9 @@ textarea.sc-input{min-height:4.5rem;resize:vertical;line-height:1.5}
 .ax-solo .sc-panel{width:100%;max-width:480px}
 .ax-empty{padding:var(--space-7) var(--space-4);text-align:center;border-top:1px solid var(--color-line-strong);border-bottom:1px solid var(--color-line)}
 .ax-empty p{margin-top:6px;color:var(--color-muted)}
-.ax-toast{position:sticky;bottom:0}
+/* 알림은 위에 붙는다 — 바닥의 단추 줄·아래 탭과 겹치지 않는다(#300). */
+.ax-toast{position:sticky;top:var(--space-2);bottom:auto;margin:0;flex-wrap:nowrap;justify-content:flex-start;border:1px solid var(--color-line-strong);border-radius:var(--radius)}
+.ax-toast .sc-savebar-text{flex:1;min-width:0}
 
 
 /* 링크로 쓰는 줄·메뉴 */
@@ -333,7 +335,6 @@ a.sc-chip.ax-seg-opt{text-decoration:none}
 .ax-root .ax-tabs .ax-tab[aria-current]::before{content:"";position:absolute;left:var(--space-3);right:var(--space-3);top:-1px;height:2px;background:var(--color-accent)}
 .ax-tab-count{position:absolute;top:6px;left:calc(50% + 6px);min-width:16px;padding:0 4px;border-radius:999px;background:var(--color-accent);color:var(--color-on-accent);font-size:0.6875rem;font-weight:600;line-height:16px;text-align:center}
 .sc-app-page{padding-bottom:calc(3.5rem + var(--space-5) + env(safe-area-inset-bottom))}
-.ax-toast{bottom:3.5rem}
 .ax-topbar{flex-wrap:nowrap;padding-left:var(--space-2)}
 .ax-pop-panel--org{top:3.5rem}
 }
@@ -437,7 +438,6 @@ a.sc-chip.ax-seg-opt{text-decoration:none}
 .ax-head-stats{flex:1 1 100%}
 .ax-head-stats .ax-stat{flex:1 1 0;min-width:0}
 .ax-detail .ax-actions{bottom:calc(3.5rem + env(safe-area-inset-bottom,0px))}
-.sc-app-page:has(.ax-detail .ax-actions) .ax-toast{bottom:calc(3.5rem + 4.5rem + env(safe-area-inset-bottom,0px))}
 .ax-steps{grid-template-columns:repeat(2,minmax(0,1fr))}
 .ax-step:nth-child(3){border-left:0}
 .ax-step:nth-child(n+3){border-top:1px solid var(--color-line)}

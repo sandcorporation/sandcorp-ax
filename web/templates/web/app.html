@@ -63,14 +63,15 @@
 {% if helper.seen and not helper.on %}<div role="alert" class="sc-alert ax-alert ax-alert--warning">{% include "web/_icon.html" with name="warn" %}<span><strong>연결 도우미 꺼짐.</strong> {% if helper.copy_at %}엑셀을 마지막으로 읽은 때 {{ helper.copy_at|date:"n/j H:i" }}. {% endif %}확인한 {{ flow_def.noun }}은 쓰기 대기로 남고, 연결 도우미가 켜지면 씁니다.</span></div>{% endif %}
 {% if ai_limited %}<div role="alert" class="sc-alert ax-alert ax-alert--ai">{% include "web/_icon.html" with name="info" %}<span><strong>월 AI 한도를 넘었습니다.</strong> AI 후보 없이 파서 초안만 올라옵니다. 관리자에게 메일을 보냈습니다.</span></div>{% endif %}
 </div>{% endif %}
-{% block main %}{% endblock %}
-<p class="sc-visually-hidden" aria-live="polite" data-say></p>
 {% if toast %}<div class="sc-savebar ax-toast" role="status" tabindex="-1" aria-labelledby="ax-toast-text" data-toast>
 <span class="sc-savebar-text" id="ax-toast-text">{{ toast.text }}</span>
 {% if toast.undo %}<form method="post" action="{% url 'intake:decide' slug=tenant.slug message_id=toast.undo %}" class="sc-savebar-actions">{% csrf_token %}<button type="submit" name="action" value="restore" class="sc-btn sc-btn--secondary sc-btn--sm">되살리기</button></form>{% endif %}
 {% if toast.link %}<a class="sc-btn sc-btn--secondary sc-btn--sm" href="{{ toast.link.1 }}">{{ toast.link.0 }}</a>{% endif %}
 {% if toast.reopen %}<form method="post" action="{% url 'intake:handoffs' slug=tenant.slug %}" class="sc-savebar-actions">{% csrf_token %}<input type="hidden" name="id" value="{{ toast.reopen }}"><button type="submit" name="action" value="reopen" class="sc-btn sc-btn--secondary sc-btn--sm">되돌리기</button></form>{% endif %}
+<button type="button" class="sc-icon-btn" aria-label="알림 닫기" data-close-toast>{% include "web/_icon.html" with name="close" %}</button>
 </div>{% endif %}
+{% block main %}{% endblock %}
+<p class="sc-visually-hidden" aria-live="polite" data-say></p>
 </main>
 <nav class="ax-tabs" aria-label="아래 탭">
 {% for i in nav|tab_items %}<a class="ax-tab" href="{{ i.href }}"{% if i.current or i.key == tab %} aria-current="page"{% endif %}>{% include "web/_icon.html" with name=i.icon|default:i.key %}<span class="ax-tab-label">{{ i.label }}</span>{% if i.count %}<span class="ax-tab-count" aria-hidden="true">{{ i.count }}</span><span class="sc-visually-hidden"> {{ i.count }}{{ i.unit }}</span>{% endif %}{% if i.mark_text %}<span class="sc-visually-hidden"> {{ i.mark_text }}</span>{% elif i.mark %}<span class="sc-visually-hidden"> Slack 알림 멈춤</span>{% endif %}</a>{% endfor %}

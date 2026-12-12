@@ -75,6 +75,14 @@ document.addEventListener("change", (event) => {
   if (input instanceof HTMLInputElement && input.hasAttribute("data-submit") && input.form) input.form.requestSubmit();
 });
 
+// 알림 닫기: 초점이 문서 처음으로 떨어지지 않게 본문에 둔다.
+document.addEventListener("click", (event) => {
+  const button = event.target instanceof Element && event.target.closest("[data-close-toast]");
+  if (!button) return;
+  button.closest("[data-toast]").remove();
+  document.querySelector("main").focus({ preventScroll: true });
+});
+
 // 인쇄 단추(data-print): 브라우저 인쇄 창을 연다.
 document.addEventListener("click", (event) => {
   if (event.target instanceof Element && event.target.closest("[data-print]")) window.print();
