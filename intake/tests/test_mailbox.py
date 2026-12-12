@@ -422,6 +422,7 @@ def test_alert_counts_as_mailed_when_any_permission_group_got_it(
     django_capture_on_commit_callbacks: Callable[..., Any],
 ) -> None:
     """권한 묶음별로 보내다 하나만 못 갔어도 이미 받은 사람이 다음 끊김에 또 받지 않는다."""
+    from accounts import mailing
     from intake import mailbox_alert
 
     connect(admin, fakes)
@@ -436,7 +437,7 @@ def test_alert_counts_as_mailed_when_any_permission_group_got_it(
         "_recipients",
         lambda: {"a@example.test": (True, True), "b@example.test": (False, False)},
     )
-    monkeypatch.setattr(mailbox_alert.mailing, "send", send)
+    monkeypatch.setattr(mailing, "send", send)
     with django_capture_on_commit_callbacks(execute=True):
         mailbox_alert.on_invalidated(None, line(admin), "invalid_grant")
     assert len(sent) == 2
