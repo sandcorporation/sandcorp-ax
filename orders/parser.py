@@ -349,7 +349,12 @@ def _weekday(ymd: str) -> int:
 
 
 def md(ymd: str) -> str:
-    return f"{int(ymd[5:7])}/{int(ymd[8:10])}" if ymd else ""
+    """ISO 날짜(때가 붙어도)는 「4/15」, 손으로 쓴 글(장부 배송일)은 그대로(#376)."""
+    try:
+        day = date.fromisoformat(ymd[:10])
+    except ValueError:
+        return ymd
+    return f"{day.month}/{day.day}"
 
 
 def match_customers(ref: Reference, name: str) -> list[Customer]:
@@ -804,19 +809,26 @@ _ONLY_SMALL_TALK = re.compile(rf"(?>{'|'.join(_SMALL_TALK)}|[^0-9A-Za-z가-힣])
 _CONTACT = re.compile(
     r"(?:(?<![가-힣A-Za-z])(?:tel|mobile|phone|h\.?p|fax|e-?mail|[tfm]|전화|휴대폰|핸드폰|연락처|"
     r"팩스|이메일|홈페이지)\s*[.:)]?\s*)?"
-    r"(?:(?:https?://|www\.)\S+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+|(?<!\d)0\d{1,2}[\s.)-]?\d{3,4}"
-    r"[\s.-]?\d{4}(?!\d))",
+    r"(?:(?:https?://|www\.)\S+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+|(?P<phone>(?<!\d)0\d{1,2}[\s.)-]?"
+    r"\d{3,4}[\s.-]?\d{4}(?!\d)))",
     re.IGNORECASE,
 )
 # 메신저가 글 대신 남기는 줄
 _PLACEHOLDER = re.compile(r"이모티콘|동영상|음성메시지|사진(?:\s?\d+장)?|삭제된 메시지입니다\.?")
 
 
-def _small_talk(line: str, names: Sequence[str]) -> bool:
-    """인사·맺음말·서명·자리표시뿐인 줄. 애매하면 아니라고 본다(남긴다)."""
+def _phones(text: str) -> set[str]:
+    return {re.sub(r"\D", "", m["phone"]) for m in _CONTACT.finditer(text) if m["phone"]}
+
+
+def _small_talk(line: str, names: Sequence[str], phones: set[str]) -> bool:
+    """인사·맺음말·서명·자리표시뿐인 줄. 애매하면 아니라고 본다(남긴다). `phones`=거래처 장부 번호.
+
+    장부에 없는 번호는 받는 사람 것일 수 있어 서명으로 지우지 않는다(#374).
+    """
     if _PLACEHOLDER.fullmatch(line):
         return True
-    rest = _CONTACT.sub(" ", line)
+    rest = _CONTACT.sub(lambda m: " " if _phones(m[0]) <= phones else m[0], line)
     contact = rest != line
     named = False
     for name in sorted(filter(None, names), key=len, reverse=True):
@@ -839,7 +851,7 @@ def _party_names(ref: Reference, sender: str, text: str, code: str | None) -> li
     return names + ([buyer.name, buyer.base, buyer.contact] if buyer else [])
 
 
-def order_note(ref: Reference, text: str, names: Sequence[str]) -> str:
+def order_note(ref: Reference, text: str, names: Sequence[str], phones: set[str]) -> str:
     """비고 초깃값. 품목 줄에서는 때·곳 말만 뽑고, 품목 없는 줄의 부탁은 통째로 옮긴다(#365)."""
     used: list[str] = []
     asked: list[str] = []
@@ -847,33 +859,24 @@ def order_note(ref: Reference, text: str, names: Sequence[str]) -> str:
         # 흐린 말(「비닐」)만 걸린 줄은 부탁일 수 있어 품목 줄로 치지 않는다
         if find_qtys(line, ref) or find_aliases(ref, line):
             used.append(line)
-        elif not _small_talk(line, names):
+        elif not _small_talk(line, names, phones):
             asked.append(line)
     return " / ".join(filter(None, [extract_note("\n".join(used)), *asked]))
 
 
-def keep_dropped(ref: Reference, draft: Draft, dropped: Sequence[Line], seen: str) -> None:
-    """사람이 뺀 줄의 원문은 비고에 옮긴다 — 품목으로 확인하지 않은 글이 사라지지 않게(#367).
+def keep_dropped(draft: Draft, dropped: Sequence[Line]) -> None:
+    """사람이 뺀 줄의 원문은 「뺀 줄: …」로 비고 끝에 싣는다 — 어떤 꼴이든 잃지 않는다(#374).
 
-    남는 줄의 「받은 품목 글」에 든 것은 두 번 적지 않는다. `seen` 은 비고 칸에 이미 보여 준 글이라
-    거기 있던 말을 사람이 지웠으면 다시 넣지 않는다.
+    글 줄의 다른 품목이 남으면 뺀 조각만 적는다(줄 전체는 남는 줄의 「받은 품목 글」에 있다).
     """
     kept = {line.line_text for line in draft.lines}
-    known = {*seen.split(" / "), *draft.note.split(" / ")}
-    names = _party_names(ref, draft.sender, draft.text, draft.customer.code)
-    texts = {x.line_text or x.raw: x.line_text or x.raw for x in dropped}
-    for line in dropped:
-        # 품목과 수량이 읽힌 조각은 싣지 않는다(품목이 두 번 실린다, #370).
-        # 같은 글 줄의 나머지 말은 남긴다
-        if (line.code or line.item_cands) and line.qty_raw is not None:
-            source = line.line_text or line.raw
-            texts[source] = texts[source].replace(line.raw, "", 1).strip(" ,.")
-    moved = [
-        rest
-        for source, rest in texts.items()
-        if rest and source not in kept and rest not in known and not _small_talk(rest, names)
-    ]
-    draft.note = " / ".join(filter(None, [draft.note, *moved]))
+    texts = dict.fromkeys(
+        line.raw if line.line_text in kept else line.line_text or line.raw for line in dropped
+    )
+    for text in filter(None, texts):
+        moved = f"뺀 줄: {text}"
+        if f" / {moved} / " not in f" / {draft.note} / ":
+            draft.note = " / ".join(filter(None, [draft.note, moved]))
 
 
 DATE_GUESSED = "날짜 말이 없어 다음날로 채움"
@@ -1733,7 +1736,8 @@ def parse(
         draft.lines = build_lines(ref, body_text)
         draft.delivery_date, draft.date_flag = delivery_from(body_text, day)
         names = _party_names(ref, who, body_text, draft.customer.code)
-        draft.note = order_note(ref, body_text, names)
+        buyer = ref.customer(draft.customer.code)
+        draft.note = order_note(ref, body_text, names, _phones(buyer.phone) if buyer else set())
     elif kind == "change":
         q = qtys[-1] if qtys else None
         if mentioned:

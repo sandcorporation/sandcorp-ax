@@ -334,13 +334,14 @@ def test_a_dropped_line_survives_a_blocked_confirm() -> None:
 
     head, *rows = _download(who)
     named = [dict(zip(head, row, strict=True)) for row in rows]
+    moved = f"뺀 줄: {door}"  # 막혔다 다시 보내도 한 번만 적는다
     lines = [(r["받은 품목 글"], r["비고"]) for r in named]
-    assert sorted(lines) == [("석회고토", door), ("석회고토 3포", door)]
+    assert sorted(lines) == [("석회고토", moved), ("석회고토 3포", moved)]
     with with_tenant(who.tenant):
         job = Write.objects.select_related("job").get(message=message).job
         day = OrderLine.objects.filter(message=message)[0].delivery_on
     assert job is not None
-    assert [x["cells"]["note"] for x in job.payload["lines"]] == [door, door]
+    assert [x["cells"]["note"] for x in job.payload["lines"]] == [moved, moved]
     assert door in who.client.get(who.url(f"dispatch/?day={day}")).content.decode()
 
 
@@ -464,7 +465,7 @@ def test_an_order_card_turned_into_a_change_keeps_one_line_and_no_guessed_date()
     with with_tenant(who.tenant):
         data = dict(flows.of(message).confirm_form(message).lists())
     assert data["delivery_date"] == ["2026-04-15"]  # 날짜 말이 없어 채운 다음날
-    data |= {"kind": ["change"], "link": [ref]}
+    data |= {"kind": ["change"], "link": [ref], "delivery_date": [""]}  # 화면이 채운 날을 비운다
 
     blocked = who.client.post(who.url(f"m/{message.pk}/"), data)
 
@@ -477,6 +478,56 @@ def test_an_order_card_turned_into_a_change_keeps_one_line_and_no_guessed_date()
     with with_tenant(who.tenant):
         line = OrderLine.objects.get(ref=ref)
     assert (int(line.qty), str(line.delivery_on)) == (4, "2026-04-17")
+
+
+def test_a_change_date_typed_as_the_guessed_day_survives_a_blocked_confirm() -> None:
+    who = seat("alpha")
+    with with_tenant(who.tenant):
+        reference.replace(json.loads(DATA.read_text()))
+    ref = _order(who, "[편옥자] [오전 9:00] 석회고토 3포", delivery_date="2026-04-17")
+    message = _paste(who, "[편옥자] [오전 9:10] 석회고토 4포", timedelta(minutes=1))
+    with with_tenant(who.tenant):
+        data = dict(flows.of(message).confirm_form(message).lists())
+    data |= {"kind": ["change"], "delivery_date": ["2026-04-15"]}  # 채운 날과 같은 날을 사람이 넣음
+    data.pop("link", None)
+
+    blocked = who.client.post(who.url(f"m/{message.pk}/"), data)
+
+    html = blocked.content.decode()
+    assert blocked.status_code == 400 and "바꿀 기존 주문" in html
+    assert re.search(r'name="delivery_date" type="date" class="sc-input" value="2026-04-15"', html)
+    _confirm(who, message, timedelta(minutes=2), kind="change", link=ref)
+    with with_tenant(who.tenant):
+        assert str(OrderLine.objects.get(ref=ref).delivery_on) == "2026-04-15"
+
+
+def _text_date_book(text: str) -> Seat:
+    """배송일 칸이 날짜가 아닌 글인 주문 탭."""
+    head, row = FARM_FULL["주문"]
+    at = head.index("배송일")
+    return _filed(FARM_FULL | {"주문": [head, [*row[:at], text, *row[at + 1 :]]]}, FARM_FULL_MAP)
+
+
+def test_a_text_delivery_date_stays_through_inquiry_change_and_cancel() -> None:
+    text = "4월 15일 오전 중"
+    admin = _text_date_book(text)
+    asked = "[박말순] [오전 9:00] 고토 언제 오나요"
+    assert _order(admin, asked, kind="inquiry", link="XL1") == "XL1"
+    assert _order(admin, "[박말순] [오전 9:05] 고토 8포로 변경해주세요", 5, link="XL1") == "XL1"
+    assert _order(admin, "[박말순] [오전 9:10] 8포 취소해주세요", 10, link="XL1") == "XL1"
+
+    changed = _by_id(_download(admin), "주문번호")["XL1"]
+    assert (changed["구분"], changed["배송일"]) == ("취소", text)
+
+
+def test_a_new_delivery_date_over_a_text_one_records_both() -> None:
+    admin = _text_date_book("4/15")
+    line = "[박말순] [오전 9:05] 고토 8포로 변경해주세요"
+    assert _order(admin, line, link="XL1", delivery_date="2026-04-20") == "XL1"
+
+    changed = _by_id(_download(admin), "주문번호")["XL1"]
+    assert changed["배송일"] == datetime(2026, 4, 20)
+    assert "배송 4/15 → 4/20" in changed["비고"]
 
 
 def test_order_tab_without_an_id_column_gets_one_after_the_mapped_columns() -> None:
