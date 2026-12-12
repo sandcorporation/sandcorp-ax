@@ -136,6 +136,14 @@ class LooseWrite:
     id: str  # 일감 id
     label: str
     writing: bool = False  # 도우미가 쓰는 중
+    closed: bool = False  # 오늘 사람이 「직접 넣음」으로 닫았다
+
+    @property
+    def state(self) -> str:
+        """쓰기 상태의 갈래(`intake.views.WRITE_STATES`)."""
+        if self.closed:
+            return "manual"
+        return "writing" if self.writing else "waiting"
 
 
 class Flow:

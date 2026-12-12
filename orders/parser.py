@@ -419,19 +419,25 @@ UNIT_ALIAS = {
 _TENS = "열|스물|스무|서른|마흔|쉰|예순|일흔|여든|아흔"
 _ONES = "다섯|여섯|일곱|여덟|아홉|하나|한|두|둘|세|셋|석|네|넷|넉"
 _UNITS = "포대|포|묶음|개|단|롤|병|봉지|봉|박스|상자|통"
-# 숫자에 붙은 글 중 단위가 아닌 것: 조사·말끝(떼고 본다), 부탁 말, 때·차례·돈·자리 말.
-_ENDINGS = re.compile(
-    r"(?:(?<!송)이|이랑|랑|이요|요|이나|나|으로|(?<!키)로|까지|부터|정도|쯤|씩|만|더|도|은|는|가|을|를|"
-    r"과|와|에|의|짜리|입니다|이에요|예요|이고|인데|하고|이상|이하|추가)+$"
+# 숫자 하나(자릿수 쉼표·소수 포함). 수량 찾기와 줄 나누기가 같은 것을 한 수로 본다(#293·#313).
+_NUMBER = r"\d+(?:,\d{3}(?!\d))*(?:\.\d+)?"
+# 숫자에 붙여 쓴 한글은 이 낱말일 때만 단위다(#307·#314).
+# 부탁·조사·때·돈 말은 끝이 없어 거르는 목록으로는 다 못 막는다.
+_WRITTEN = sorted(
+    """가마 가마니 갑 개 개입 곽 관 권 그램 그루 근 꾸러미 다발 다스 단 대 돈 되 드럼 롤
+    리터 마리 말 매 모 묶음 뭉치 미터 밀리 바구니 박스 벌 병 봉 봉지 부 상자 세트 셋트 속
+    손 송이 쌍 알 자루 장 접 쪽 짝 채 척 축 카톤 캔 컨테이너 케이스 켤레 코 키로 킬로
+    킬로그램 타 타래 통 톤 파레트 파렛트 판 팔레트 팩 평 포 포기 포대 포트 홉""".split(),  # noqa: SIM905 — 낱말 목록
+    key=len,
+    reverse=True,
 )
-_ASKS = re.compile(r"부탁|보내|주세|주셔|주문|필요|갖다|가져")
-_NOT_UNIT = frozenset((
-    "x",
-    "시", "시간", "분", "초", "일", "일날", "일자", "월", "월분", "개월", "년",
-    "주", "주일", "주년",
-    "차", "회", "번", "번지", "번길", "번째", "호", "호선", "층", "동", "길", "명",
-    "원", "천", "만", "억", "천원", "만원", "억원",
-))  # fmt: skip
+# 단위 뒤에 더 붙을 수 있는 조사·말끝
+_TAIL = re.compile(
+    r"(?:씩|만|요|이요|이랑|랑|이나|으로|로|까지|부터|정도|쯤|더|도|은|는|이|가|을|를|과|와|에|의|"
+    r"짜리|입니다|이에요|예요|이고|인데|하고|이상|이하|추가)*"
+)
+_ASKS = re.compile(r"부탁|보내|주세|주셔|주문|주라|줄래|줘|필요|갖다|가져|해")
+_DIMENSION = ("mm", "cm", "um")  # 길이 치수 — 단가표가 그 단위로 팔지 않으면 규격이다
 
 
 @lru_cache(maxsize=64)
@@ -444,7 +450,7 @@ def _qty_pattern(tenant_units: frozenset[str]) -> re.Pattern[str]:
         for u in words
     )
     return re.compile(
-        rf"(\d[\d,]*)\s?({units})?(?![\d])(?!\s?(?:번지|번길))"  # 「1번지」는 주소
+        rf"({_NUMBER})\s?({units})?(?!\d|\.\d)(?!\s?(?:번지|번길))"  # 「1번지」는 주소
         rf"|(?<![가-힣])((?:{_TENS})(?:{_ONES})?|(?:{_ONES}))\s?({units})"
         rf"|(?<![가-힣])([일이삼사오육칠팔구십백천]+)\s?({_UNITS})"
     )
@@ -452,7 +458,7 @@ def _qty_pattern(tenant_units: frozenset[str]) -> re.Pattern[str]:
 
 @dataclass(frozen=True)
 class Qty:
-    value: int
+    value: Number
     unit: str | None
     raw: str
     index: int
@@ -484,12 +490,26 @@ def _native(s: str) -> int:
 
 
 def _written_unit(after: str) -> str:
-    """숫자 바로 뒤에 붙여 쓴, 목록에 없는 단위(「2톤」「40kg」「2다스」). 없으면 빈 글(#307)."""
-    m = re.match(r"[A-Za-z]+(?![A-Za-z\d])|[가-힣]+", after)
-    if not m or _ASKS.match(m[0]) or m[0] in _NOT_UNIT:  # 「만원」은 조사를 떼기 전에 거른다
+    """숫자 바로 뒤에 붙여 쓴, 단가표에 없는 단위(「2톤」「40kg」「2다스」). 없으면 빈 글.
+    영문은 적힌 그대로, 한글은 아는 단위 낱말 뒤에 조사·부탁 말만 올 때다."""
+    m = re.match(r"[A-Za-z]+|[가-힣]+", after)
+    if not m or _ASKS.match(m[0]):
         return ""
-    word = _ENDINGS.sub("", m[0])
-    return "" if word.casefold() in _NOT_UNIT or len(word) > 4 else word
+    run = m[0]
+    if run.isascii():  # 「90x120」은 치수
+        return "" if run in ("x", "X") else run
+    for unit in _WRITTEN:
+        if run.startswith(unit):
+            rest = run[len(unit) :]
+            ask = _ASKS.search(rest)
+            if _TAIL.fullmatch(rest[: ask.start()] if ask else rest):
+                return unit
+    return ""
+
+
+def _part_of_word(before: str) -> bool:
+    """영문자에 붙은 숫자(A4·M10)인가(#315). 홀로 선 x 는 곱하기(「볼펜x3」)."""
+    return bool(re.search(r"[A-Za-z]$", before)) and not re.search(r"(?<![\dA-Za-z])[xX]$", before)
 
 
 def _mask_item_numbers(ref: Reference | None, text: str) -> str:
@@ -566,8 +586,16 @@ def find_qtys(text: str, ref: Reference | None = None) -> list[Qty]:
     masked = _mask_item_numbers(ref, masked)  # 전화·기한을 먼저 가려야 「뒤의 수」에 안 든다
     units = ref.units if ref else {}
     for m in _qty_pattern(frozenset(units)).finditer(masked):
+        written = ""
         if m[1] is not None:
-            value, unit_raw = int(m[1].replace(",", "")), m[2]
+            if _part_of_word(masked[: m.start(1)]):
+                continue
+            value, unit_raw = number(m[1].replace(",", "")), m[2]
+            if not unit_raw:
+                written = _written_unit(masked[m.end(1) :])
+                # 치수와 단위 없는 소수(「0.7」)는 규격이다
+                if written.casefold() in _DIMENSION or ("." in m[1] and not written):
+                    continue
         elif m[3] is not None:
             value, unit_raw = _native(m[3]), m[4]
         else:
@@ -577,8 +605,8 @@ def find_qtys(text: str, ref: Reference | None = None) -> list[Qty]:
         unit, end, listed = None, m.end(), True
         if unit_raw:  # 단가표에 그 이름이 있으면 그 표기, 없으면 고정 목록의 이름
             unit = units.get(unit_raw.casefold()) or UNIT_ALIAS[unit_raw]
-        elif m[1] is not None and (word := _written_unit(masked[m.end(1) :])):
-            unit, end, listed = word, m.end(1) + len(word), False
+        elif written:
+            unit, end, listed = written, m.end(1) + len(written), False
         out.append(Qty(value, unit, masked[m.start() : end].strip(), m.start(), end, listed))
     return out
 
@@ -1187,10 +1215,14 @@ def make_line(ref: Reference, raw: str, item_text: str, q: Qty | None) -> Line:
     return apply_unit(ref, line)
 
 
-# 줄 나누기. 자릿수 쉼표(「1,000」)와 숫자 사이의 점(「0.5」)은 나눔표가 아니다(#293).
-_PIECES = re.compile(
-    r"[\n;·]|그리고|(?<!\S)하고(?!\S)"
-    r"|(?<!\d),|,(?!\d{3}(?!\d))|(?<!\d)\.|\.(?!\d)"
+# 줄 나누기. 수를 먼저 통째로 집어 그 안의 쉼표·점(「1,000」「0.5」)은 나눔표가 되지 않는다(#293).
+_PIECES = re.compile(rf"({_NUMBER})|[\n;·,.]|그리고|(?<!\S)하고(?!\S)")
+
+
+# 앞 수량 뒤에 온 부탁 말(「10해주세요 비료」)은 다음 품목 이름이 아니다(#314).
+_ASKED = re.compile(
+    r"^\s*(?:(?:(?:해|보내)\s?)?(?:주세요|주셔요|줘요?|드려요)|부탁(?:해요|드려요|드립니다|합니다)?)"
+    r"(?![가-힣])"
 )
 
 
@@ -1202,7 +1234,7 @@ def build_lines(ref: Reference, text: str) -> list[Line]:
         lambda m: m[0].replace(".", "-"), src
     )  # 같은 길이 — 줄 원문은 src 에서 되찾는다
     spans, start = [], 0
-    for sep in [*_PIECES.finditer(body), None]:
+    for sep in [*(m for m in _PIECES.finditer(body) if not m[1]), None]:
         end = sep.start() if sep else len(body)
         piece = body[start:end]
         if piece.strip():
@@ -1219,6 +1251,8 @@ def build_lines(ref: Reference, text: str) -> list[Line]:
         prev = 0
         for i, q in enumerate(qs):
             item_text = seg[prev : q.index]
+            if i:
+                item_text = _ASKED.sub("", item_text)
             if not find_aliases(ref, item_text):
                 vague = any(v.regex.search(item_text) for v in ref.vague)
                 after = seg[q.end : qs[i + 1].index if i + 1 < len(qs) else len(seg)]
@@ -1368,12 +1402,7 @@ def validate(ref: Reference, draft: Draft, ledger: Sequence[Row] | None = None) 
     """빈 칸. `ledger` 를 주면 장부 중복까지 본다(화면·확인은 늘 준다)."""
     miss: list[Missing] = []
     if draft.kind != "other" and not draft.customer.code:
-        miss.append(
-            {
-                "field": "customer",
-                "msg": "거래처 (같음·다른 거래처·새 거래처 중 하나를 먼저 고르세요)",
-            }
-        )
+        miss.append({"field": "customer", "msg": "거래처"})
     if draft.kind == "order":
         if not draft.lines:
             miss.append({"field": "lines", "msg": "품목 줄"})

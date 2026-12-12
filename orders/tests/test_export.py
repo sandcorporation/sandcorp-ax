@@ -385,3 +385,35 @@ def test_lines_closed_while_the_helper_copies_the_sheet_leave_the_app_ledger() -
         assert OrderLine.objects.filter(ref=ref).exists()
         assert writes.manual_lines() == {ref}
         assert jobs.claim() == []
+
+
+def _screen(who: Seat) -> tuple[int, int, int, int]:
+    """쓰기 상태 화면의 (대기 수, 닫힘 수, 메뉴 수, 「대기」 줄 수)."""
+    with use_clock(FixedClock(T0 + timedelta(hours=2))):
+        response = who.client.get(who.url("writes/"))
+    context = response.context
+    stats = {label: n for label, _, n in context["stats"]}
+    [menu] = [i.count for group in context["nav"] for i in group.items if i.key == "writes"]
+    listed = response.content.decode().count(">대기</span>")
+    return stats["대기"], stats["닫힘"], menu, listed
+
+
+def test_price_after_hand_closing_is_counted_and_closable_from_its_row() -> None:
+    """손으로 닫은 줄에 단가를 넣으면 생기는 단가 일감도 목록·수·메뉴가 같이 센다(#317)."""
+    admin = _filed(FARM_FULL, FARM_FULL_MAP)
+    ref = _order(admin, "[박말순] [오전 9:00] 고토 6포")
+    _close(admin)
+    with with_tenant(admin.tenant), use_clock(FixedClock(T0 + timedelta(hours=1, minutes=1))):
+        prices.set_price(ref, 13000)
+    assert _screen(admin) == (1, 1, 1, 1)
+
+    _, [job_id] = _asked(admin)
+    page = admin.client.get(admin.url("writes/")).content.decode()
+    assert f'href="?close=1&amp;job={job_id}"' in page or f"?close=1&job={job_id}" in page
+    one = admin.client.get(admin.url(f"writes/?close=1&job={job_id}")).context["closing"]
+    assert (one.writes, [x.id for x in one.jobs]) == ([], [job_id])
+
+    with use_clock(FixedClock(T0 + timedelta(hours=1, minutes=2))):
+        r = admin.client.post(admin.url(CLOSE), {"sure": "1", "j": [job_id]})
+    assert r.status_code == 303
+    assert _screen(admin) == (0, 2, 0, 0)

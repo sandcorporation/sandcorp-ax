@@ -13,6 +13,8 @@ from typing import Any
 
 from django.contrib.auth.base_user import AbstractBaseUser
 from django.http import HttpRequest, QueryDict
+from django.utils import timezone
+from sandcorp_kit.core.clock import now
 
 from axhelper.loop import norm
 from connector import snapshots, writes
@@ -81,7 +83,8 @@ def _md(ymd: str) -> str:
 
 def cells(line: OrderLine) -> dict[str, Any]:
     """엑셀 주문장부 한 줄의 칸들(서버 칸 이름 → 값). 도우미 설정이 칸 이름을 열에 잇는다."""
-    qty = line.qty.normalize() if isinstance(line.qty, Decimal) else line.qty
+    # `str(normalize())` 는 끝이 0 인 수를 지수 꼴(20 → 2E+1)로 적는다.
+    qty = format(line.qty.normalize(), "f") if isinstance(line.qty, Decimal) else str(line.qty)
     return {
         "id": line.ref,
         "received_at": line.received_on.isoformat(),
@@ -92,7 +95,7 @@ def cells(line: OrderLine) -> dict[str, Any]:
         "customer_name": line.customer_name,
         "item_raw": line.item_raw,
         "code": line.code,
-        "qty": str(qty),
+        "qty": qty,
         "unit": line.unit,
         "price": line.price,
         "delivery_date": line.delivery_on.isoformat() if line.delivery_on else "",
@@ -439,13 +442,15 @@ class OrderFlow(flows.Flow):
         from orders import prices
 
         out = []
-        for job in prices.pending_jobs():
+        today = timezone.localdate(now())
+        for job in [*prices.pending_jobs(), *prices.closed_by_hand(today)]:
             what = job.payload.get("what") or {}
             label = " · ".join(
                 f"{what.get(x['id']) or '엑셀 줄'} 단가 {int(x['cells']['price']):,}"
                 for x in job.payload.get("lines", [])
             )
-            out.append(flows.LooseWrite(job.pk, label, job.status == Job.Status.WRITING))
+            writing, closed = job.status == Job.Status.WRITING, job.status == Job.Status.CLOSED
+            out.append(flows.LooseWrite(job.pk, label, writing, closed))
         return out
 
     def row_problem(self, sheet: str, key: str, values: Mapping[str, Any]) -> str:
