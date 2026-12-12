@@ -128,6 +128,13 @@ def restamp() -> None:
     _with_map(list(waiting), usable)
 
 
+def held_sheets() -> set[str]:
+    """쓸 맞춤이 없어 `claim` 이 내주지 않는 채 쓰기 일감이 기다리는 시트."""
+    held = _file_only() - set(mapping.helper_sheets())
+    waiting = Job.objects.filter(kind=Job.Kind.WRITE, status=S.OPEN, payload__sheet__in=held)
+    return set(waiting.values_list("payload__sheet", flat=True))
+
+
 def claim() -> list[Job]:
     """문맥 테넌트의 대기 일감(과 기한 지난 집힌 일감)을 집는다.
 

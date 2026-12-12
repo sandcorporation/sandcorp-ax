@@ -98,6 +98,29 @@ def test_mapping_without_an_id_column_is_held_until_confirmed_with_the_helper() 
     assert [(row["E"], row["C"]) for row in written] == [("6", "C1")]
 
 
+def test_an_unmapped_order_sheet_keeps_the_warning_and_says_why() -> None:
+    without = {k: v for k, v in FARM_MAP.items() if k != "주문"}
+    admin = filed(FARM_BOOK, without)
+    ref = _order(admin, "[박말순] [오전 9:00] 고토 6포")
+    excel = _workbook(FARM_BOOK)
+    with override_settings(AX_FAKE_HELPER=True):
+        helper = Helper(LocalServer(admin.tenant), excel, {})
+    _tick(admin, helper, timedelta(minutes=30))
+    _reread_and_confirm(admin, helper, without)
+
+    page = admin.client.get(admin.url(URL)).content.decode()
+    assert f"{RECHECK}</strong> · 주문 —" in page
+    assert (
+        "「주문」 탭 맞춤이 필요합니다" in admin.client.get(admin.url("writes/")).content.decode()
+    )
+
+    _reread_and_confirm(admin, helper, FARM_MAP)
+    assert RECHECK not in admin.client.get(admin.url(URL)).content.decode()
+    assert "맞춤이 필요합니다" not in admin.client.get(admin.url("writes/")).content.decode()
+    assert _tick(admin, helper, timedelta(hours=2)) == 1
+    assert ref in {row.get("A") for row in excel.saved["주문"].values()}
+
+
 def test_csv_mapping_is_held_even_with_an_id_column() -> None:
     admin = filed(FARM_BOOK, {k: v for k, v in FARM_MAP.items() if k != "주문"})
     rows = FARM_BOOK["주문"][0], ["XL1", "2026-04-13", "C1", "F03", "4", "포", "2026-04-15"]

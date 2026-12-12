@@ -21,6 +21,7 @@ from sandcorp_kit.perm.check import current_principal
 
 from accounts.access import member_api, member_page
 from connector import replies, writes
+from connector.jobs import held_sheets
 from connector.models import Job, Write
 from intake import (
     ai,
@@ -610,10 +611,10 @@ def _reply_acts(write: Write, admin: bool) -> frozenset[str]:
     return frozenset()
 
 
-def _reason(write: Write) -> str:
+def _reason(write: Write, held: set[str]) -> str:
     if write.target == Write.Target.MAIL_REPLY:
         return _reply_reason(write)
-    return writes.reason(write)
+    return writes.reason(write, held)
 
 
 def _state(write: Write) -> str:
@@ -698,6 +699,7 @@ def _writes_page(
     changed = _changed(list(items))
     handled = _marked(items) if replying else set()
     rows = []
+    held = held_sheets()
     for w in items:
         state = "changed" if w.pk in changed else _state(w)
         if state not in states:
@@ -720,7 +722,18 @@ def _writes_page(
         summary = flow.summary(card)
         rows.append(
             WriteRow(
-                w, state, label, tone, name, summary, _reason(w), acts, sender, was, sent_at, marked
+                w,
+                state,
+                label,
+                tone,
+                name,
+                summary,
+                _reason(w, held),
+                acts,
+                sender,
+                was,
+                sent_at,
+                marked,
             )
         )
     rows.sort(key=lambda r: order.index(r.state))
