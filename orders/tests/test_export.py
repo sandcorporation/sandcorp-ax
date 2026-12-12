@@ -75,9 +75,9 @@ def _filed(book: dict[str, list[list[Any]]], choices: Choices) -> Seat:
         return filed(book, choices)
 
 
-def _paste(who: Seat, line: str, at: timedelta = timedelta()) -> Message:
+def _paste(who: Seat, line: str, at: timedelta = timedelta(), day: str = DAY) -> Message:
     with use_clock(FixedClock(T0 + at)):
-        assert who.client.post(who.url(), {"text": DAY + line}).status_code == 303
+        assert who.client.post(who.url(), {"text": day + line}).status_code == 303
     with with_tenant(who.tenant):
         found = Message.objects.order_by("-paste__pasted_at", "-position").first()
     assert found is not None
@@ -363,6 +363,29 @@ def test_a_note_typed_on_a_change_reaches_excel_and_dispatch(typed: str) -> None
     assert job is not None
     assert job.payload["lines"][0]["cells"]["note"] == note
     assert kept in who.client.get(who.url(f"dispatch/?day={day}")).content.decode()
+
+
+def test_a_relative_date_in_a_change_counts_from_the_day_it_came() -> None:
+    who = seat("alpha")
+    with with_tenant(who.tenant):
+        reference.replace(json.loads(DATA.read_text()))
+    ref = _order(who, "[편옥자] [오전 9:00] 석회고토 3포", note="내일 문 앞")
+    next_day = timedelta(days=1)
+    message = _paste(
+        who,
+        "[편옥자] [오전 9:10] 석회고토 3포 말고 4포로요. 내일 문 앞",
+        next_day,
+        day="--------------- 2026년 4월 15일 수요일 ---------------\n",
+    )
+    _confirm(who, message, next_day + timedelta(minutes=1), note="내일 문 앞")
+
+    [note] = _by_id(_download(who), "비고")
+    # 같은 말이라도 온 날이 다르면 다른 날이다
+    assert note.startswith("내일 문 앞 / 내일(4/16) 문 앞 / 변경(")
+    with with_tenant(who.tenant):
+        day = OrderLine.objects.get(ref=ref).delivery_on
+    page = who.client.get(who.url(f"dispatch/?day={day}")).content.decode()
+    assert "내일(4/15) 문 앞 / 내일(4/16) 문 앞" in page
 
 
 def test_order_tab_without_an_id_column_gets_one_after_the_mapped_columns() -> None:

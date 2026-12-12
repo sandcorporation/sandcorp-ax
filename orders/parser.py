@@ -1937,8 +1937,10 @@ def confirm(ref: Reference, draft: Draft, state: State, *, by: str = "한") -> C
         if line.code:
             row.code = line.code
         # 비고 칸 값(#368). 이미 적힌 말이면 되풀이하지 않는다
-        if draft.note and f" / {draft.note} / " not in f" / {row.note} / ":
-            add_note(row, draft.note)
+        # 비고의 상대 날짜는 보여 줄 때 줄을 받은 날로 풀린다. 변경 글의 날로 먼저 푼다(#371)
+        note = dated(draft.note, draft.date)
+        if note and f" / {note} / " not in f" / {dated(row.note, row.received_at)} / ":
+            add_note(row, note)
         add_note(row, f"변경({stamp}): {before} → {row.qty}{row.unit or ''}")
         changed.append(row)
         done.append(f"변경: {row_summary(ref, row)} — 새 줄 없음")
