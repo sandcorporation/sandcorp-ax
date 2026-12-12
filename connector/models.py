@@ -66,6 +66,8 @@ class SheetBinding(TenantScoped):
     id_col = models.CharField(max_length=3)  # 열 글자
     header_row = models.PositiveIntegerField(default=1)
     version = models.PositiveIntegerField(default=0)
+    # CSV 에서 확인했다(탭 이름 = 파일 이름) — 도우미 머리 줄로 다시 확인하기 전엔 쓰지 않는다
+    from_csv = models.BooleanField(default=False, db_default=False)
 
     class Meta:
         constraints = [  # noqa: RUF012 — Django Meta

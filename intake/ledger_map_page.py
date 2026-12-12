@@ -128,7 +128,7 @@ def sections() -> list[Section]:
     pending = list(Job.objects.filter(kind=Job.Kind.HEADER, status__in=PENDING))
     copies = _copies()
     out = []
-    for header in SheetHeader.objects.order_by("tab"):
+    for header in SheetHeader.objects.select_related("file").order_by("tab"):
         here = [b for b in bindings if b.tab == header.tab]
         common = [b for b in here if b.kind in KINDS]
         if here and not common:
@@ -348,6 +348,8 @@ def _choices(sections_: list[Section]) -> list[mapping.Choice]:
             kind=s.kind,
             header_row=s.header.header_row,
             id_col=s.id_col,
+            # CSV 는 탭 이름이 파일 이름이라 도우미가 쓰는 탭이 아니다
+            from_csv=s.header.file is not None and bool(s.header.file.tab),
             columns=tuple(
                 mapping.Column(
                     r.column,
@@ -613,6 +615,9 @@ def _render(
         | {
             "sections": shown,
             "saved": saved(),
+            "recheck": [KINDS[k] for k in mapping.unusable_kinds()]
+            if Helper.objects.exists()
+            else [],
             "errors": errors or [],
             "row_focus": any(r.focus for s in shown for r in s.rows),
             "roles": ColumnMap.Role.choices,

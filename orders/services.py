@@ -85,8 +85,8 @@ def _sheet_row(key: str, v: dict[str, Any]) -> parser.Row | None:
 def ledger(twins: bool = False, loose: bool = False) -> tuple[list[parser.Row], set[str]]:
     """해석기 장부와 엑셀 사본에서 온 줄 id.
 
-    장부 = 엑셀 주문장부 사본(id 가 있는 줄) + 아직 사본에 없는 확인 주문 줄(「직접 넣음」으로
-    닫힌 쓰기의 줄은 빼고 — 손으로 넣은 엑셀 줄이 그 주문이다). 출력 여부와
+    장부 = 엑셀 주문장부 사본(id 가 있는 줄) + 아직 사본에 없는 확인 주문 줄(도우미가 있을 때
+    「직접 넣음」으로 닫은 줄은 빼고 — 손으로 넣은 엑셀 줄이 그 주문이다). 출력 여부와
     「출력 뒤 변경」 표시는 엑셀이 아니라 출력 틀(`intake.printing`)에 남긴 값을 겹친다.
     엑셀에 같은 id 두 줄이면 첫 줄만 싣고, `twins` 면(배차표) 둘째 줄부터도 사본 차례에 싣는다.
     `loose` 면(중복·지난 주문 판정) 파일 사본의 id 없는 줄도 `anon` 줄로 싣는다.
@@ -102,8 +102,7 @@ def ledger(twins: bool = False, loose: bool = False) -> tuple[list[parser.Row], 
     twice = snapshots.mismatches(SHEET)
     for row in order:
         row.mismatch = row.id in twice
-    manual = writes.manual_lines()
-    for line in OrderLine.objects.exclude(ref__in=manual):
+    for line in OrderLine.objects.exclude(ref__in=writes.helped_manual_lines()):
         row = rows.setdefault(line.ref, _line_row(line))
         # 엑셀에 쓴 줄: 주문장부에 누가·언제·출처 열이 없으면 사본엔 빈 값 — 확인 기록으로 채운다.
         row.at, row.by, row.source = row.at or line.at, row.by or line.by, row.source or line.source

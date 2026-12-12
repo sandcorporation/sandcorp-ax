@@ -7,11 +7,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from django.db import transaction
 
-from connector import jobs, snapshots
+from connector import jobs, snapshots, writes
 from connector.models import Job
 from orders import flow, parser, reference, services
 from orders.models import OrderLine
@@ -41,11 +42,16 @@ def origin(row: parser.Row) -> str:
     return " · ".join(x for x in (when, row.source, by) if x)
 
 
-def sending() -> dict[str, int]:
-    """엑셀에 아직 안 쓴 단가 일감: 줄 id → 단가."""
-    out: dict[str, int] = {}
+def pending_jobs() -> list[Job]:
+    """엑셀에 아직 안 쓴 단가 일감, 만든 차례."""
     pending = Job.objects.filter(kind=Job.Kind.WRITE, status__in=_PENDING)
-    for job in pending.filter(payload__purpose=PURPOSE).order_by("created_at"):
+    return list(pending.filter(payload__purpose=PURPOSE).order_by("created_at"))
+
+
+def sending(jobs_: Sequence[Job] | None = None) -> dict[str, int]:
+    """단가 일감이 싣고 있는 줄 id → 단가. `jobs_` 가 없으면 아직 안 쓴 것 모두."""
+    out: dict[str, int] = {}
+    for job in pending_jobs() if jobs_ is None else jobs_:
         for line in job.payload.get("lines", []):
             out[line["id"]] = int(line["cells"]["price"])
     return out
@@ -84,7 +90,12 @@ def unwritten() -> list[Unwritten]:
 def items() -> list[Item]:
     ref = reference.current()
     sent = sending()
-    rows = [r for r in services.ledger_rows() if parser.needs_price(r) or r.id in sent]
+    typed = writes.hand_priced(services.SHEET)  # 손으로 넣은 단가 — 다음 사본까지 다시 묻지 않는다
+    rows = [
+        r
+        for r in services.ledger_rows()
+        if r.id in sent or (parser.needs_price(r) and r.id not in typed)
+    ]
     return [
         Item(
             id=r.id,

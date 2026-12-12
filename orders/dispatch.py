@@ -10,6 +10,7 @@ from typing import Any
 from django.contrib.auth.models import AbstractBaseUser
 from django.db import transaction
 
+from connector import writes
 from intake import printing
 from intake.models import Printout
 from orders import parser, reference, services
@@ -89,13 +90,14 @@ def next_day(today: date) -> date:
 def board(day: date) -> Board:
     rows, sheet = services.ledger(twins=True)
     pending = services.unsynced(rows, sheet)
+    by_hand = writes.manual_lines()
     chosen = picks()
     named = printing.drivers()
     lines = [
         Line(
             d,
             round_of(parser.Row(id=d["id"], received_at="", seq=d["seq"]), chosen),
-            d["id"] not in sheet,
+            d["id"] not in sheet and d["id"] not in by_hand,
             d["id"] in pending,
             named.get(d["id"]) or d["driver"],
         )

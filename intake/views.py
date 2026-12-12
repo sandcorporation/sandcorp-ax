@@ -13,6 +13,7 @@ from django.db.models import Q
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect, JsonResponse
 from django.shortcuts import get_object_or_404, render
 from django.utils import timezone
+from django.utils.http import content_disposition_header
 from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import current_tenant
 from sandcorp_kit.documents.errors import RenderFailed
@@ -653,6 +654,27 @@ def _marked(items: Any) -> set[int]:
     return out
 
 
+def _closable(flow: flows.Flow) -> tuple[list[Write], list[flows.LooseWrite]]:
+    """내려받고 손으로 닫을 수 있는 대기 — (건의 쓰기, 건 없는 일감)."""
+    if not flow.exports:
+        return [], []
+    return writes.waiting(flow.key), [x for x in flow.loose_writes() if not x.writing]
+
+
+@dataclass(frozen=True)
+class CloseItem:
+    id: str  # 건 id
+    label: str
+
+
+@dataclass(frozen=True)
+class Closing:
+    """한 번에 「직접 넣음」으로 닫는 확인 칸."""
+
+    writes: list[CloseItem]
+    jobs: list[flows.LooseWrite]
+
+
 def _writes_page(
     request: HttpRequest, status: int = 200, notice: str = "", fix: Fix | None = None
 ) -> HttpResponse:
@@ -701,7 +723,22 @@ def _writes_page(
     stats = [
         (label, tone, sum(1 for r in rows if r.state == k)) for k, (label, tone) in states.items()
     ]
+    waiting, loose = _closable(flow)
+    closing = None
+    if request.GET.get("close") and (waiting or loose):
+        ids = {w.pk for w in waiting}
+        closing = Closing(
+            [
+                CloseItem(r.write.message_id, f"{r.name} · {r.summary}")
+                for r in rows
+                if r.write.pk in ids
+            ],
+            loose,
+        )
     context = shell.context(request, "writes") | {
+        "loose": loose,
+        "closable": bool(waiting or loose),
+        "closing": closing,
         "rows": rows,
         "stats": stats,
         "ask": fix.message_id if fix else request.GET.get("ask", ""),
@@ -718,6 +755,57 @@ def _writes_page(
 def writes_page(request: HttpRequest, slug: str, flow: str = "") -> HttpResponse:
     _choose(request, flow)
     return _writes_page(request)
+
+
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+@member_page("intake.paste")
+def writes_export(request: HttpRequest, slug: str, flow: str) -> HttpResponse:
+    """쓰기 대기를 엑셀 파일로. 저장하지 않고 상태도 바꾸지 않는다."""
+    chosen = _choose(request, flow)
+    if chosen is None or not chosen.exports:
+        raise Http404
+    waiting, loose = _closable(chosen)
+    if not waiting and not loose:
+        return HttpResponseRedirect(shell.flow_url("writes", chosen), status=303)
+    content = chosen.export([str(i) for w in waiting for i in w.lines])
+    response = HttpResponse(content, content_type=XLSX)
+    name = f"{chosen.write_label}-{timezone.localdate(now()):%m%d}.xlsx"
+    response["Content-Disposition"] = content_disposition_header(True, name)
+    response["Cache-Control"] = "no-store"
+    return response
+
+
+@member_page("intake.confirm")
+def writes_close(request: HttpRequest, slug: str, flow: str) -> HttpResponse:
+    """고른 대기를 한 번에 「직접 넣음」으로."""
+    chosen = _choose(request, flow)
+    if chosen is None or not chosen.exports:
+        raise Http404
+    back = shell.flow_url("writes", chosen)
+    if request.method != "POST":
+        return HttpResponseRedirect(back)
+    assert request.user.is_authenticated
+    picked, picked_jobs = set(request.POST.getlist("m")), set(request.POST.getlist("j"))
+    if request.POST.get("sure") != "1":
+        notice = "확인 단계를 거치지 않아 닫지 않았습니다."
+        return _writes_page(request, status=400, notice=notice)
+    if not picked and not picked_jobs:
+        return _writes_page(request, status=400, notice="닫을 건을 고르세요.")
+    message_ids = Write.objects.filter(
+        message_id__in=picked,
+        message__paste__flow=chosen.key,
+        target=Write.Target.EXCEL,
+        status=Write.Status.WAITING,
+    ).values_list("message_id", flat=True)
+    loose = [x.id for x in chosen.loose_writes() if x.id in picked_jobs]
+    done = writes.close_by_hand(list(message_ids), loose, request.user)
+    text = f"{done.closed}건 직접 넣음으로 닫음"
+    if done.busy:
+        text += f" · {done.busy}건은 도우미가 쓰는 중"
+    shell.notify(request, text, focus=True)
+    return HttpResponseRedirect(back, status=303)
 
 
 @member_page("intake.paste")

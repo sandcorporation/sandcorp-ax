@@ -16,6 +16,7 @@ from django.http import HttpRequest, QueryDict
 
 from axhelper.loop import norm
 from connector import snapshots, writes
+from connector.models import Job
 from intake import flows, shell
 from intake.models import Message
 from orders import ai, customers, dispatch, ledger_writes, parser, reference, services
@@ -241,6 +242,7 @@ class OrderFlow(flows.Flow):
     sheets = ("customers", "products", services.SHEET)
     write_sheet = services.SHEET
     write_label = "주문장부"
+    exports = True
 
     def drafts(self, text: str, today: str) -> list[tuple[str, dict[str, Any]]]:
         return [(d.original, parser.draft_to_dict(d)) for d in services.parse(text, today)]
@@ -426,6 +428,25 @@ class OrderFlow(flows.Flow):
 
     def write_rows(self, ids: Sequence[str]) -> list[dict[str, Any]]:
         return write_lines(list(OrderLine.objects.filter(ref__in=list(ids)).order_by("ref")))
+
+    def export(self, ids: Sequence[str]) -> bytes:
+        from orders import export, prices  # 두 모듈이 이 모듈을 부른다
+
+        closable = [j for j in prices.pending_jobs() if j.status != Job.Status.WRITING]
+        return export.build(ids, prices.sending(closable))
+
+    def loose_writes(self) -> list[flows.LooseWrite]:
+        from orders import prices
+
+        out = []
+        for job in prices.pending_jobs():
+            what = job.payload.get("what") or {}
+            label = " · ".join(
+                f"{what.get(x['id']) or '엑셀 줄'} 단가 {int(x['cells']['price']):,}"
+                for x in job.payload.get("lines", [])
+            )
+            out.append(flows.LooseWrite(job.pk, label, job.status == Job.Status.WRITING))
+        return out
 
     def row_problem(self, sheet: str, key: str, values: Mapping[str, Any]) -> str:
         return reference.row_problem(sheet, key, values)

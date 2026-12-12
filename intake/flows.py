@@ -129,6 +129,15 @@ PURGED_NAME = "지운 건"  # 보관 기한이 지나 원문을 비운 건
 UNNAMED = (NO_SENDER, NO_CUSTOMER, PURGED_NAME)  # 「누구 건」 이름이 아닌 것들
 
 
+@dataclass(frozen=True)
+class LooseWrite:
+    """건 없이 엑셀에 갈 일감(단가 등)."""
+
+    id: str  # 일감 id
+    label: str
+    writing: bool = False  # 도우미가 쓰는 중
+
+
 class Flow:
     """흐름의 기본값. 흐름은 이것을 이어받아 필요한 자리만 채운다."""
 
@@ -157,6 +166,14 @@ class Flow:
     write_sheet: str = ""
     write_label: str = ""  # 쓰는 장부 이름(쓰기 상태 화면)
     spec: Mapping[str, Any] = {}  # DB 업무 정의(`ConfigFlow`), 코드 업무는 빈 값
+    exports: bool = False  # 쓰기 대기를 엑셀로 내려받고 여럿을 「직접 넣음」으로 닫는 업무
+
+    def export(self, ids: Sequence[str]) -> bytes:
+        """대기 쓰기의 줄 id 들(과 이 흐름의 `loose_writes`)을 엑셀 장부 꼴의 파일로."""
+        raise NotImplementedError
+
+    def loose_writes(self) -> list[LooseWrite]:
+        return []
 
     def drafts(self, text: str, today: str) -> list[tuple[str, dict[str, Any]]]:
         """붙여넣은 글 → 건마다 (원문, 초안)."""
