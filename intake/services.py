@@ -54,6 +54,28 @@ def receive_paste(
     return paste
 
 
+def check_card(message: Message, post: QueryDict) -> None:
+    """카드 폼이 초안을 바꾸기 전에 지나는 한 자리(건을 잠근 채 부른다). 정한 건이면
+    `AlreadyDecided`, 폼이 본 초안이 지금과 다르면 `flows.Stale`. 판을 싣지 않는 폼(Slack 확인은
+    지금 초안에서 만든다)은 견주지 않는다."""
+    if message.state not in Message.OPEN:
+        raise AlreadyDecided(message.state)
+    seen = post.get("draft-version")
+    if seen and seen != flows.version(message):
+        raise flows.Stale
+
+
+@transaction.atomic
+def rework(message_id: str, post: QueryDict, action: str) -> bool:
+    """확인 말고 초안만 고치는 카드 폼(줄 더하기·거래처 단추). 흐름이 맡지 않으면 False."""
+    message = Message.objects.select_for_update().get(pk=message_id)
+    check_card(message, post)
+    if not flows.of(message).rework(message, post, action):
+        return False
+    card_changed(message)
+    return True
+
+
 @transaction.atomic
 def confirm(
     message_id: str, post: QueryDict, by: AbstractBaseUser, *, via: str = "web"
@@ -63,8 +85,7 @@ def confirm(
     엑셀 쓰기 일감·카드 갱신까지 함께 하려면 `intake.confirming.confirm` 을 쓴다.
     """
     message = Message.objects.select_for_update().select_related("paste").get(pk=message_id)
-    if message.state not in Message.OPEN:
-        raise AlreadyDecided(message.state)
+    check_card(message, post)
     result = flows.of(message).confirm(message, post, by)
     message.state, message.decided_at, message.decided_by_id = (
         Message.State.CONFIRMED,

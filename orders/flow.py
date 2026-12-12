@@ -364,9 +364,6 @@ class OrderFlow(flows.Flow):
         change = edits(post)
         draft = services.current_draft(message)
         if action == "keep":
-            # 줄 수가 다른 화면(두 번 보낸 폼·옛 탭)은 줄 번호가 밀려 다른 줄을 뺀다(#381)
-            if "at-0" not in post and post.get("lines") != str(len(draft.lines)):
-                return False
             # 거래처를 기다리는 화면은 빈 거래처를 싣는다 — 고른 거래처를 덮지 않는다
             change = replace(change, customer=change.customer or draft.customer.code)
         draft = services.apply_edits(draft, change)

@@ -66,6 +66,13 @@ def test_a_customer_button_keeps_what_was_fixed_on_the_order(
     drop.check()
     date.fill("2026-04-20")
 
+    # 거래처를 안 고른 400 뒤에도 값이 남고, 다시 그린 화면의 단추는 받아들여진다(#383)
+    page.get_by_text("다른 거래처", exact=True).first.click()
+    page.get_by_role("button", name="이 거래처로 맞추기").click()
+    expect(page.get_by_text("거래처를 고르세요").first).to_be_visible()
+    expect(drop).to_have_count(0)
+    expect(date).to_have_value("2026-04-20")
+
     page.get_by_role("button", name="선우길과 같음").click()
 
     expect(page.get_by_text("맞춤 끝")).to_be_visible()

@@ -79,7 +79,7 @@
 </figure>
 {% if card.extra.panel %}<div class="ax-draft">{% include card.extra.panel %}{% endif %}
 <form method="post" class="ax-draft" action="{% url 'intake:decide' slug=tenant.slug message_id=m.id %}" aria-label="초안">
-{% csrf_token %}
+{% csrf_token %}<input type="hidden" name="draft-version" value="{{ version }}">
 <div class="ax-pane-h" style="margin: 0"><span class="sc-field-label">초안</span><span class="sc-badge sc-badge--neutral">{{ flow_def.label }} 칸</span></div>
 {% if card.errors or card.dups %}<div id="save-e" role="alert" tabindex="-1" autofocus class="sc-alert sc-alert--error ax-alert">{% include "web/_icon.html" with name="warn" %}<span><strong>확인하지 못했습니다.</strong>{% if card.errors %} 빈 칸: {{ card.errors|join:", " }}{% endif %}{% if card.dups %} 장부에 같은 주문: {{ card.dups|join:", " }}{% endif %}</span></div>{% endif %}
 {% include flow_def.card_template %}
