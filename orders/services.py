@@ -234,8 +234,9 @@ def apply_edits(draft: parser.Draft, edits: Edits) -> parser.Draft:
     dropped = [draft.lines[at] for at in edits.dropped if at < len(draft.lines)]
     if edits.lines_posted:
         draft.lines = kept
-    if edits.delivery_date != draft.delivery_date:
-        draft.date_flag = ""  # 사람이 고친 날짜는 채운 값이 아니다
+    # 채운 날과 값이 같아도 변경에 실려 온 날짜는 사람이 넣은 것이다(화면이 채운 날은 비운다)
+    if edits.kind == "change" or edits.delivery_date != draft.delivery_date:
+        draft.date_flag = ""
     draft.delivery_date = edits.delivery_date
     draft.note = edits.note
     parser.keep_dropped(draft, dropped)

@@ -465,7 +465,7 @@ def test_an_order_card_turned_into_a_change_keeps_one_line_and_no_guessed_date()
     with with_tenant(who.tenant):
         data = dict(flows.of(message).confirm_form(message).lists())
     assert data["delivery_date"] == ["2026-04-15"]  # 날짜 말이 없어 채운 다음날
-    data |= {"kind": ["change"], "link": [ref]}
+    data |= {"kind": ["change"], "link": [ref], "delivery_date": [""]}  # 화면이 채운 날을 비운다
 
     blocked = who.client.post(who.url(f"m/{message.pk}/"), data)
 
@@ -478,6 +478,27 @@ def test_an_order_card_turned_into_a_change_keeps_one_line_and_no_guessed_date()
     with with_tenant(who.tenant):
         line = OrderLine.objects.get(ref=ref)
     assert (int(line.qty), str(line.delivery_on)) == (4, "2026-04-17")
+
+
+def test_a_change_date_typed_as_the_guessed_day_survives_a_blocked_confirm() -> None:
+    who = seat("alpha")
+    with with_tenant(who.tenant):
+        reference.replace(json.loads(DATA.read_text()))
+    ref = _order(who, "[편옥자] [오전 9:00] 석회고토 3포", delivery_date="2026-04-17")
+    message = _paste(who, "[편옥자] [오전 9:10] 석회고토 4포", timedelta(minutes=1))
+    with with_tenant(who.tenant):
+        data = dict(flows.of(message).confirm_form(message).lists())
+    data |= {"kind": ["change"], "delivery_date": ["2026-04-15"]}  # 채운 날과 같은 날을 사람이 넣음
+    data.pop("link", None)
+
+    blocked = who.client.post(who.url(f"m/{message.pk}/"), data)
+
+    html = blocked.content.decode()
+    assert blocked.status_code == 400 and "바꿀 기존 주문" in html
+    assert re.search(r'name="delivery_date" type="date" class="sc-input" value="2026-04-15"', html)
+    _confirm(who, message, timedelta(minutes=2), kind="change", link=ref)
+    with with_tenant(who.tenant):
+        assert str(OrderLine.objects.get(ref=ref).delivery_on) == "2026-04-15"
 
 
 def test_order_tab_without_an_id_column_gets_one_after_the_mapped_columns() -> None:
