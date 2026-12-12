@@ -1401,8 +1401,8 @@ def _without_quantities(ref: Reference, text: str, qtys: list[Qty]) -> str:
 
 
 def _has_unit(ref: Reference, q: Qty, rest: str) -> bool:
-    """「1,250자루」「1,250kg」「1,250포 반」 — 해석기가 아는 단위를 적었다(#364). 「10,301 그리고」처럼
-    단위 칸에 든 뒤 낱말은 아니다. 영문 한 글자는 곳 이름(「M동」)일 수 있어 뒤 말까지 본다."""
+    """「1,250자루」「1,250kg」「1,250포 반」 — 해석기가 아는 단위를 적었다(#364). 단위 칸에 든
+    뒤 낱말(「10,301 그리고」)은 아니고, 영문은 곳 이름(「M동」)일 수 있어 뒤 말까지 본다."""
     if q.unit is None:
         return False
     unit = _HALF.sub("", q.unit)
@@ -1415,9 +1415,9 @@ def _joined(ref: Reference, text: str) -> bool:
     없어 수만 본다(#360): 단위 없는 쉼표 수는 끝 토막이 둥글어야(000·050·500) 수량이다."""
     for q in find_qtys(text, ref):
         tails = re.findall(r",(\d{3})", text[q.index : q.end])
-        if tails and tails[-1][0] != "0" and not tails[-1].endswith("00"):
-            if not _has_unit(ref, q, text[q.end :]):
-                return True
+        unround = tails and tails[-1][0] != "0" and not tails[-1].endswith("00")
+        if unround and not _has_unit(ref, q, text[q.end :]):
+            return True
     return False
 
 
