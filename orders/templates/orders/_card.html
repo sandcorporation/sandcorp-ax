@@ -61,7 +61,7 @@
 {% if ai_line.code %}<optgroup label="AI 후보">{% for c in ai_line.code %}<option value="{{ c }}">{{ ref|product_label:c }}</option>{% endfor %}</optgroup>{% endif %}
 {% if line.item_cands %}<optgroup label="후보">{% for c in line.item_cands %}<option value="{{ c }}">{{ ref|product_label:c }}</option>{% endfor %}</optgroup>{% endif %}
 {% if d.past_orders %}<optgroup label="지난 주문">{% for o in d.past_orders %}<option value="{{ o.code }}">{{ o.summary }}</option>{% endfor %}</optgroup>{% endif %}
-<optgroup label="전체">{% for p in ref.products %}<option value="{{ p.code }}"{% if p.code == line.code %} selected{% endif %}>{{ p.code }} {{ p.name }} {{ p.spec }}/{{ p.unit }}</option>{% endfor %}</optgroup>
+<optgroup label="전체">{% for p in ref.products %}<option value="{{ p.code }}" data-price="{{ p.price|default_if_none:'' }}"{% if p.code == line.code %} selected{% endif %}>{{ p.code }} {{ p.name }} {{ p.spec }}/{{ p.unit }}</option>{% endfor %}</optgroup>
 </select></div>
 <div class="sc-field"><label class="sc-field-label" for="{{ m.id }}-qty-{{ i }}">수량 <span class="ax-req" aria-hidden="true">*</span></label>
 <input id="{{ m.id }}-qty-{{ i }}" name="qty-{{ i }}" class="sc-input ax-mono" inputmode="decimal" value="{{ line.qty|default_if_none:'' }}"{% if "qty" in miss %} aria-invalid="true"{% endif %}{% if ai_line.qty %} list="{{ m.id }}-qty-ai-{{ i }}" placeholder="{{ ai_line.qty }}"{% endif %}>
@@ -75,7 +75,7 @@
 {% if line.conversion %}<span class="ax-tone-accent">환산 {{ line.conversion }}</span>{% endif %}
 {% if line.unit_flag %}<span class="sc-tone-warning">{{ line.unit_flag }}</span>{% endif %}
 {% if line.qty_reason %}<span class="ax-muted">{{ line.qty_reason }}</span>{% endif %}
-<span class="{% if line.price is None %}sc-tone-warning{% else %}ax-muted{% endif %}">단가(참고) <span class="ax-mono">{% if line.price is None %}없음{% else %}{{ line.price }}{% endif %}</span></span>
+{% with price=ref|list_price:line.code %}<span class="{% if price is None %}sc-tone-warning{% else %}ax-muted{% endif %}">단가(참고) <span class="ax-mono" data-list-price>{% if price is None %}없음{% else %}{{ price }}{% endif %}</span></span>{% endwith %}
 {% if line.item_reason %}<span id="{{ m.id }}-why-{{ i }}" class="ax-muted">{{ line.item_reason }}</span>{% endif %}
 </div>
 {% with dups=card.extra.duplicates|get:i %}{% if dups %}

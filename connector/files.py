@@ -13,6 +13,7 @@ import io
 import json
 import unicodedata
 import zipfile
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from functools import partial
@@ -85,6 +86,12 @@ class Book:
 class Uploaded:
     tabs: list[str]  # 머리 줄을 담은 탭
     skipped: list[str]  # 도우미가 읽은 탭이라 그대로 둔 탭
+    copies: Copies
+
+
+@dataclass
+class Copies:
+    results: list[str]  # 만든 사본마다 들어온 줄 수와, 빠진 줄이 있으면 그 수·까닭
     errors: list[str]  # 사본을 만들지 못한 탭의 까닭
 
 
@@ -258,10 +265,10 @@ def _all_rows(name: str, data: bytes, tabs: set[str]) -> dict[str, list[Sequence
 
 
 @transaction.atomic
-def copy_mapped(tabs: Iterable[str] | None = None) -> list[str]:
+def copy_mapped(tabs: Iterable[str] | None = None) -> Copies:
     """확인된 맞춤의 탭(`tabs` 가 있으면 그 가운데)마다 저장한 마지막 파일에서 사본을 만든다.
 
-    도우미 탭과 머리 줄이 바뀐 탭은 그대로 둔다. 만들지 못한 탭의 까닭 줄들을 돌려준다.
+    도우미 탭과 머리 줄이 바뀐 탭은 그대로 둔다. 만든 사본의 결과와 만들지 못한 까닭을 돌려준다.
     """
     wanted = None if tabs is None else set(tabs)
     found = SheetHeader.objects.filter(file__isnull=False)
@@ -282,18 +289,19 @@ def copy_mapped(tabs: Iterable[str] | None = None) -> list[str]:
         if not mapping.header_moved(bindings[kind], header):
             assert header.file is not None
             todo.setdefault(header.file, []).append((kind, sheet))
-    errors = []
+    made = []
     for file, sheets in todo.items():
         stored = file.file
         rows = _all_rows(stored.name, read_bytes(stored), {s["tab"] for _, s in sheets})
-        errors += [_copy(kind, sheet, rows.get(sheet["tab"], []), file) for kind, sheet in sheets]
-    return [e for e in errors if e]
+        made += [_copy(kind, sheet, rows.get(sheet["tab"], []), file) for kind, sheet in sheets]
+    return Copies([r for r, _ in made if r], [e for _, e in made if e])
 
 
 def _copy(
     kind: str, sheet: mapping.MappedSheet, rows: list[Sequence[Any]], file: LedgerFile
-) -> str:
-    """탭 하나의 사본을 만든다. 못 읽는 줄이 있으면 사본을 그대로 두고 오류 한 줄을 돌려준다."""
+) -> tuple[str, str]:
+    """탭 하나의 사본을 만들고 (결과, 오류)를 돌려준다. 못 읽는 줄이 있으면 사본을 그대로 두고
+    오류만."""
     columns = {name: col_index(letter) - 1 for name, letter in sheet["columns"].items()}
     id_at = col_index(sheet["id_col"]) - 1 if sheet["id_col"] else -1
     key_max = SnapshotRow._meta.get_field("key").max_length or 0
@@ -319,10 +327,30 @@ def _copy(
         lines.append({"row": n, "id": key, "values": values})
     if bad:
         more = f" 외 {len(bad) - 1}줄" if len(bad) > 1 else ""
-        return f"{sheet['tab']}: {bad[0]}{more}"
+        return "", f"{sheet['tab']}: {bad[0]}{more}"
     text = json.dumps(lines, ensure_ascii=False, sort_keys=True, default=str)
     try:
         snapshots.receive(kind, hashlib.sha256(text.encode()).hexdigest(), lines, file=file)
     except InvalidArgs as e:
-        return f"{sheet['tab']}: {e}"
-    return ""
+        return "", f"{sheet['tab']}: {e}"
+    return _result(kind, [line["id"] for line in lines]), ""
+
+
+_COUNTERS = {"customers": "곳", "products": "개"}
+
+
+def _result(kind: str, ids: list[str]) -> str:
+    """「거래처 2곳 들어옴 · 3줄 빠짐(코드 없음 1, 코드 겹침 2)」. 거래처·품목은 코드가 없거나
+    겹친 줄이 빠진다(`snapshots.receive`). 주문 줄은 모두 사본에 남는다."""
+    if kind not in KINDS:
+        return ""
+    if kind not in _COUNTERS:
+        return f"{KINDS[kind]} {len(ids)}줄 들어옴"
+    repeated = sum(n for key, n in Counter(ids).items() if key and n > 1)
+    why = {"코드 없음": ids.count(""), "코드 겹침": repeated}
+    dropped = sum(why.values())
+    line = f"{KINDS[kind]} {len(ids) - dropped}{_COUNTERS[kind]} 들어옴"
+    if dropped:
+        said = ", ".join(f"{name} {n}" for name, n in why.items() if n)
+        line += f" · {dropped}줄 빠짐({said})"
+    return line

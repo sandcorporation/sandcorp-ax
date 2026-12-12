@@ -419,6 +419,19 @@ UNIT_ALIAS = {
 _TENS = "열|스물|스무|서른|마흔|쉰|예순|일흔|여든|아흔"
 _ONES = "다섯|여섯|일곱|여덟|아홉|하나|한|두|둘|세|셋|석|네|넷|넉"
 _UNITS = "포대|포|묶음|개|단|롤|병|봉지|봉|박스|상자|통"
+# 숫자에 붙은 글 중 단위가 아닌 것: 조사·말끝(떼고 본다), 부탁 말, 때·차례·돈·자리 말.
+_ENDINGS = re.compile(
+    r"(?:(?<!송)이|이랑|랑|이요|요|이나|나|으로|(?<!키)로|까지|부터|정도|쯤|씩|만|더|도|은|는|가|을|를|"
+    r"과|와|에|의|짜리|입니다|이에요|예요|이고|인데|하고|이상|이하|추가)+$"
+)
+_ASKS = re.compile(r"부탁|보내|주세|주셔|주문|필요|갖다|가져")
+_NOT_UNIT = frozenset((
+    "x",
+    "시", "시간", "분", "초", "일", "일날", "일자", "월", "월분", "개월", "년",
+    "주", "주일", "주년",
+    "차", "회", "번", "번지", "번길", "번째", "호", "호선", "층", "동", "길", "명",
+    "원", "천", "만", "억", "천원", "만원", "억원",
+))  # fmt: skip
 
 
 @lru_cache(maxsize=64)
@@ -444,6 +457,7 @@ class Qty:
     raw: str
     index: int
     end: int
+    listed: bool = True  # 거짓이면 목록에 없어 적힌 그대로 남긴 단위
 
 
 def _sino(s: str) -> int:
@@ -469,12 +483,22 @@ def _native(s: str) -> int:
     return value
 
 
-def _mask_names(ref: Reference | None, text: str) -> str:
-    """품목 이름 속 숫자를 가린다 — 「복합비료 21-17-17」의 21 은 수량이 아니다.
-    목록 이름 그대로(#71)뿐 아니라 별칭 바로 뒤에 이름의 숫자 꼬리가 붙은 꼴(#160)도.
-    길이는 그대로라 찾은 자리로 원문을 자를 수 있다."""
+def _written_unit(after: str) -> str:
+    """숫자 바로 뒤에 붙여 쓴, 목록에 없는 단위(「2톤」「40kg」「2다스」). 없으면 빈 글(#307)."""
+    m = re.match(r"[A-Za-z]+(?![A-Za-z\d])|[가-힣]+", after)
+    if not m or _ASKS.match(m[0]) or m[0] in _NOT_UNIT:  # 「만원」은 조사를 떼기 전에 거른다
+        return ""
+    word = _ENDINGS.sub("", m[0])
+    return "" if word.casefold() in _NOT_UNIT or len(word) > 4 else word
+
+
+def _mask_item_numbers(ref: Reference | None, text: str) -> str:
+    """품목 이름·규격 속 숫자를 가린다 — 「복합비료 21-17-17」의 21, 「생수 500ml」의 500 은 수량이
+    아니다. 이름은 목록 그대로(#71)뿐 아니라 별칭 바로 뒤에 이름의 숫자 꼬리가 붙은 꼴(#160)도,
+    규격은 글에서 잡힌 품목의 것만(#294). 길이는 그대로라 찾은 자리로 원문을 자를 수 있다."""
     if ref is None:
         return text
+    found = set(find_aliases(ref, text))
     for p in sorted(ref.products, key=lambda x: len(x.name), reverse=True):
         if any(ch.isdigit() for ch in p.name):
             # 이름으로 찾을 때처럼(#285) 띄어쓰기·대소문자는 가리지 않는다.
@@ -493,7 +517,26 @@ def _mask_names(ref: Reference | None, text: str) -> str:
             lambda m: m[0][: m.start(1) - m.start()] + re.sub(r"\d", "#", m[1]),
             text,
         )
+    for spec in [p.spec for p in ref.products if p.code in found]:
+        # 붙여 쓴 규격 전체, 그다음 그 낱말들. 띄어쓰기·대소문자는 가리지 않는다.
+        for word in dict.fromkeys(["".join(spec.split()), *spec.split()]):
+            if any(ch.isdigit() for ch in word):
+                text = re.sub(_spec_pattern(ref, word), lambda m: re.sub(r"\d", "#", m[0]), text)
     return text
+
+
+def _spec_pattern(ref: Reference, word: str) -> str:
+    """규격 낱말 하나를 찾는 정규식. 다른 수의 일부(「0.5」 속 5)는 아니다. 맨 숫자나 숫자+수량
+    단위(「100」「1000개」)는 그대로 수량일 수 있어, 그 줄 뒤에 수가 또 있을 때만 규격이다."""
+    pattern = r"\s*".join(map(re.escape, word))
+    if word[0].isdigit():
+        pattern = r"(?<!\d)(?<!\d[.,])" + pattern
+    if word[-1].isdigit():
+        pattern += r"(?!\d|[.,]\d)"
+    units = {*_UNITS.split("|"), *ref.units}
+    if (m := re.fullmatch(r"\d[\d,]*(\D*)", word)) and (not m[1] or m[1].casefold() in units):
+        pattern += r"(?=[^\d\n]*\d)"
+    return f"(?i){pattern}"
 
 
 def _digit_tail(name: str) -> str:
@@ -518,8 +561,9 @@ _DUE = re.compile(
 def find_qtys(text: str, ref: Reference | None = None) -> list[Qty]:
     out = []
     # 전화번호의 숫자는 수량이 아니다(#229). 길이는 그대로 둔다.
-    masked = PHONE.sub(lambda m: "#" * len(m[0]), _mask_names(ref, text))
+    masked = PHONE.sub(lambda m: "#" * len(m[0]), text)
     masked = _DUE.sub(lambda m: "#" * len(m[0]), masked)
+    masked = _mask_item_numbers(ref, masked)  # 전화·기한을 먼저 가려야 「뒤의 수」에 안 든다
     units = ref.units if ref else {}
     for m in _qty_pattern(frozenset(units)).finditer(masked):
         if m[1] is not None:
@@ -530,10 +574,12 @@ def find_qtys(text: str, ref: Reference | None = None) -> list[Qty]:
             value, unit_raw = _sino(m[5]), m[6]
         if not value:
             continue
-        unit = None
+        unit, end, listed = None, m.end(), True
         if unit_raw:  # 단가표에 그 이름이 있으면 그 표기, 없으면 고정 목록의 이름
             unit = units.get(unit_raw.casefold()) or UNIT_ALIAS[unit_raw]
-        out.append(Qty(value, unit, m[0].strip(), m.start(), m.end()))
+        elif m[1] is not None and (word := _written_unit(masked[m.end(1) :])):
+            unit, end, listed = word, m.end(1) + len(word), False
+        out.append(Qty(value, unit, masked[m.start() : end].strip(), m.start(), end, listed))
     return out
 
 
@@ -792,7 +838,8 @@ def decide_kind(text: str, qtys: list[Qty], items: list[str]) -> tuple[Kind, str
     if RE_INQUIRY.search(text):
         return "inquiry", "이미 받은·보낸 주문을 묻는 말"
     body = _no_photo(text)
-    if any(q.unit for q in qtys) or (qtys and items):
+    # 목록에 없는 단위만으로는 주문이라 보지 않는다 — 「3km」 같은 글이 섞인다.
+    if any(q.unit and q.listed for q in qtys) or (qtys and items):
         return "order", "품목·수량"
     if RE_OTHER.search(body):
         return "other", "계산서·단가 등 주문 밖 내용"
@@ -1140,6 +1187,13 @@ def make_line(ref: Reference, raw: str, item_text: str, q: Qty | None) -> Line:
     return apply_unit(ref, line)
 
 
+# 줄 나누기. 자릿수 쉼표(「1,000」)와 숫자 사이의 점(「0.5」)은 나눔표가 아니다(#293).
+_PIECES = re.compile(
+    r"[\n;·]|그리고|(?<!\S)하고(?!\S)"
+    r"|(?<!\d),|,(?!\d{3}(?!\d))|(?<!\d)\.|\.(?!\d)"
+)
+
+
 def build_lines(ref: Reference, text: str) -> list[Line]:
     lines = []
     # 점으로 적은 전화번호가 문장 나누기에 쪼개지지 않게 먼저 붙임표로 바꾼다.
@@ -1148,7 +1202,7 @@ def build_lines(ref: Reference, text: str) -> list[Line]:
         lambda m: m[0].replace(".", "-"), src
     )  # 같은 길이 — 줄 원문은 src 에서 되찾는다
     spans, start = [], 0
-    for sep in [*re.finditer(r"[\n,.;·]|그리고|(?<!\S)하고(?!\S)", body), None]:
+    for sep in [*_PIECES.finditer(body), None]:
         end = sep.start() if sep else len(body)
         piece = body[start:end]
         if piece.strip():

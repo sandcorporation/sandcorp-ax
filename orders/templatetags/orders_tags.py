@@ -30,6 +30,13 @@ def product_label(ref: parser.Reference, code: str | None) -> str:
 
 
 @register.filter
+def list_price(ref: parser.Reference, code: str | None) -> int | None:
+    """단가표의 참고 단가 — 주문 줄 단가와 따로다."""
+    product = ref.product(code)
+    return product.price if product else None
+
+
+@register.filter
 def stop_label(reason: str) -> str:
     """제안이 멈춘 까닭. 정해 둔 값이 아니면 도우미가 보고한 글이다."""
     return STOP_LABELS.get(reason, reason)

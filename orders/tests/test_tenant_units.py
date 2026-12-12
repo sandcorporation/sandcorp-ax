@@ -57,9 +57,10 @@ def test_단가표와_다른_단위는_덮어쓰지_않는다() -> None:
     assert line.unit_flag == "단가표 단위는 박스 — 환산 확인"
 
 
-@pytest.mark.parametrize("text", ["라벨지 10mm", "스테이플러 사장님"])
-def test_단위가_다른_낱말의_일부면_단위가_아니다(text: str) -> None:
-    assert [q.unit for q in P.find_qtys(text, OFFICE)] in ([], [None])
+@pytest.mark.parametrize(("text", "units"), [("라벨지 10mm", ["mm"]), ("스테이플러 사장님", [])])
+def test_단위가_다른_낱말의_일부면_단위가_아니다(text: str, units: list[str]) -> None:
+    """「10mm」는 단위 「m」이 아니다 — 적힌 「mm」로 남긴다(#307)."""
+    assert [q.unit for q in P.find_qtys(text, OFFICE)] == units
 
 
 def test_같은_이름의_품목이_둘이면_고르게_한다() -> None:

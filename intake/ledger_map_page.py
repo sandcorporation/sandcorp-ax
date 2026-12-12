@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import TypedDict
 
 from django.contrib.auth.models import User
+from django.db import transaction
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect, JsonResponse
 from django.shortcuts import render
 from django.urls import reverse
@@ -20,7 +21,7 @@ from sandcorp_kit.perm.check import current_principal
 
 from accounts.access import member_page
 from axhelper.excel import col_index
-from connector import files, headers, mapping
+from connector import files, headers, jobs, mapping
 from connector.common_model import (
     EXTRA_NAME_LIMIT,
     EXTRA_PREFIX,
@@ -374,14 +375,17 @@ def _confirm(request: HttpRequest) -> HttpResponse:
     choices = _choices([s for _, s in posted])
     assert isinstance(request.user, User)  # member_page 가 로그인을 지킨다
     before = mapping.version()
-    version = mapping.confirm(choices, {s.header.tab for _, s in posted}, request.user)
+    with transaction.atomic():
+        version = mapping.confirm(choices, {s.header.tab for _, s in posted}, request.user)
+        jobs.restamp()
     request.session.pop(_draft_key(), None)
-    if version == before:
-        shell.notify(request, f"판 {version} 그대로 확인됨 · 역할 저장됨")
-    else:
-        shell.notify(request, f"판 {version} 확인됨")
-    if failed := files.copy_mapped():
-        return _render(request, sections(), errors=failed, error_title=NOT_COPIED)
+    said = (
+        f"판 {version} 그대로 확인됨 · 역할 저장됨" if version == before else f"판 {version} 확인됨"
+    )
+    copies = files.copy_mapped()
+    shell.notify(request, " · ".join([said, *copies.results]))
+    if copies.errors:
+        return _render(request, sections(), errors=copies.errors, error_title=NOT_COPIED)
     return _back()
 
 
@@ -680,7 +684,7 @@ def ledger_upload(request: HttpRequest, slug: str) -> HttpResponse:
     line = f"{sent.name} 읽음 · 탭 {len(done.tabs)}"
     if done.skipped:
         line += f" · 도우미가 읽은 탭은 그대로: {', '.join(done.skipped)}"
-    shell.notify(request, line)
-    if done.errors:
-        return _render(request, sections(), errors=done.errors, error_title=NOT_COPIED)
+    shell.notify(request, " · ".join([line, *done.copies.results]))
+    if done.copies.errors:
+        return _render(request, sections(), errors=done.copies.errors, error_title=NOT_COPIED)
     return _back()
