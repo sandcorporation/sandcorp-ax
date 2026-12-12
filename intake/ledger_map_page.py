@@ -28,7 +28,7 @@ from connector.common_model import (
     KINDS,
     ModelField,
 )
-from connector.models import ColumnMap, Helper, Job, SheetBinding, SheetHeader
+from connector.models import ColumnMap, Helper, Job, SheetBinding, SheetHeader, Snapshot
 from intake import map_ai, shell
 
 MAX_HEADER_ROW = 10
@@ -36,6 +36,7 @@ PENDING = (Job.Status.OPEN, Job.Status.LEASED, Job.Status.WRITING)
 EXTRA = "extra"  # 모형 칸 고르기의 「추가 칸」 값. 담을 때는 `extra:<이름>`
 EXTRA_KIND = "customers"  # 추가 칸을 둘 수 있는 종류
 ROLE_TOPICS = {ColumnMap.Role.TWIN: "동명 구분은", ColumnMap.Role.OWNER: "넘길 담당자는"}
+NOT_COPIED = "사본을 만들지 못했습니다"
 
 
 def source_name(source: str) -> str:
@@ -81,6 +82,8 @@ class Section:
     id_col: str = ""
     rows: list[Row] = field(default_factory=list)
     rereading: bool = False
+    copy: Snapshot | None = None
+    moved: bool = False  # 파일의 머리 줄이 확인한 것과 달라 사본을 바꾸지 않는다
 
     @property
     def sig(self) -> str:
@@ -115,10 +118,15 @@ def _rows(header: SheetHeader, binding: SheetBinding | None) -> list[Row]:
     return rows
 
 
+def _copies() -> dict[str, Snapshot]:
+    return {s.sheet: s for s in Snapshot.objects.select_related("uploaded_by")}
+
+
 def sections() -> list[Section]:
     """읽은 머리 줄마다. DB 업무의 맞춤만 있는 탭은 이 화면에서 다루지 않는다."""
     bindings = list(SheetBinding.objects.order_by("-version", "kind"))
     pending = list(Job.objects.filter(kind=Job.Kind.HEADER, status__in=PENDING))
+    copies = _copies()
     out = []
     for header in SheetHeader.objects.order_by("tab"):
         here = [b for b in bindings if b.tab == header.tab]
@@ -130,6 +138,10 @@ def sections() -> list[Section]:
             section = Section(header, binding, row_number=str(header.header_row))
             if binding:
                 section.kind, section.id_col = binding.kind, binding.id_col
+                section.copy = copies.get(binding.kind)
+                section.moved = bool(
+                    header.file_id and binding.version and mapping.header_moved(binding, header)
+                )
             section.rows = _rows(header, binding)
             section.rereading = any(j.payload.get("tab") == header.tab for j in pending)
             out.append(section)
@@ -154,6 +166,7 @@ class Saved:
 
     binding: SheetBinding
     rows: list[SavedRow]
+    copy: Snapshot | None = None
 
     @property
     def kind_label(self) -> str:
@@ -168,6 +181,7 @@ def saved() -> list[Saved]:
     read = SheetHeader.objects.values_list("tab", flat=True)
     found = SheetBinding.objects.filter(kind__in=KINDS, version__gt=0).exclude(tab__in=read)
     order = list(KINDS)
+    copies = _copies()
     out = []
     for binding in sorted(found, key=lambda b: order.index(b.kind)):
         labels = {f.name: f.label for f in FIELDS[binding.kind]}
@@ -185,7 +199,7 @@ def saved() -> list[Saved]:
             )
             for m in sorted(maps, key=lambda m: (len(m.column), m.column))
         ]
-        out.append(Saved(binding, rows))
+        out.append(Saved(binding, rows, copies.get(binding.kind)))
     return out
 
 
@@ -318,7 +332,9 @@ def _check(request: HttpRequest, posted: list[tuple[int, Section]]) -> list[str]
             elif f.required and not used:
                 errors.append(f"{tab}: 필수 앱 칸 「{f.label}」{_particle(f.label)} 비었습니다")
         errors += _check_extras(s)
-        if s.id_col not in {r.column for r in s.rows}:
+        # 파일의 주문 탭은 id 열이 없어도 된다(그 줄은 중복·지난 주문 판정에만 쓴다).
+        optional = s.kind == "orders" and s.header.file_id is not None and not s.id_col
+        if s.id_col not in {r.column for r in s.rows} and not optional:
             errors.append(f"{tab}: 코드 열이 비었습니다")
     if not errors and not taken:
         errors.append("맞출 시트의 종류를 고르세요")
@@ -362,6 +378,8 @@ def _confirm(request: HttpRequest) -> HttpResponse:
         shell.notify(request, f"판 {version} 그대로 확인됨 · 역할 저장됨")
     else:
         shell.notify(request, f"판 {version} 확인됨")
+    if failed := files.copy_mapped():
+        return _render(request, sections(), errors=failed, error_title=NOT_COPIED)
     return _back()
 
 
@@ -658,4 +676,6 @@ def ledger_upload(request: HttpRequest, slug: str) -> HttpResponse:
     if done.skipped:
         line += f" · 도우미가 읽은 탭은 그대로: {', '.join(done.skipped)}"
     shell.notify(request, line)
+    if done.errors:
+        return _render(request, sections(), errors=done.errors, error_title=NOT_COPIED)
     return _back()

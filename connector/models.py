@@ -11,12 +11,23 @@ from sandcorp_kit.storage.fields import KitFileField
 
 
 class Snapshot(TenantScoped):
-    """시트 하나의 마지막 사본. 읽은 시각은 서버 시각이다."""
+    """시트 하나의 마지막 사본. 읽은 시각은 서버 시각이고, 파일에서 만든 사본은 올린 때다."""
+
+    class Source(models.TextChoices):
+        HELPER = "helper", "도우미"
+        FILE = "file", "파일"
 
     sheet = models.CharField(max_length=32)  # 종류 키(`SheetBinding.kind`)
     read_at = models.DateTimeField()
     digest = models.CharField(max_length=64)
     row_count = models.PositiveIntegerField(default=0)
+    # 「도우미」가 한 번 된 사본은 파일로 덮지 않는다. `db_default` 는 겹쳐 배포 중 옛 판의 삽입용.
+    source = models.CharField(
+        max_length=8, choices=Source.choices, default=Source.HELPER, db_default=Source.HELPER
+    )
+    uploaded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
 
     class Meta:
         constraints = [  # noqa: RUF012 — Django Meta

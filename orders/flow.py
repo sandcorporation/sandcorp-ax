@@ -209,7 +209,7 @@ def _link_picker(index: LinkIndex, draft: parser.Draft, options: list[str]) -> L
     for code in codes:
         found, link_note = index.probe(draft, code, kind)
         links += [(code, link) for link in found]
-        if code in pool and found and link_note:
+        if code in pool and link_note and (found or link_note == parser.LINK_MANUAL):
             note = link_note
     empty = "이 거래처의 장부 주문이 없음" if kind == "inquiry" else "연결할 미출고 주문이 없음"
     selected = draft.selected_links if shown else []
@@ -249,7 +249,7 @@ class OrderFlow(flows.Flow):
         return {"ref": reference.current()}
 
     def cards(self, messages: Sequence[Message], failed: flows.Card | None) -> list[flows.Card]:
-        ref, rows = reference.current(), services.ledger_rows()
+        ref, rows = reference.current(), services.draft_ledger()
         by_id = {r.id: r for r in rows}
         index = LinkIndex(ref, rows)
         picks = dispatch.picks()
@@ -331,7 +331,7 @@ class OrderFlow(flows.Flow):
             services.current_draft(message), edits(self.confirm_form(message))
         )
         ref, draft = services.with_pending(reference.current(), draft, _pending(message))
-        found = parser.validate(ref, draft, services.ledger_rows())
+        found = parser.validate(ref, draft, services.draft_ledger())
         return [{"field": m["field"], "msg": m["msg"]} for m in found]
 
     def headline(self, message: Message) -> str:
@@ -426,6 +426,9 @@ class OrderFlow(flows.Flow):
 
     def write_rows(self, ids: Sequence[str]) -> list[dict[str, Any]]:
         return write_lines(list(OrderLine.objects.filter(ref__in=list(ids)).order_by("ref")))
+
+    def row_problem(self, sheet: str, key: str, values: Mapping[str, Any]) -> str:
+        return reference.row_problem(sheet, key, values)
 
     def on_snapshot(self, sheet: str, rows: list[dict[str, Any]]) -> None:
         if sheet in ("customers", "products"):

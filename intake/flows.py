@@ -251,6 +251,10 @@ class Flow:
         """어댑터가 쓸 줄들: [{"id": 원래 줄을 찾는 id, "cells": {칸: 값}}]."""
         return []
 
+    def row_problem(self, sheet: str, key: str, values: Mapping[str, Any]) -> str:
+        """올린 파일의 줄 하나를 기준 자료로 담지 못하는 까닭(담을 수 있으면 빈 글)."""
+        return ""
+
     def on_snapshot(self, sheet: str, rows: list[dict[str, Any]]) -> None:
         """어댑터가 읽어 온 시트(id 가 겹치지 않는 줄)를 흐름 기준 자료로."""
 

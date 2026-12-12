@@ -110,6 +110,18 @@ def headed_columns(header: SheetHeader) -> list[str]:
     return [column_letter(i) for i, text in enumerate(header.values) if str(text).strip()]
 
 
+def header_moved(binding: SheetBinding, header: SheetHeader) -> bool:
+    """확인한 뒤 머리 줄이 바뀌었나 — 머리 줄 번호와, 읽는 열(코드 열·맞춘 열)의 머리 글로 본다."""
+    if header.header_row != binding.header_row:
+        return True
+    return any(
+        (m.model_field or m.column == binding.id_col)
+        and (m.header or m.source != ColumnMap.Source.MIGRATED)  # 「이전」은 머리 글이 없다
+        and m.header != header_text(header, m.column)
+        for m in ColumnMap.objects.filter(kind=binding.kind, confirmed_at__isnull=False)
+    )
+
+
 @transaction.atomic
 def drop_stale_proposals(headers: Mapping[str, SheetHeader]) -> None:
     """읽은 머리 줄(탭 → 머리 줄)과 어긋난 제안(탭이 없거나 머리 줄 번호·글이 바뀜)을 지운다."""

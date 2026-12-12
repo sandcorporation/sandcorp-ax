@@ -13,8 +13,8 @@ from django.db import transaction
 from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.errors import InvalidArgs
 
-from connector import mapping
-from connector.models import Snapshot, SnapshotRow
+from connector import cells, mapping
+from connector.models import LedgerFile, Snapshot, SnapshotRow
 from intake import flows
 
 MAX_ROWS = 50_000
@@ -35,13 +35,19 @@ def _rows(raw: object) -> list[tuple[int, str, dict[str, Any]]]:
     for item in raw:
         if not isinstance(item, dict) or not isinstance(item.get("values"), dict):
             raise InvalidArgs("줄마다 row·id·values 가 있어야 한다")
-        rows.append((int(item["row"]), str(item.get("id") or "").strip(), item["values"]))
+        key = str(cells.code(item.get("id") or "")).strip()
+        rows.append((int(item["row"]), key, item["values"]))
     return rows
 
 
 @transaction.atomic
-def receive(sheet: str, digest: str, raw_rows: object | None) -> Received:
-    """`raw_rows` 가 None 이면 해시만 보낸 것 — 마지막 사본과 같을 때만 읽은 시각을 새로 한다."""
+def receive(
+    sheet: str, digest: str, raw_rows: object | None, *, file: LedgerFile | None = None
+) -> Received:
+    """`raw_rows` 가 None 이면 해시만 보낸 것 — 마지막 사본과 같을 때만 읽은 시각을 새로 한다.
+
+    `file` 이 있으면 올린 파일에서 만든 사본이다(읽은 시각은 올린 때). 없으면 도우미 사본.
+    """
     mapped = mapping.confirmed_fields(sheet)
     if mapped is None:
         raise InvalidArgs(f"맞춤이 확인되지 않은 시트: {sheet}")
@@ -52,15 +58,22 @@ def receive(sheet: str, digest: str, raw_rows: object | None) -> Received:
         if snapshot is None or snapshot.digest != digest:
             raise InvalidArgs("본문 없이 보낼 수 있는 것은 마지막 사본과 같은 해시뿐이다")
         snapshot.read_at = now()
-        snapshot.save(update_fields=["read_at"])
+        snapshot.source, snapshot.uploaded_by = Snapshot.Source.HELPER, None
+        snapshot.save(update_fields=["read_at", "source", "uploaded_by"])
         return Received(snapshot, True, _mismatches(snapshot))
     rows = [
-        (row, key, {name: v for name, v in values.items() if name in mapped})
-        for row, key, values in _rows(raw_rows)
+        (row, key, cells.normalize({n: v for n, v in sent.items() if n in mapped}))
+        for row, key, sent in _rows(raw_rows)
     ]
     if snapshot is None:
         snapshot = Snapshot(sheet=sheet)
-    snapshot.read_at, snapshot.digest, snapshot.row_count = now(), digest, len(rows)
+    snapshot.digest, snapshot.row_count = digest, len(rows)
+    if file is None:
+        snapshot.read_at, snapshot.uploaded_by = now(), None
+        snapshot.source = Snapshot.Source.HELPER
+    else:
+        snapshot.read_at, snapshot.uploaded_by = file.uploaded_at, file.uploaded_by
+        snapshot.source = Snapshot.Source.FILE
     snapshot.save()
     snapshot.rows.all().delete()
     counts = Counter(key for _, key, _ in rows if key)
@@ -70,12 +83,12 @@ def receive(sheet: str, digest: str, raw_rows: object | None) -> Received:
             tenant=snapshot.tenant,
             row=row,
             key=key,
-            values=values,
+            values=kept,
             mismatch=counts[key] > 1,
         )
-        for row, key, values in rows
+        for row, key, kept in rows
     )
-    clean = [values | {"code": key} for _, key, values in rows if key and counts[key] == 1]
+    clean = [kept | {"code": key} for _, key, kept in rows if key and counts[key] == 1]
     try:
         for flow in flows.for_sheet(sheet):
             flow.on_snapshot(sheet, clean)
@@ -116,6 +129,14 @@ def rows(sheet: str) -> list[tuple[str, dict[str, Any]]]:
         .order_by("row")
         .values_list("key", "values")
     )
+
+
+def unkeyed_file_rows(sheet: str) -> list[tuple[int, dict[str, Any]]]:
+    """파일 사본에서 id 가 없는 줄(줄 pk, 값). 도우미 사본이면 없다."""
+    found = SnapshotRow.objects.filter(
+        snapshot__sheet=sheet, snapshot__source=Snapshot.Source.FILE, key=""
+    )
+    return list(found.order_by("row").values_list("pk", "values"))
 
 
 def values(sheet: str, keys: list[str]) -> dict[str, dict[str, Any]]:

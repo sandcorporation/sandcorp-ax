@@ -1,0 +1,1 @@
+{% load intake_tags %}<span data-origin>{{ copy.get_source_display }}{% if copy.uploaded_by %} · {{ copy.uploaded_by|person }}{% endif %} · <span class="ax-mono">{{ copy.read_at|date:"n/j H:i" }}</span></span>

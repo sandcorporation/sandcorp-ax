@@ -82,13 +82,14 @@ def _sheet_row(key: str, v: dict[str, Any]) -> parser.Row | None:
         return None
 
 
-def ledger(twins: bool = False) -> tuple[list[parser.Row], set[str]]:
+def ledger(twins: bool = False, loose: bool = False) -> tuple[list[parser.Row], set[str]]:
     """해석기 장부와 엑셀 사본에서 온 줄 id.
 
     장부 = 엑셀 주문장부 사본(id 가 있는 줄) + 아직 사본에 없는 확인 주문 줄(「직접 넣음」으로
     닫힌 쓰기의 줄은 빼고 — 손으로 넣은 엑셀 줄이 그 주문이다). 출력 여부와
     「출력 뒤 변경」 표시는 엑셀이 아니라 출력 틀(`intake.printing`)에 남긴 값을 겹친다.
     엑셀에 같은 id 두 줄이면 첫 줄만 싣고, `twins` 면(배차표) 둘째 줄부터도 사본 차례에 싣는다.
+    `loose` 면(중복·지난 주문 판정) 파일 사본의 id 없는 줄도 `anon` 줄로 싣는다.
     """
     rows: dict[str, parser.Row] = {}
     order: list[parser.Row] = []
@@ -107,12 +108,29 @@ def ledger(twins: bool = False) -> tuple[list[parser.Row], set[str]]:
         # 엑셀에 쓴 줄: 주문장부에 누가·언제·출처 열이 없으면 사본엔 빈 값 — 확인 기록으로 채운다.
         row.at, row.by, row.source = row.at or line.at, row.by or line.by, row.source or line.source
     every = order + [r for key, r in rows.items() if key not in sheet]
+    if loose:
+        every += _anon_rows()
     printed = printing.printed(rows)
     changes = printing.changes(rows)
     for row in every:
         row.printed = row.printed or row.id in printed
         row.alert = changes.get(row.id, row.alert)
     return every, sheet
+
+
+def _anon_rows() -> list[parser.Row]:
+    out = []
+    for pk, values in snapshots.unkeyed_file_rows(SHEET):
+        row = _sheet_row(f"~{pk}", values)  # 임시 id — 새 사본이면 바뀌어 중복을 다시 묻는다
+        if row is not None:
+            row.anon = True
+            out.append(row)
+    return out
+
+
+def draft_ledger() -> list[parser.Row]:
+    """초안을 만들고 확인할 때의 장부 — id 없는 파일 줄까지."""
+    return ledger(loose=True)[0]
 
 
 def unsynced(rows: list[parser.Row], sheet: set[str]) -> set[str]:
@@ -145,7 +163,7 @@ def unit_memory() -> dict[str, parser.UnitMemo]:
 
 def parse(text: str, today: str) -> list[parser.Draft]:
     """붙여넣은 글을 메시지별로 나눠 문맥 테넌트의 기준 자료로 초안을 만든다."""
-    ref, rows, memory = reference.current(), ledger_rows(), unit_memory()
+    ref, rows, memory = reference.current(), draft_ledger(), unit_memory()
     return [
         parser.parse(ref, part, today=today, ledger=rows, unit_memory=memory)
         for part in parser.split_paste(text, ref)
@@ -188,7 +206,7 @@ def current_draft(
 ) -> parser.Draft:
     """저장한 초안에 지금의 장부를 다시 맞춘다. 건 여럿이면 ref·rows 를 한 번만 읽어 넘긴다."""
     ref = ref or reference.current()
-    rows = ledger_rows() if rows is None else rows
+    rows = draft_ledger() if rows is None else rows
     draft = parser.draft_from_dict(message.draft)
     if draft.ref_past:
         draft.past_orders = parser.past_orders(ref, draft, rows)
@@ -196,8 +214,9 @@ def current_draft(
 
 
 def apply_edits(draft: parser.Draft, edits: Edits) -> parser.Draft:
-    ref, rows = reference.current(), ledger_rows()
+    ref, rows = reference.current(), draft_ledger()
     known = {r.id for r in rows}  # 폼이 보낸 줄 id 는 이 테넌트 장부에 있는 것만
+    linkable = {r.id for r in rows if not r.anon}
     if edits.kind != draft.kind:
         parser.set_kind(ref, draft, edits.kind, rows)
     if edits.customer != draft.customer.code:
@@ -216,7 +235,7 @@ def apply_edits(draft: parser.Draft, edits: Edits) -> parser.Draft:
         draft.lines = kept
     draft.delivery_date = edits.delivery_date
     draft.note = edits.note
-    draft.selected_links = [x for x in edits.selected_links if x in known]
+    draft.selected_links = [x for x in edits.selected_links if x in linkable]
     return draft
 
 
@@ -268,7 +287,7 @@ def confirm(
 
     `pending` 은 거래처 대기인 새 거래처 이름 — 줄은 거래처 코드 없이 저장한다.
     """
-    ref, rows = reference.current(), ledger_rows()
+    ref, rows = reference.current(), draft_ledger()
     draft = apply_edits(current_draft(message), edits)
     message.draft = parser.draft_to_dict(draft)
     ref, draft = with_pending(ref, draft, pending)

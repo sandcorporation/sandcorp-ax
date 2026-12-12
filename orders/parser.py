@@ -195,6 +195,10 @@ class Row:
     printed: bool = False
     alert: str = ""
     mismatch: bool = False  # 엑셀 사본에 같은 id 두 줄 — 그 id 로 쓰지 않는다
+    anon: bool = False  # 파일 사본의 id 없는 줄 — 중복·지난 주문 판정에만 쓴다(`id` 는 임시)
+
+
+LINK_MANUAL = "장부에서 직접 고치세요"  # 이을 주문이 id 없는 줄일 때
 
 
 @dataclass
@@ -873,6 +877,8 @@ def refresh_links(ref: Reference, draft: Draft, ledger: Sequence[Row]) -> Draft:
     rows = [r for r in customer_rows(draft, ledger) if r.status != CANCELLED]
     if draft.kind != "inquiry":
         rows = [r for r in rows if not r.shipped]
+    manual = draft.kind != "inquiry" and any(r.anon for r in rows)
+    rows = [r for r in rows if not r.anon]
     picked = rows
     if draft.mentioned_codes:
         mentioned = [r for r in rows if r.code in draft.mentioned_codes]
@@ -888,6 +894,8 @@ def refresh_links(ref: Reference, draft: Draft, ledger: Sequence[Row]) -> Draft:
             if draft.kind == "inquiry"
             else "연결할 미출고 주문이 없음"
         )
+    if manual:
+        draft.link_note = LINK_MANUAL
     groups: dict[str, list[Row]] = {}
     for r in picked:
         if r.code:
@@ -1531,9 +1539,9 @@ def reference_from_dict(data: Mapping[str, Any]) -> Reference:
         pack = p.get("pack")
         return Product(
             code=str(p["code"]),
-            name=str(p["name"]),
+            name=str(p["name"] or ""),
             spec=str(p.get("spec") or ""),
-            unit=str(p["unit"]),
+            unit=str(p["unit"] or ""),
             price=int(p["price"]) if p.get("price") is not None else None,
             aliases=tuple(str(a) for a in p.get("aliases") or ()),
             pack=Pack(int(pack["per"]), str(pack["piece"])) if pack else None,
