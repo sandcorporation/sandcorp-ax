@@ -3,7 +3,7 @@
 {% block main %}
 <section class="ax-view" aria-labelledby="w-h">
 <div class="sc-page-head"><div><h1 id="w-h" class="sc-page-head-title">{{ flow_def.writes_label }}</h1><p class="sc-page-head-sub">{{ sheet }}</p></div>
-{% if closable %}<div class="sc-page-head-actions ax-acts"><a class="sc-btn sc-btn--secondary" href="{% url 'intake:writes_export' slug=tenant.slug flow=flow_def.key %}">엑셀로 내려받기</a><a class="sc-btn sc-btn--secondary" href="?close=1">직접 넣음 여럿 닫기</a></div>{% endif %}</div>
+{% if closable %}<div class="sc-page-head-actions ax-acts"><a class="sc-btn sc-btn--secondary" href="{% url 'intake:writes_export' slug=tenant.slug flow=flow_def.key %}">엑셀로 내려받기</a><a class="sc-btn sc-btn--secondary" href="?close=1"{% if back == "close" %} data-focus{% endif %}>직접 넣음 여럿 닫기</a></div>{% endif %}</div>
 {% include "intake/_writes_tabs.html" %}
 {% if notice %}<div role="alert" tabindex="-1" autofocus class="sc-alert sc-alert--error ax-alert">{% include "web/_icon.html" with name="warn" %}<span>{{ notice }}</span></div>{% endif %}
 <dl class="sc-stat">
@@ -16,7 +16,7 @@
 {% for x in closing.jobs %}<label class="ax-check"><input type="checkbox" name="j" value="{{ x.id }}" checked> {{ x.label }}</label>{% endfor %}
 <div class="ax-ask-acts">
 <button type="submit" class="sc-btn sc-btn--danger sc-btn--sm">닫기</button>
-<a class="sc-btn sc-btn--secondary sc-btn--sm" href="?" data-esc autofocus>그만두기</a>
+<a class="sc-btn sc-btn--secondary sc-btn--sm" href="?back=close" data-esc autofocus>그만두기</a>
 </div>
 </form>{% endif %}
 {% if rows or loose %}<ul class="sc-list" aria-label="{{ flow_def.writes_label }}">

@@ -19,6 +19,7 @@
 <p class="ax-home-text"><span class="ax-home-mail">{{ request.user.email }}</span> 으로 들어왔습니다. 받은 초대 메일의 주소로 로그인하거나, 회사 관리자에게 초대를 요청하세요.</p>
 <a class="sc-btn sc-btn--secondary" href="{{ login_url }}">다른 계정으로 로그인</a>
 {% else %}
+{% if notice %}<div class="sc-alert ax-alert" role="status" tabindex="-1" data-focus><span>{{ notice.text }}</span></div>{% endif %}
 <h1 id="home-h" class="ax-home-title">{% if tenants %}회사 선택{% else %}AX{% endif %}</h1>
 {% if tenants %}<ul class="ax-tl" aria-label="회사">{% for t in tenants %}<li><a href="{% url 'intake:inbox' slug=t.slug %}"><span class="ax-tl-mark" aria-hidden="true">{{ t.name|slice:":1" }}</span><span class="ax-tl-tx">{{ t.name }}</span>{% include "web/_icon.html" with name="chevron" %}</a></li>{% endfor %}</ul>{% endif %}
 {% if invites %}<section aria-labelledby="home-inv"><h2 id="home-inv" class="ax-home-h2">받은 초대</h2>

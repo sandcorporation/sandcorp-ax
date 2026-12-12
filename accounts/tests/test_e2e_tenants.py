@@ -85,6 +85,7 @@ def test_keyboard_change_address_and_suspend_at_390px(
     page.keyboard.insert_text("boss@garam.example.test")
     page.keyboard.press("Enter")
     expect(row).to_contain_text("boss@garam.example.test")
+    expect(page.get_by_role("status")).to_be_focused()  # 초대 메일 결과 알림
     _no_side_scroll(page, "changed")
 
     row.get_by_role("button", name="가람 농자재 정지").focus()

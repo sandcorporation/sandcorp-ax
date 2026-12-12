@@ -41,6 +41,7 @@ def home(request: HttpRequest) -> HttpResponse:
         "invites": invites,
         "operator": operator,
         "login_url": HOME_LOGIN_URL,
+        "notice": request.session.pop(shell.NOTICE_KEY, None),
     }
     return render(request, "accounts/home.html", context)
 
@@ -51,8 +52,11 @@ def accept_invite(request: HttpRequest, invite_id: int) -> HttpResponse:
     user = request.user
     if not isinstance(user, User):
         return redirect_to_login("/", settings.LOGIN_URL)
-    if members.accept_open(user, invite_id) is None:
+    invite = members.accept_open(user, invite_id)
+    if invite is None:
         raise Http404
+    # 회사가 하나면 처리함의 알림으로, 여럿이면 첫 화면의 알림으로 뜬다
+    shell.notify(request, f"{invite.tenant.name} 초대를 받아들였습니다.")
     return HttpResponseRedirect("/", status=303)
 
 

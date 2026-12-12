@@ -87,6 +87,10 @@ def test_staff_takes_an_order_then_downloads_and_closes_it(
     with page.expect_download() as download:
         page.get_by_role("link", name="엑셀로 내려받기").click()
     assert download.value.suggested_filename.endswith(".xlsx")
-    page.get_by_role("link", name="직접 넣음 여럿 닫기").click()
+    bulk = page.get_by_role("link", name="직접 넣음 여럿 닫기")
+    bulk.click()
+    page.get_by_role("alertdialog").get_by_role("link", name="그만두기").click()
+    expect(bulk).to_be_focused()
+    bulk.click()
     page.get_by_role("alertdialog").get_by_role("button", name="닫기").click()
     expect(page.get_by_role("status").filter(has_text="1건 직접 넣음으로 닫음")).to_be_visible()
