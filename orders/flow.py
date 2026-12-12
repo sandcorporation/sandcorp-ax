@@ -81,7 +81,8 @@ def _md(ymd: str) -> str:
 
 def cells(line: OrderLine) -> dict[str, Any]:
     """엑셀 주문장부 한 줄의 칸들(서버 칸 이름 → 값). 도우미 설정이 칸 이름을 열에 잇는다."""
-    qty = line.qty.normalize() if isinstance(line.qty, Decimal) else line.qty
+    # `str(normalize())` 는 끝이 0 인 수를 지수 꼴(20 → 2E+1)로 적는다.
+    qty = format(line.qty.normalize(), "f") if isinstance(line.qty, Decimal) else str(line.qty)
     return {
         "id": line.ref,
         "received_at": line.received_on.isoformat(),
@@ -92,7 +93,7 @@ def cells(line: OrderLine) -> dict[str, Any]:
         "customer_name": line.customer_name,
         "item_raw": line.item_raw,
         "code": line.code,
-        "qty": str(qty),
+        "qty": qty,
         "unit": line.unit,
         "price": line.price,
         "delivery_date": line.delivery_on.isoformat() if line.delivery_on else "",
