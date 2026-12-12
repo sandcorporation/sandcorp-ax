@@ -24,7 +24,7 @@
 {% if tenants %}<ul class="ax-tl" aria-label="회사">{% for t in tenants %}<li><a href="{% url 'intake:inbox' slug=t.slug %}"><span class="ax-tl-mark" aria-hidden="true">{{ t.name|slice:":1" }}</span><span class="ax-tl-tx">{{ t.name }}</span>{% include "web/_icon.html" with name="chevron" %}</a></li>{% endfor %}</ul>{% endif %}
 {% if invites %}<section aria-labelledby="home-inv"><h2 id="home-inv" class="ax-home-h2">받은 초대</h2>
 <ul class="ax-tl" aria-label="받은 초대">{% for i in invites %}<li class="ax-tl-x"><span class="ax-tl-mark" aria-hidden="true">{{ i.tenant.name|slice:":1" }}</span><span class="ax-tl-tx">{{ i.tenant.name }}<small>{{ i.get_role_display }}</small></span>
-<form method="post" action="{% url 'accounts:accept_invite' invite_id=i.pk %}" class="ax-inline">{% csrf_token %}<button type="submit" class="sc-btn sc-btn--sm" aria-label="{{ i.tenant.name }} 초대 받아들이기">받아들이기</button></form></li>{% endfor %}</ul></section>
+<form method="post" autocomplete="off" action="{% url 'accounts:accept_invite' invite_id=i.pk %}" class="ax-inline">{% csrf_token %}<button type="submit" class="sc-btn sc-btn--sm" aria-label="{{ i.tenant.name }} 초대 받아들이기">받아들이기</button></form></li>{% endfor %}</ul></section>
 {% endif %}
 {% if operator %}<section aria-labelledby="home-ops"><h2 id="home-ops" class="ax-home-h2">운영</h2>
 <ul class="ax-tl"><li><a href="{% url 'accounts:ops_tenants' %}"><span class="ax-tl-tx">테넌트 관리</span>{% include "web/_icon.html" with name="chevron" %}</a></li></ul></section>{% endif %}

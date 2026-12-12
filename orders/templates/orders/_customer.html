@@ -1,5 +1,5 @@
 {% load orders_tags %}{% with c=card.extra.customer %}
-<form method="post" class="ax-box ax-cust" action="{% url 'orders:customer' slug=tenant.slug message_id=m.id %}" aria-labelledby="cust-h" novalidate>
+<form method="post" autocomplete="off" class="ax-box ax-cust" action="{% url 'orders:customer' slug=tenant.slug message_id=m.id %}" aria-labelledby="cust-h" novalidate>
 {% csrf_token %}
 <div class="ax-pane-h">
 <h3 id="cust-h" class="sc-field-label">{% if c.proposed %}거래처{% else %}새 거래처 · {{ c.name }}{% endif %}</h3>

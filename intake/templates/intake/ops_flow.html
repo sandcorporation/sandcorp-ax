@@ -6,7 +6,7 @@
 <div class="sc-page-head"><div><h1 class="sc-page-head-title">{{ tenant.name }} 흐름</h1></div></div>
 {% include "intake/_ops_notice.html" %}
 <div class="ax-cols">
-<form method="post" class="sc-panel ax-form" aria-labelledby="flow-h">
+<form method="post" autocomplete="off" class="sc-panel ax-form" aria-labelledby="flow-h">
 {% csrf_token %}
 <h2 class="sc-panel-title" id="flow-h">{{ chosen.label }}</h2>
 {% include "web/_form.html" %}

@@ -2,7 +2,7 @@
 {% load intake_tags %}
 {% block main %}
 <section class="ax-view" aria-labelledby="d-h">
-<form method="post" id="board" aria-label="회차">{% csrf_token %}<input type="hidden" name="day" value="{{ board.day|date:'Y-m-d' }}"><input type="hidden" name="round" value="{{ picked }}"><button type="submit" name="action" value="round" class="sc-visually-hidden" tabindex="-1" aria-hidden="true">저장</button></form>
+<form method="post" autocomplete="off" id="board" aria-label="회차">{% csrf_token %}<input type="hidden" name="day" value="{{ board.day|date:'Y-m-d' }}"><input type="hidden" name="round" value="{{ picked }}"><button type="submit" name="action" value="round" class="sc-visually-hidden" tabindex="-1" aria-hidden="true">저장</button></form>
 <div class="sc-page-head">
 <div><h1 id="d-h" class="sc-page-head-title">배차표 · {{ board.day|date:"n/j(D)" }} {{ picked|default:"회차 미정" }}</h1><p class="sc-page-head-sub">엑셀 주문장부{% if copy %} <span class="ax-mono">{{ copy.read_at|date:"H:i" }}</span> 읽음{% endif %} · 엑셀에 아직 안 쓴 확인 주문 포함</p></div>
 <div class="sc-page-head-actions" style="align-items: center">
