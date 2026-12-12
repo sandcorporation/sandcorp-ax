@@ -205,7 +205,7 @@ def linked(proposal: CustomerProposal) -> list[Message]:
 def release(proposal: CustomerProposal, code: str, name: str) -> None:
     """거래처 코드가 정해졌다: 확인 전 주문은 그 코드를 고른 상태로, 확인해 둔 주문은 줄에 코드를
     채우고 미뤄 둔 장부 쓰기를 만든다. 부른 쪽 트랜잭션에서 돈다."""
-    ref, rows = reference.current(), services.ledger_rows()
+    ref, rows = reference.current(), services.draft_ledger()
     for message in linked(proposal):
         held = _held(message)
         if message.state not in Message.OPEN and not held.exists():

@@ -11,6 +11,7 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import date, timedelta
+from functools import cached_property, lru_cache
 from typing import Any, Literal, TypedDict
 
 from connector.common_model import EXTRA_PREFIX, OLD_COLUMNS
@@ -131,10 +132,25 @@ class Reference:
         found = self.product(code)
         return found.pack if found else None
 
-    @property
+    @cached_property
     def aliases(self) -> list[Alias]:
-        found = [Alias(word, p.code) for p in self.products for word in p.aliases]
+        """품목을 찾는 말 — 다른 이름과 품목 이름(#285). 긴 말부터. 한 글자 이름은 다른 낱말 속에
+        흔해 뺀다."""
+        found = [
+            Alias(word, p.code)
+            for p in self.products
+            for word in dict.fromkeys(
+                [*map(norm, p.aliases), norm(p.name) if len(norm(p.name)) > 1 else ""]
+            )
+            if word
+        ]
         return sorted(found, key=lambda a: -len(a.word))
+
+    @cached_property
+    def units(self) -> dict[str, str]:
+        """단가표의 단위 이름(단위·묶음 낱개): 대소문자 접은 것 → 단가표 표기."""
+        names = (u.strip() for p in self.products for u in (p.unit, p.pack.piece if p.pack else ""))
+        return {u.casefold(): u for u in names if u and not u[0].isdigit()}
 
 
 # ── 초안·장부 자료 ────────────────────────────────────────────────────────────────────────
@@ -195,6 +211,10 @@ class Row:
     printed: bool = False
     alert: str = ""
     mismatch: bool = False  # 엑셀 사본에 같은 id 두 줄 — 그 id 로 쓰지 않는다
+    anon: bool = False  # 파일 사본의 id 없는 줄 — 중복·지난 주문 판정에만 쓴다(`id` 는 임시)
+
+
+LINK_MANUAL = "장부에서 직접 고치세요"  # 이을 주문이 id 없는 줄일 때
 
 
 @dataclass
@@ -399,11 +419,22 @@ UNIT_ALIAS = {
 _TENS = "열|스물|스무|서른|마흔|쉰|예순|일흔|여든|아흔"
 _ONES = "다섯|여섯|일곱|여덟|아홉|하나|한|두|둘|세|셋|석|네|넷|넉"
 _UNITS = "포대|포|묶음|개|단|롤|병|봉지|봉|박스|상자|통"
-_QTY = re.compile(
-    rf"(\d[\d,]*)\s?({_UNITS})?(?![\d])(?!\s?(?:번지|번길))"  # 「1번지」는 주소
-    rf"|(?<![가-힣])((?:{_TENS})(?:{_ONES})?|(?:{_ONES}))\s?({_UNITS})"
-    rf"|(?<![가-힣])([일이삼사오육칠팔구십백천]+)\s?({_UNITS})"
-)
+
+
+@lru_cache(maxsize=64)
+def _qty_pattern(tenant_units: frozenset[str]) -> re.Pattern[str]:
+    """수량 정규식. 단가표 단위는 대소문자 없이, 영문으로 끝나면 뒤에 영문이 없어야 한다
+    (「m」은 「10mm」의 단위가 아니다). 한자어 수(「사장」)에는 고정 목록만 붙인다."""
+    words = sorted({*_UNITS.split("|"), *tenant_units}, key=lambda u: (-len(u), u))
+    units = "|".join(
+        f"(?i:{re.escape(u)})" + ("(?![A-Za-z])" if u[-1].isascii() and u[-1].isalpha() else "")
+        for u in words
+    )
+    return re.compile(
+        rf"(\d[\d,]*)\s?({units})?(?![\d])(?!\s?(?:번지|번길))"  # 「1번지」는 주소
+        rf"|(?<![가-힣])((?:{_TENS})(?:{_ONES})?|(?:{_ONES}))\s?({units})"
+        rf"|(?<![가-힣])([일이삼사오육칠팔구십백천]+)\s?({_UNITS})"
+    )
 
 
 @dataclass(frozen=True)
@@ -445,8 +476,10 @@ def _mask_names(ref: Reference | None, text: str) -> str:
     if ref is None:
         return text
     for p in sorted(ref.products, key=lambda x: len(x.name), reverse=True):
-        if any(ch.isdigit() for ch in p.name) and p.name in text:
-            text = text.replace(p.name, re.sub(r"\d", "#", p.name))
+        if any(ch.isdigit() for ch in p.name):
+            # 이름으로 찾을 때처럼(#285) 띄어쓰기·대소문자는 가리지 않는다.
+            name = r"\s*".join(map(re.escape, "".join(p.name.split())))
+            text = re.sub(f"(?i){name}", lambda m: re.sub(r"\d", "#", m[0]), text)
     for p in ref.products:
         tail = _digit_tail(p.name)
         if not tail or not p.aliases:
@@ -487,7 +520,8 @@ def find_qtys(text: str, ref: Reference | None = None) -> list[Qty]:
     # 전화번호의 숫자는 수량이 아니다(#229). 길이는 그대로 둔다.
     masked = PHONE.sub(lambda m: "#" * len(m[0]), _mask_names(ref, text))
     masked = _DUE.sub(lambda m: "#" * len(m[0]), masked)
-    for m in _QTY.finditer(masked):
+    units = ref.units if ref else {}
+    for m in _qty_pattern(frozenset(units)).finditer(masked):
         if m[1] is not None:
             value, unit_raw = int(m[1].replace(",", "")), m[2]
         elif m[3] is not None:
@@ -496,7 +530,9 @@ def find_qtys(text: str, ref: Reference | None = None) -> list[Qty]:
             value, unit_raw = _sino(m[5]), m[6]
         if not value:
             continue
-        unit = UNIT_ALIAS[unit_raw] if unit_raw else None
+        unit = None
+        if unit_raw:  # 단가표에 그 이름이 있으면 그 표기, 없으면 고정 목록의 이름
+            unit = units.get(unit_raw.casefold()) or UNIT_ALIAS[unit_raw]
         out.append(Qty(value, unit, m[0].strip(), m.start(), m.end()))
     return out
 
@@ -507,11 +543,14 @@ def find_qtys(text: str, ref: Reference | None = None) -> list[Qty]:
 def find_aliases(ref: Reference, text: str) -> list[str]:
     rest = norm(text)
     codes: list[str] = []
+    # 같은 말을 쓰는 품목이 여럿이면(규격만 다른 이름) 모두 후보다.
+    words: dict[str, list[str]] = {}
     for alias in ref.aliases:
-        if alias.word in rest:
-            if alias.code not in codes:
-                codes.append(alias.code)
-            rest = "§".join(rest.split(alias.word))
+        words.setdefault(alias.word, []).append(alias.code)
+    for word, found in words.items():
+        if word in rest:
+            codes += [c for c in found if c not in codes]
+            rest = "§".join(rest.split(word))
     return codes
 
 
@@ -831,8 +870,15 @@ def row_summary(ref: Reference, row: Row, *, with_time: bool = False) -> str:
 
 
 def row_origin(row: Row) -> str:
-    when = f"{md(row.at[:10])} {row.at[11:16]}".strip() if row.at else md(row.received_at)
-    return f"{when} · {row.source or ''} · 입력 {row.by or '?'}"
+    """장부 줄의 때 · 받은 길 · 넣은 사람 — 장부에 없는 칸은 빼고."""
+    when = f"{md(row.at[:10])} {row.at[11:16]}".strip() if row.at else ""
+    by = f"입력 {row.by}" if row.by else ""
+    return " · ".join(x for x in (when or md(row.received_at), row.source, by) if x)
+
+
+def _entered_by(rows: Sequence[Row]) -> str:
+    names = "·".join(r.by for r in rows if r.by)
+    return f"입력: {names}, " if names else ""
 
 
 def _strip_honorific(s: str) -> str:
@@ -873,6 +919,8 @@ def refresh_links(ref: Reference, draft: Draft, ledger: Sequence[Row]) -> Draft:
     rows = [r for r in customer_rows(draft, ledger) if r.status != CANCELLED]
     if draft.kind != "inquiry":
         rows = [r for r in rows if not r.shipped]
+    manual = draft.kind != "inquiry" and any(r.anon for r in rows)
+    rows = [r for r in rows if not r.anon]
     picked = rows
     if draft.mentioned_codes:
         mentioned = [r for r in rows if r.code in draft.mentioned_codes]
@@ -888,12 +936,14 @@ def refresh_links(ref: Reference, draft: Draft, ledger: Sequence[Row]) -> Draft:
             if draft.kind == "inquiry"
             else "연결할 미출고 주문이 없음"
         )
+    if manual:
+        draft.link_note = LINK_MANUAL
     groups: dict[str, list[Row]] = {}
     for r in picked:
         if r.code:
             groups.setdefault(r.code, []).append(r)
     draft.dup_warn = [
-        f"{row_item_label(ref, g[0])} 장부에 {len(g)}줄(입력: {'·'.join(r.by for r in g)}, "
+        f"{row_item_label(ref, g[0])} 장부에 {len(g)}줄({_entered_by(g)}"
         f"합계 {_n(sum(_num(r.qty) for r in g))}) — 같은 주문이 두 번 들어갔는지 확인"
         for g in groups.values()
         if len(g) > 1
@@ -946,11 +996,11 @@ def qty_keys(ref: Reference, qty: object, unit: str | None, code: str | None) ->
     if not p or not n > 0:
         return []
     out = []
-    if not unit or unit == p.unit:
+    if not unit or _same_unit(unit, p.unit):
         out.append(str(_n(n)))
-    if pk and (not unit or unit == pk.piece) and n % pk.per == 0:
+    if pk and (not unit or _same_unit(unit, pk.piece)) and n % pk.per == 0:
         out.append(str(_n(n / pk.per)))
-    if unit and unit != p.unit and not (pk and unit == pk.piece):
+    if unit and not _same_unit(unit, p.unit) and not (pk and _same_unit(unit, pk.piece)):
         out.append(f"{_n(n)}{unit}")
     return out
 
@@ -997,6 +1047,10 @@ def find_duplicates(ref: Reference, draft: Draft, ledger: Sequence[Row] | None) 
 # ── 단위 ─────────────────────────────────────────────────────────────────────────────────
 
 
+def _same_unit(a: str, b: str) -> bool:
+    return a.casefold() == b.casefold()
+
+
 def unit_key(customer: str, code: str | None, unit_raw: str | None) -> str:
     return f"{customer}|{code}|{unit_raw}"
 
@@ -1009,7 +1063,7 @@ def _remembered(line: Line, draft: Draft | None) -> UnitMemo | None:
 
 def unit_issue(ref: Reference, line: Line, code: str | None) -> str:
     p = ref.product(code)
-    if not p or not line.unit or line.unit == p.unit:
+    if not p or not line.unit or _same_unit(line.unit, p.unit):
         return ""
     return f"단가표 {p.unit}"
 
@@ -1021,7 +1075,7 @@ def apply_unit(ref: Reference, line: Line, draft: Draft | None = None) -> Line:
     if not p or line.qty_raw is None:
         return line
     q, u = line.qty_raw, line.unit_raw
-    memo = _remembered(line, draft) if u and u != p.unit else None
+    memo = _remembered(line, draft) if u and not _same_unit(u, p.unit) else None
     if memo:
         line.qty, line.unit = _n(q * memo.ratio), memo.unit
         line.conversion = f"{_n(q)}{u} → {line.qty}{memo.unit} (이전에 정함)"
@@ -1029,9 +1083,9 @@ def apply_unit(ref: Reference, line: Line, draft: Draft | None = None) -> Line:
     if not u:
         line.qty, line.unit = q, p.unit
         line.unit_flag = f"단위 없음 — 단가표 단위({p.unit})로 채움"
-    elif u == p.unit:
-        line.qty, line.unit = q, u
-    elif p.pack and u == p.pack.piece:
+    elif _same_unit(u, p.unit):
+        line.qty, line.unit = q, p.unit
+    elif p.pack and _same_unit(u, p.pack.piece):
         per = p.pack.per
         if q % per == 0:
             line.qty, line.unit = _n(q / per), p.unit
@@ -1354,9 +1408,9 @@ def confirm(ref: Reference, draft: Draft, state: State, *, by: str = "한") -> C
     def remember(line: Line, code: str | None) -> None:
         """말 단위가 단가표와 달랐던 줄: 사람이 정한 단위·배수를 기억."""
         p = ref.product(code)
-        if not p or not cust or not line.unit_raw or line.unit_raw == p.unit:
+        if not p or not cust or not line.unit_raw or _same_unit(line.unit_raw, p.unit):
             return
-        if p.pack and line.unit_raw == p.pack.piece:
+        if p.pack and _same_unit(line.unit_raw, p.pack.piece):
             return
         if not _num(line.qty_raw) > 0 or line.unit != p.unit:
             return
@@ -1531,9 +1585,9 @@ def reference_from_dict(data: Mapping[str, Any]) -> Reference:
         pack = p.get("pack")
         return Product(
             code=str(p["code"]),
-            name=str(p["name"]),
+            name=str(p["name"] or ""),
             spec=str(p.get("spec") or ""),
-            unit=str(p["unit"]),
+            unit=str(p["unit"] or ""),
             price=int(p["price"]) if p.get("price") is not None else None,
             aliases=tuple(str(a) for a in p.get("aliases") or ()),
             pack=Pack(int(pack["per"]), str(pack["piece"])) if pack else None,

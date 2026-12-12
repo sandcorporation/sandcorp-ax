@@ -56,7 +56,12 @@ def follow(job: Job) -> None:
     for h in read:
         SheetHeader.objects.update_or_create(
             tab=h["tab"],
-            defaults={"header_row": h["header_row"], "values": h["values"], "read_at": at},
+            defaults={
+                "header_row": h["header_row"],
+                "values": h["values"],
+                "read_at": at,
+                "file": None,
+            },
         )
     if "tab" not in job.payload:
         SheetHeader.objects.exclude(tab__in=[h["tab"] for h in read]).delete()

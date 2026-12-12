@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from typing import Any
 
 from django.contrib.auth.base_user import AbstractBaseUser
@@ -16,7 +17,7 @@ from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.errors import Conflict
 
 from connector import jobs, replies, snapshots
-from connector.models import Job, Snapshot, Write
+from connector.models import Helper, Job, Snapshot, Write
 from intake import flows
 from intake.card_hooks import card_changed
 from intake.config_flow import ConfigFlow
@@ -155,9 +156,55 @@ def manual(message_id: str, by: AbstractBaseUser) -> Write:
         raise StillWriting("도우미가 쓰는 중입니다. 결과를 기다립니다.")
     write.status, write.updated_at = W.MANUAL, now()
     write.save(update_fields=["status", "updated_at"])
-    _ledger(write, LedgerEntry.Action.WRITE_MANUAL, by)
+    # 도우미 없이 닫은 줄은 사본에 보일 때까지 장부에 남는다(`helped_manual_lines`)
+    mark = {} if Helper.objects.exists() else {"unhelped": True}
+    _ledger(write, LedgerEntry.Action.WRITE_MANUAL, by, **mark)
     card_changed(write.message)
     return write
+
+
+def waiting(flow_key: str) -> list[Write]:
+    """그 업무의 손으로 닫을 수 있는 대기 쓰기 — 도우미가 쓰는 중인 것은 뺀다."""
+    found = Write.objects.filter(
+        status=W.WAITING, target=Write.Target.EXCEL, message__paste__flow=flow_key
+    )
+    return list(found.exclude(job__status=Job.Status.WRITING).order_by("updated_at", "pk"))
+
+
+@dataclass(frozen=True)
+class Closed:
+    closed: int
+    busy: int  # 도우미가 쓰는 중이라 남은 수
+
+
+def close_by_hand(
+    message_ids: Iterable[str], job_ids: Iterable[str], by: AbstractBaseUser
+) -> Closed:
+    """여럿을 한 번에 「직접 넣음」. `job_ids` 는 건이 없는 일감(단가 등). 그 사이 끝났거나
+    닫힌 것은 건너뛰고, 도우미가 쓰는 중인 것은 남긴다."""
+    closed = busy = 0
+    for message_id in message_ids:
+        try:
+            manual(message_id, by)
+        except StillWriting:
+            busy += 1
+        except NotOpen:
+            continue
+        else:
+            closed += 1
+    for job_id in job_ids:
+        with transaction.atomic():
+            if jobs.close(job_id, by_hand=True):
+                closed += 1
+                job = Job.objects.get(pk=job_id)
+                LedgerEntry.objects.create(
+                    action=LedgerEntry.Action.WRITE_MANUAL,
+                    actor_id=by.pk,
+                    data={"lines": [x["id"] for x in job.payload.get("lines", [])], "job": job_id},
+                )
+            elif Job.objects.filter(pk=job_id, status=Job.Status.WRITING).exists():
+                busy += 1
+    return Closed(closed, busy)
 
 
 def manual_lines() -> set[str]:
@@ -166,6 +213,29 @@ def manual_lines() -> set[str]:
     for lines in Write.objects.filter(status=W.MANUAL).values_list("lines", flat=True):
         out.update(str(x) for x in lines)
     return out
+
+
+def helped_manual_lines() -> set[str]:
+    """「직접 넣음」 줄 가운데 앱 장부에서 빼는 것 — 도우미가 있을 때 닫아 사본이 곧 따라온다.
+    도우미 없이 닫은 줄은 그 id 가 사본에 보이기 전까지 앱 장부가 그 주문이다."""
+    unhelped = LedgerEntry.objects.filter(
+        action=LedgerEntry.Action.WRITE_MANUAL, data__unhelped=True
+    )
+    kept = {str(x) for data in unhelped.values_list("data", flat=True) for x in data["lines"]}
+    return manual_lines() - kept
+
+
+def hand_priced(sheet: str) -> set[str]:
+    """그 시트의 마지막 사본보다 늦게 사람이 손으로 단가를 넣은 줄 id."""
+    closed = Job.objects.filter(kind=Job.Kind.WRITE, status=Job.Status.CLOSED, result__manual=True)
+    closed = closed.filter(payload__sheet=sheet)
+    if snapshot := Snapshot.objects.filter(sheet=sheet).first():
+        closed = closed.filter(done_at__gt=snapshot.read_at)
+    return {
+        str(line["id"])
+        for payload in closed.values_list("payload", flat=True)
+        for line in payload.get("lines", [])
+    }
 
 
 _WAIT = {
@@ -212,10 +282,11 @@ def reason(write: Write) -> str:
 def pending_lines(sheet: str) -> set[str]:
     """엑셀 사본에 아직 반영되지 않은 쓰기의 줄 id.
 
-    대기·실패·불일치 쓰기의 줄, 그리고 완료됐어도 그 시트의 마지막 사본보다 늦게 끝난 쓰기의 줄.
+    대기·실패·불일치 쓰기의 줄, 그리고 완료·직접 넣음이어도 그 시트의 마지막 사본보다 늦게 끝난
+    쓰기의 줄.
     """
     snapshot = Snapshot.objects.filter(sheet=sheet).first()
-    done = Q(status=W.DONE)
+    done = Q(status__in=(W.DONE, W.MANUAL))
     if snapshot is not None:
         done &= Q(updated_at__gt=snapshot.read_at)
     out: set[str] = set()

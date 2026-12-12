@@ -1,0 +1,373 @@
+"""도우미 없는 쓰기 대기: 엑셀로 내려받기, 직접 넣음 여럿 닫기, 닫은 줄이 앱 장부에 남기."""
+
+from __future__ import annotations
+
+import io
+import json
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from openpyxl import load_workbook
+from sandcorp_kit.core.clock import FixedClock, use_clock
+from sandcorp_kit.core.context import with_tenant
+
+from accounts.testing import Seat, assert_closed, assert_isolated, seat
+from connector import jobs, writes
+from connector.models import Helper, Job, Write
+from intake import flows
+from intake.models import LedgerEntry, Message
+from intake.tests.test_ledger_copy import (
+    DAY,
+    FARM_BOOK,
+    FARM_MAP,
+    OFFICE_BOOK,
+    OFFICE_MAP,
+    T0,
+    Choices,
+    filed,
+)
+from intake.tests.test_ledger_upload import send, xlsx
+from orders import dispatch, prices, reference, services
+from orders.models import OrderLine
+
+pytestmark = pytest.mark.django_db(transaction=True)
+
+DATA = Path(__file__).parent / "data" / "reference.json"
+EXPORT = "w/orders/writes/export/"
+CLOSE = "w/orders/writes/close/"
+SHIP = "2026-04-15"
+
+_HEAD = ["주문번호", "접수일", "거래처코드", "품목코드", "수량", "단위", "배송일", "단가", "기사"]
+# 손으로 쓰는 열(기사·비고)과 맞추지 않는 열(메모)이 있는 농자재 주문 탭.
+FARM_FULL: dict[str, list[list[Any]]] = FARM_BOOK | {
+    "주문": [
+        [*_HEAD, "비고", "메모"],
+        [
+            "XL1",
+            datetime(2026, 4, 13),
+            "C1",
+            "F03",
+            4,
+            "포",
+            datetime(2026, 4, 15),
+            None,
+            "@김기사",
+            "+문 앞",
+            "손 메모",
+        ],
+    ]
+}
+FARM_FULL_MAP: Choices = FARM_MAP | {
+    "주문": (
+        "orders",
+        "A",
+        FARM_MAP["주문"][2] | {"H": "price", "I": "driver", "J": "note"},
+    )
+}
+
+
+def _filed(book: dict[str, list[list[Any]]], choices: Choices) -> Seat:
+    """사본 때를 시험 시각으로 — 닫은 때와 앞뒤를 가린다."""
+    with use_clock(FixedClock(T0)):
+        return filed(book, choices)
+
+
+def _paste(who: Seat, line: str, at: timedelta = timedelta()) -> Message:
+    with use_clock(FixedClock(T0 + at)):
+        assert who.client.post(who.url(), {"text": DAY + line}).status_code == 303
+    with with_tenant(who.tenant):
+        found = Message.objects.order_by("-paste__pasted_at", "-position").first()
+    assert found is not None
+    return found
+
+
+def _confirm(who: Seat, message: Message, at: timedelta, **change: str) -> None:
+    """화면이 채워 보내는 값으로 확인(`change` 는 고친 칸)."""
+    with with_tenant(who.tenant):
+        form = flows.of(message).confirm_form(message)
+    data = dict(form.lists()) | change
+    with use_clock(FixedClock(T0 + at)):
+        r = who.client.post(who.url(f"m/{message.pk}/"), data)
+    assert r.status_code == 303, r.content.decode()[:2000]
+
+
+def _order(who: Seat, line: str, minute: int = 0, **change: str) -> str:
+    """붙여넣고 확인한 뒤 그 건이 쓰라고 한 줄 id(하나)."""
+    message = _paste(who, line, timedelta(minutes=minute))
+    _confirm(who, message, timedelta(minutes=minute, seconds=20), **change)
+    with with_tenant(who.tenant):
+        [ref] = Write.objects.get(message=message).lines
+    return str(ref)
+
+
+def _download(who: Seat) -> list[list[Any]]:
+    with use_clock(FixedClock(T0 + timedelta(hours=1))):
+        r = who.client.get(who.url(EXPORT))
+    assert r.status_code == 200, r.status_code
+    assert r["Content-Disposition"].startswith("attachment")
+    book = load_workbook(io.BytesIO(r.content))
+    assert len(book.worksheets) == 1
+    return [[c.value for c in row] for row in book.worksheets[0].iter_rows()]
+
+
+def _by_id(rows: list[list[Any]], column: str) -> dict[str, dict[str, Any]]:
+    head = [str(h) for h in rows[0]]
+    named = [dict(zip(head, row, strict=True)) for row in rows[1:]]
+    ids = [str(r[column]) for r in named]
+    assert len(ids) == len(set(ids)), ids
+    return dict(zip(ids, named, strict=True))
+
+
+def _asked(who: Seat) -> tuple[list[str], list[str]]:
+    """확인 칸에 실린 (건, 단가 일감) id."""
+    with use_clock(FixedClock(T0 + timedelta(hours=1))):
+        context = who.client.get(who.url("writes/?close=1")).context
+    closing = context["closing"]
+    if closing is None:
+        return [], []
+    return [x.id for x in closing.writes], [x.id for x in closing.jobs]
+
+
+def _close(who: Seat, at: timedelta = timedelta(hours=1)) -> None:
+    message_ids, job_ids = _asked(who)
+    with use_clock(FixedClock(T0 + at)):
+        r = who.client.post(who.url(CLOSE), {"sure": "1", "m": message_ids, "j": job_ids})
+    assert r.status_code == 303, r.status_code
+
+
+def _ledger(who: Seat) -> dict[str, Any]:
+    with with_tenant(who.tenant):
+        return {r.id: r for r in services.ledger_rows()}
+
+
+def _board(who: Seat) -> dict[str, Any]:
+    with with_tenant(who.tenant):
+        return {x.row["id"]: x for x in dispatch.board(date(2026, 4, 15)).lines}
+
+
+def test_columns_follow_the_order_mapping_with_one_row_per_line() -> None:
+    admin = _filed(FARM_FULL, FARM_FULL_MAP)
+    new = _order(admin, "[박말순] [오전 9:00] 고토 6포")
+    assert _order(admin, "[박말순] [오전 9:05] 고토 8포로 변경해주세요", 5, link="XL1") == "XL1"
+    assert _order(admin, "[박말순] [오전 9:10] 고토 9포로 변경해주세요", 10, link="XL1") == "XL1"
+
+    rows = _download(admin)
+    assert rows[0] == [*_HEAD, "비고", "메모", "구분"]
+    found = _by_id(rows, "주문번호")
+    assert set(found) == {"XL1", new}
+    changed, added = found["XL1"], found[new]
+    assert (changed["구분"], changed["수량"]) == ("고침", 9)
+    assert (changed["기사"], changed["메모"]) == ("@김기사", None)
+    assert changed["비고"].startswith("+문 앞 / 변경")  # 앱이 덧붙인 변경 기록
+    assert (added["구분"], added["수량"], added["거래처코드"], added["품목코드"]) == (
+        "새 줄",
+        6,
+        "C1",
+        "F03",
+    )
+    assert added["접수일"] == datetime(2026, 4, 14)
+
+
+def test_download_changes_nothing() -> None:
+    admin = _filed(FARM_FULL, FARM_FULL_MAP)
+    _order(admin, "[박말순] [오전 9:00] 고토 6포")
+    first = _download(admin)
+    assert _download(admin) == first
+    with with_tenant(admin.tenant):
+        [write] = Write.objects.select_related("job")
+        assert write.job is not None
+        assert (write.status, write.job.status) == ("waiting", "open")
+
+
+def test_cancel_of_an_order_never_in_excel_is_left_out() -> None:
+    admin = _filed(FARM_FULL, FARM_FULL_MAP)
+    ref = _order(admin, "[박말순] [오전 9:00] 고토 6포")
+    assert _order(admin, "[박말순] [오전 9:05] 6포 취소해주세요", 5, link=ref) == ref
+    assert _order(admin, "[박말순] [오전 9:10] 4포 취소해주세요", 10, link="XL1") == "XL1"
+
+    found = _by_id(_download(admin), "주문번호")
+    assert {k: (v["구분"], v["수량"]) for k, v in found.items()} == {"XL1": ("취소", 4)}
+
+
+def test_price_jobs_are_changes_that_keep_hand_written_cells() -> None:
+    admin = _filed(FARM_FULL, FARM_FULL_MAP)
+    with with_tenant(admin.tenant), use_clock(FixedClock(T0)):
+        prices.set_price("XL1", 13000)
+
+    row = _by_id(_download(admin), "주문번호")["XL1"]
+    assert (row["구분"], row["단가"], row["수량"], row["기사"]) == ("고침", 13000, 4, "@김기사")
+
+
+def test_cells_that_look_like_formulas_stay_text() -> None:
+    admin = _filed(FARM_FULL, FARM_FULL_MAP)
+    ref = _order(admin, "[박말순] [오전 9:00] 고토 6포", note="=1+1")
+    with with_tenant(admin.tenant), use_clock(FixedClock(T0)):
+        prices.set_price("XL1", 13000)  # 손으로 쓴 칸이 있는 줄도 싣는다
+
+    with use_clock(FixedClock(T0 + timedelta(hours=1))):
+        content = admin.client.get(admin.url(EXPORT)).content
+    sheet = load_workbook(io.BytesIO(content)).worksheets[0]
+    cells = {c.value: c for row in sheet.iter_rows() for c in row}
+    for text in ("=1+1", "@김기사", "+문 앞"):
+        assert cells[text].data_type == "s", text
+    assert ref in cells
+
+
+def test_without_an_order_mapping_the_common_model_columns_are_used() -> None:
+    who = seat("alpha")
+    with with_tenant(who.tenant):
+        reference.replace(json.loads(DATA.read_text()))
+    message = _paste(who, "[박말순] [오전 7:02] 복합비료 세포")
+    _confirm(who, message, timedelta(seconds=20))
+
+    rows = _download(who)
+    assert rows[0][:5] == ["id", "받은 날", "거래처 코드", "품목 코드", "수량"]
+    assert rows[0][-4:] == ["회차", "기사", "출고", "구분"]
+    assert [r[-1] for r in rows[1:]] == ["새 줄"]
+
+
+def test_order_tab_without_an_id_column_gets_one_after_the_mapped_columns() -> None:
+    """둘째 사용 예(사무용품): 주문 탭에 코드 열이 없고 코드가 숫자다."""
+    admin = _filed(OFFICE_BOOK, OFFICE_MAP)
+    ref = _order(admin, "[문구점] [오전 9:00] 볼펜 20EA")
+
+    rows = _download(admin)
+    assert rows[0] == ["접수일", "업체코드", "품번", "수량", "단위", "납품일", "id", "구분"]
+    assert rows[1][1:5] == ["1001", "2001", 20, "EA"]
+    assert rows[1][6:] == [ref, "새 줄"]
+
+
+def test_without_anything_waiting_there_is_no_download() -> None:
+    admin = _filed(FARM_BOOK, FARM_MAP)
+    r = admin.client.get(admin.url(EXPORT))
+    assert (r.status_code, r["Location"]) == (303, admin.url("w/orders/writes/"))
+    assert EXPORT not in admin.client.get(admin.url("writes/")).content.decode()
+
+
+def test_download_and_close_stay_inside_the_tenant() -> None:
+    admin = _filed(FARM_FULL, FARM_FULL_MAP)
+    ref = _order(admin, "[박말순] [오전 9:00] 고토 6포")
+    with with_tenant(admin.tenant), use_clock(FixedClock(T0)):
+        prices.set_price("XL1", 13000)
+    message_ids, job_ids = _asked(admin)
+    assert (len(message_ids), len(job_ids)) == (1, 1)
+
+    other = seat("bravo")
+    assert other.client.get(other.url(EXPORT)).status_code == 303
+    assert_isolated(other, ["writes/", "writes/?close=1"], [ref, *message_ids, *job_ids])
+    other.client.post(other.url(CLOSE), {"sure": "1", "m": message_ids, "j": job_ids})
+    assert_closed(other, admin, [EXPORT])
+    assert _asked(admin) == (message_ids, job_ids)
+
+
+def test_closing_needs_the_confirmation_step() -> None:
+    admin = _filed(FARM_BOOK, FARM_MAP)
+    _order(admin, "[박말순] [오전 9:00] 고토 6포")
+    page = admin.client.get(admin.url("writes/")).content.decode()
+    assert "?close=1" in page and EXPORT in page and 'role="alertdialog"' not in page
+    asked = admin.client.get(admin.url("writes/?close=1")).content.decode()
+    assert 'role="alertdialog"' in asked and "되돌릴 수 없" in asked and 'name="sure"' in asked
+
+    message_ids, _ = _asked(admin)
+    assert admin.client.post(admin.url(CLOSE), {"m": message_ids}).status_code == 400
+    assert admin.client.post(admin.url(CLOSE), {"sure": "1"}).status_code == 400
+    with with_tenant(admin.tenant):
+        assert Write.objects.get().status == "waiting"
+
+
+def test_closing_many_closes_writes_and_price_jobs_at_once() -> None:
+    admin = _filed(FARM_FULL, FARM_FULL_MAP)
+    _order(admin, "[박말순] [오전 9:00] 고토 6포")
+    _order(admin, "[박말순] [오전 9:05] 고토 7포", 5)
+    with with_tenant(admin.tenant), use_clock(FixedClock(T0)):
+        prices.set_price("XL1", 13000)
+
+    _close(admin)
+
+    with with_tenant(admin.tenant):
+        assert [w.status for w in Write.objects.all()] == ["manual", "manual"]
+        assert {j.status for j in Job.objects.filter(kind=Job.Kind.WRITE)} == {"closed"}
+        closed = LedgerEntry.objects.filter(action=LedgerEntry.Action.WRITE_MANUAL)
+        assert closed.count() == 3
+        assert "XL1" not in [i.id for i in prices.items()]  # 손으로 넣은 단가는 다시 묻지 않는다
+    assert _asked(admin) == ([], [])
+
+
+def test_a_write_the_helper_is_writing_is_left_open() -> None:
+    admin = _filed(FARM_BOOK, FARM_MAP)
+    _order(admin, "[박말순] [오전 9:00] 고토 6포")
+    _order(admin, "[박말순] [오전 9:05] 고토 7포", 5)
+    message_ids, _ = _asked(admin)
+    with with_tenant(admin.tenant):
+        first = Write.objects.select_related("job").get(message_id=message_ids[0])
+        assert first.job is not None
+        with use_clock(FixedClock(T0 + timedelta(hours=1))):
+            Job.objects.filter(pk=first.job.pk).update(status="writing")
+    with use_clock(FixedClock(T0 + timedelta(hours=1))):
+        r = admin.client.post(admin.url(CLOSE), {"sure": "1", "m": message_ids}, follow=True)
+    assert "쓰는 중" in r.content.decode()
+    with with_tenant(admin.tenant):
+        assert sorted(w.status for w in Write.objects.all()) == ["manual", "waiting"]
+
+
+def test_hand_closed_new_line_stays_until_a_copy_shows_its_id() -> None:
+    admin = _filed(FARM_BOOK, FARM_MAP)
+    ref = _order(admin, "[박말순] [오전 9:00] 고토 6포")
+    _close(admin)
+
+    assert ref in _ledger(admin)
+    line = _board(admin)[ref]
+    assert (line.unwritten, line.pending) == (False, False)
+    again = _paste(admin, "[박말순] [오전 9:30] 고토 6포", timedelta(minutes=90))
+    assert "장부에 같은 주문" in admin.client.get(admin.url(f"?m={again.id}")).content.decode()
+
+    pasted = [ref, datetime(2026, 4, 14), "C1", "F03", 6, "포", datetime(2026, 4, 15)]
+    book = FARM_BOOK | {"주문": [*FARM_BOOK["주문"], pasted]}
+    with use_clock(FixedClock(T0 + timedelta(hours=2))):
+        assert send(admin, "장부.xlsx", xlsx(book)).status_code == 302
+    assert sorted(_ledger(admin)) == sorted(["XL1", ref])
+    assert _ledger(admin)[ref].qty == 6
+
+
+def test_hand_closed_change_and_cancel_lie_over_the_older_copy() -> None:
+    admin = _filed(FARM_BOOK, FARM_MAP)
+    _order(admin, "[박말순] [오전 9:00] 고토 8포로 변경해주세요", link="XL1")
+    _close(admin)
+    line = _board(admin)["XL1"]
+    assert (line.row["qty"], line.pending) == ("8포", True)
+
+    _order(admin, "[박말순] [오전 9:10] 8포 취소해주세요", 70, link="XL1")
+    _close(admin, timedelta(hours=2))
+    assert "XL1" not in _board(admin)
+
+
+def test_closed_price_is_asked_again_when_a_newer_copy_still_lacks_it() -> None:
+    admin = _filed(FARM_FULL, FARM_FULL_MAP)
+    with with_tenant(admin.tenant), use_clock(FixedClock(T0)):
+        prices.set_price("XL1", 13000)
+    _close(admin)
+    with with_tenant(admin.tenant):
+        assert prices.items() == []
+
+    book = FARM_FULL | {"주문": [FARM_FULL["주문"][0], [*FARM_FULL["주문"][1][:-1], "새 메모"]]}
+    book["주문"][1][4] = 5  # 사본이 바뀌어야 새로 받는다
+    with use_clock(FixedClock(T0 + timedelta(hours=2))):
+        assert send(admin, "장부.xlsx", xlsx(book)).status_code == 302
+    with with_tenant(admin.tenant):
+        assert [i.id for i in prices.items()] == ["XL1"]
+
+
+def test_lines_closed_while_a_helper_exists_leave_the_app_ledger() -> None:
+    """도우미가 있으면 손으로 친 엑셀 줄에 도우미가 새 id 를 채운다 — 앱 줄은 겹치지 않게 뺀다."""
+    admin = _filed(FARM_BOOK, FARM_MAP)
+    ref = _order(admin, "[박말순] [오전 9:00] 고토 6포")
+    with with_tenant(admin.tenant):
+        Helper.objects.create(client_id="h", seen_at=T0)
+    _close(admin)
+    assert ref not in _ledger(admin)
+    with with_tenant(admin.tenant):
+        assert OrderLine.objects.filter(ref=ref).exists()
+        assert writes.manual_lines() == {ref}
+        assert jobs.claim() == []

@@ -68,13 +68,17 @@ def open_invites(email: str) -> list[Invite]:
 
 
 class Blocked(Exception):
-    """막힌(disabled) 사람은 걸린 초대로도 들어오지 못한다 — 되살리기는 관리자 몫이다."""
+    """막힌(disabled) 사람은 걸린 초대로도 들어오지 못한다 — 되살리기는 관리자 몫이다.
+    그새 거둔(취소·삭제) 초대도 같다."""
 
 
 @transaction.atomic
 def accept(invite: Invite, user: User) -> Membership:
     tenant = invite.tenant
     with with_tenant(tenant):
+        # 목록을 읽은 뒤 운영자가 주소를 바꾸거나 테넌트를 지웠으면 잠금에서 기다렸다가 거른다.
+        if _pending(Invite.objects.select_for_update().filter(pk=invite.pk)).first() is None:
+            raise Blocked(invite.pk)
         membership, _ = Membership.objects.select_for_update().get_or_create(
             tenant=tenant, user=user, defaults={"status": Membership.Status.ACTIVE}
         )
@@ -207,6 +211,12 @@ def cancel_invite(email: str, by: AbstractBaseUser | None) -> Invite | None:
     found = open_invite(email)
     if found is None or found.role == Invite.Role.OWNER:
         return None
+    withdraw(found, by)
+    return found
+
+
+def withdraw(found: Invite, by: AbstractBaseUser | None) -> None:
+    """걸린 초대를 거둔다(문맥 테넌트) — 그 초대로는 들어올 수 없다."""
     found.canceled_at = now()
     found.save(update_fields=["canceled_at"])
     record_change(
@@ -216,7 +226,6 @@ def cancel_invite(email: str, by: AbstractBaseUser | None) -> Invite | None:
         changes={"canceled_at": [None, found.canceled_at.isoformat()]},
         meta={"by": by.pk if by else None},
     )
-    return found
 
 
 def block(principal: Principal, membership_id: int) -> Membership:

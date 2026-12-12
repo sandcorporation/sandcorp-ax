@@ -28,7 +28,7 @@ from sandcorp_kit.jobs.registry import JobContext, periodic
 
 from connector import mapping
 from connector.common_model import KINDS
-from connector.models import Job
+from connector.models import Job, LedgerFile, Snapshot
 
 LEASE = timedelta(minutes=2)
 BATCH = 20
@@ -88,7 +88,7 @@ def create(kind: str, payload: dict[str, Any] | None = None) -> Job:
     payload = dict(payload or {})
     if kind == Job.Kind.WRITE and payload.get("sheet") in NO_NEW_ROWS and _adds_rows(payload):
         raise InvalidArgs(f"{KINDS[payload['sheet']]} 시트에는 새 줄을 쓰지 않는다")
-    if kind == Job.Kind.WRITE and (found := mapping.sheets().get(payload.get("sheet", ""))):
+    if kind == Job.Kind.WRITE and (found := mapping.helper_sheets().get(payload.get("sheet", ""))):
         payload["map"] = found
     job = Job(kind=kind, payload=payload)
     MACHINE.check_initial(Job.Status.OPEN, job)
@@ -96,14 +96,29 @@ def create(kind: str, payload: dict[str, Any] | None = None) -> Job:
     return job
 
 
+def _file_only() -> set[str]:
+    """장부 파일로 시작해 도우미 사본이 한 번도 없던 공용 모형 시트."""
+    if not LedgerFile.objects.exists():
+        return set()
+    copied = Snapshot.objects.filter(source=Snapshot.Source.HELPER)
+    return set(KINDS) - set(copied.values_list("sheet", flat=True))
+
+
 def claim() -> list[Job]:
-    """문맥 테넌트의 대기 일감(과 기한 지난 집힌 일감)을 집는다."""
+    """문맥 테넌트의 대기 일감(과 기한 지난 집힌 일감)을 집는다.
+
+    파일로만 시작한 시트에 도우미가 쓸 맞춤이 없으면 그 시트의 쓰기 일감은 내주지 않는다. 그런
+    시트의 일감은 만들 때 맞춤이 없었거나 옛것일 수 있어 내줄 때 지금 맞춤을 싣는다."""
     until = now() + LEASE
     taken: list[str] = []
+    file_only = _file_only()
+    usable = mapping.helper_sheets() if file_only else {}
     candidates = Job.objects.filter(
         Q(status=S.OPEN) | Q(status__in=(S.LEASED, S.WRITING), locked_until__lt=now())
-    ).values_list("pk", "status")[:BATCH]
-    for pk, status in candidates:
+    )
+    if held_back := file_only - set(usable):
+        candidates = candidates.exclude(kind=Job.Kind.WRITE, payload__sheet__in=held_back)
+    for pk, status in candidates.values_list("pk", "status")[:BATCH]:
         edge = "claim" if status == S.OPEN else "retake"
         if MACHINE.transition(
             Job.objects, pk, edge, locked_until=until, attempts=F("attempts") + 1
@@ -113,7 +128,14 @@ def claim() -> list[Job]:
                 job = Job.objects.get(pk=pk)
                 job.payload = {**job.payload, "resume": True}
                 job.save(update_fields=["payload"])
-    return list(Job.objects.filter(pk__in=taken))
+    found = list(Job.objects.filter(pk__in=taken))
+    for job in found:
+        sheet = job.payload.get("sheet")
+        stale = sheet in file_only and job.payload.get("map") != usable.get(sheet)
+        if job.kind == Job.Kind.WRITE and stale:
+            job.payload = {**job.payload, "map": usable[sheet]}
+            job.save(update_fields=["payload"])
+    return found
 
 
 def _get(job_id: str) -> Job:
@@ -154,9 +176,13 @@ def report(job_id: str, attempt: int, outcome: str, result: dict[str, Any]) -> J
     return job
 
 
-def close(job_id: str) -> bool:
-    """아직 쓰기 직전 확인 전인 일감을 닫는다. 쓰는 중이거나 이미 끝났으면 False."""
-    return bool(MACHINE.transition(Job.objects, job_id, "close", done_at=now()))
+def close(job_id: str, by_hand: bool = False) -> bool:
+    """아직 쓰기 직전 확인 전인 일감을 닫는다. 쓰는 중이거나 이미 끝났으면 False.
+    `by_hand` 면 사람이 그 값을 엑셀에 넣었다고 표시한다."""
+    fields: dict[str, Any] = {"done_at": now()}
+    if by_hand:
+        fields["result"] = {"manual": True}
+    return bool(MACHINE.transition(Job.objects, job_id, "close", **fields))
 
 
 @periodic("connector.look_unknown", cron="*/10 * * * *", scope="global", missed="skip")

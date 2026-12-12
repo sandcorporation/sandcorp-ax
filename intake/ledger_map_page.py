@@ -20,7 +20,7 @@ from sandcorp_kit.perm.check import current_principal
 
 from accounts.access import member_page
 from axhelper.excel import col_index
-from connector import headers, mapping
+from connector import files, headers, mapping
 from connector.common_model import (
     EXTRA_NAME_LIMIT,
     EXTRA_PREFIX,
@@ -28,7 +28,7 @@ from connector.common_model import (
     KINDS,
     ModelField,
 )
-from connector.models import ColumnMap, Helper, Job, SheetBinding, SheetHeader
+from connector.models import ColumnMap, Helper, Job, SheetBinding, SheetHeader, Snapshot
 from intake import map_ai, shell
 
 MAX_HEADER_ROW = 10
@@ -36,6 +36,7 @@ PENDING = (Job.Status.OPEN, Job.Status.LEASED, Job.Status.WRITING)
 EXTRA = "extra"  # 모형 칸 고르기의 「추가 칸」 값. 담을 때는 `extra:<이름>`
 EXTRA_KIND = "customers"  # 추가 칸을 둘 수 있는 종류
 ROLE_TOPICS = {ColumnMap.Role.TWIN: "동명 구분은", ColumnMap.Role.OWNER: "넘길 담당자는"}
+NOT_COPIED = "사본을 만들지 못했습니다"
 
 
 def source_name(source: str) -> str:
@@ -81,6 +82,8 @@ class Section:
     id_col: str = ""
     rows: list[Row] = field(default_factory=list)
     rereading: bool = False
+    copy: Snapshot | None = None
+    moved: bool = False  # 파일의 머리 줄이 확인한 것과 달라 사본을 바꾸지 않는다
 
     @property
     def sig(self) -> str:
@@ -115,12 +118,17 @@ def _rows(header: SheetHeader, binding: SheetBinding | None) -> list[Row]:
     return rows
 
 
+def _copies() -> dict[str, Snapshot]:
+    return {s.sheet: s for s in Snapshot.objects.select_related("uploaded_by")}
+
+
 def sections() -> list[Section]:
     """읽은 머리 줄마다. DB 업무의 맞춤만 있는 탭은 이 화면에서 다루지 않는다."""
     bindings = list(SheetBinding.objects.order_by("-version", "kind"))
     pending = list(Job.objects.filter(kind=Job.Kind.HEADER, status__in=PENDING))
+    copies = _copies()
     out = []
-    for header in SheetHeader.objects.order_by("tab"):
+    for header in SheetHeader.objects.select_related("file").order_by("tab"):
         here = [b for b in bindings if b.tab == header.tab]
         common = [b for b in here if b.kind in KINDS]
         if here and not common:
@@ -130,6 +138,10 @@ def sections() -> list[Section]:
             section = Section(header, binding, row_number=str(header.header_row))
             if binding:
                 section.kind, section.id_col = binding.kind, binding.id_col
+                section.copy = copies.get(binding.kind)
+                section.moved = bool(
+                    header.file_id and binding.version and mapping.header_moved(binding, header)
+                )
             section.rows = _rows(header, binding)
             section.rereading = any(j.payload.get("tab") == header.tab for j in pending)
             out.append(section)
@@ -154,6 +166,7 @@ class Saved:
 
     binding: SheetBinding
     rows: list[SavedRow]
+    copy: Snapshot | None = None
 
     @property
     def kind_label(self) -> str:
@@ -168,6 +181,7 @@ def saved() -> list[Saved]:
     read = SheetHeader.objects.values_list("tab", flat=True)
     found = SheetBinding.objects.filter(kind__in=KINDS, version__gt=0).exclude(tab__in=read)
     order = list(KINDS)
+    copies = _copies()
     out = []
     for binding in sorted(found, key=lambda b: order.index(b.kind)):
         labels = {f.name: f.label for f in FIELDS[binding.kind]}
@@ -185,7 +199,7 @@ def saved() -> list[Saved]:
             )
             for m in sorted(maps, key=lambda m: (len(m.column), m.column))
         ]
-        out.append(Saved(binding, rows))
+        out.append(Saved(binding, rows, copies.get(binding.kind)))
     return out
 
 
@@ -318,7 +332,9 @@ def _check(request: HttpRequest, posted: list[tuple[int, Section]]) -> list[str]
             elif f.required and not used:
                 errors.append(f"{tab}: 필수 앱 칸 「{f.label}」{_particle(f.label)} 비었습니다")
         errors += _check_extras(s)
-        if s.id_col not in {r.column for r in s.rows}:
+        # 파일의 주문 탭은 id 열이 없어도 된다(그 줄은 중복·지난 주문 판정에만 쓴다).
+        optional = s.kind == "orders" and s.header.file_id is not None and not s.id_col
+        if s.id_col not in {r.column for r in s.rows} and not optional:
             errors.append(f"{tab}: 코드 열이 비었습니다")
     if not errors and not taken:
         errors.append("맞출 시트의 종류를 고르세요")
@@ -332,6 +348,8 @@ def _choices(sections_: list[Section]) -> list[mapping.Choice]:
             kind=s.kind,
             header_row=s.header.header_row,
             id_col=s.id_col,
+            # CSV 는 탭 이름이 파일 이름이라 도우미가 쓰는 탭이 아니다
+            from_csv=s.header.file is not None and bool(s.header.file.tab),
             columns=tuple(
                 mapping.Column(
                     r.column,
@@ -362,6 +380,8 @@ def _confirm(request: HttpRequest) -> HttpResponse:
         shell.notify(request, f"판 {version} 그대로 확인됨 · 역할 저장됨")
     else:
         shell.notify(request, f"판 {version} 확인됨")
+    if failed := files.copy_mapped():
+        return _render(request, sections(), errors=failed, error_title=NOT_COPIED)
     return _back()
 
 
@@ -384,22 +404,28 @@ def _draft_key() -> str:
     return f"ledger_map_draft:{current_tenant().slug}"
 
 
+def _heads(shown: list[Section]) -> dict[str, list[str]]:
+    return {s.header.tab: [str(v) for v in s.header.values] for s in shown}
+
+
 def _keep(
     request: HttpRequest,
     errors: list[str] | None = None,
     wrong_rows: tuple[int, ...] = (),
     *,
     same_heads: bool = False,
+    heads: dict[str, list[str]] | None = None,
 ) -> None:
     """고르던 값을 둔다. 잘못 고친 머리 줄 번호(`wrong_rows` 의 시트)는 두지 않는다. `same_heads` 는
-    이미 둔 값의 머리 글을 그대로 쓴다(읽기가 끝난 뒤라 지금 화면의 머리 글은 이미 새것이다)."""
+    이미 둔 값의 머리 글을 그대로 쓴다(읽기가 끝난 뒤라 지금 화면의 머리 글은 이미 새것이다).
+    `heads` 는 다시 읽기 전에 떠 둔 머리 글(파일 탭은 바로 바뀐다)."""
     skip = {"csrfmiddlewaretoken", "action", *(f"row_{i}" for i in wrong_rows)}
     data = {k: str(v) for k, v in request.POST.items() if k not in skip}
     before: Draft | None = request.session.get(_draft_key())
     if same_heads and before is not None:
         heads = before.get("heads", {})
-    else:
-        heads = {s.header.tab: [str(v) for v in s.header.values] for s in sections()}
+    elif heads is None:
+        heads = _heads(sections())
     request.session[_draft_key()] = Draft(
         version=mapping.version(), data=data, errors=errors or [], heads=heads
     )
@@ -463,12 +489,27 @@ def _ask(tab: str | None = None, header_row: int | None = None) -> None:
 
 
 def _reread(request: HttpRequest) -> HttpResponse:
-    """번호를 고친 시트가 있으면 그 시트만, 없으면 모든 탭을 다시 읽게 한다. 새로고침이 일감을
-    또 만들지 않게 화면 요청은 값을 두고 GET 으로 돌린다."""
-    posted = _apply(request.POST, sections())
+    """번호를 고친 시트가 있으면 그 시트만, 없으면 모든 탭을 다시 읽는다. 파일로 읽은 탭은 저장한
+    파일에서 바로, 도우미 탭은 일감으로. 새로고침이 일감을 또 만들지 않게 화면 요청은 값을 두고
+    GET 으로 돌린다."""
+    shown = sections()
+    heads = _heads(shown)
+    posted = _apply(request.POST, shown)
     changed: list[str] = []
-    errors = []
+    errors: list[str] = []
     wrong: list[int] = []
+
+    def read(header: SheetHeader, number: int, i: int | None = None) -> None:
+        if header.file is None:
+            _ask(header.tab, number)
+            return
+        try:
+            files.reread(header, number)
+        except files.FileRejected as e:
+            errors.append(str(e))
+            if i is not None:
+                wrong.append(i)
+
     for i, s in posted:
         if s.row_number == str(s.header.header_row):
             continue
@@ -477,14 +518,19 @@ def _reread(request: HttpRequest) -> HttpResponse:
             errors.append(f"{s.header.tab}: 머리 줄 번호는 1~{MAX_HEADER_ROW}입니다")
             wrong.append(i)
             continue
-        _ask(s.header.tab, number)
+        read(s.header, number, i)
         changed.append(s.header.tab)
     if not changed and not errors:
-        _ask()
+        filed = list(SheetHeader.objects.filter(file__isnull=False))
+        for header in filed:
+            read(header, header.header_row)
+        helper_tabs = SheetHeader.objects.filter(file__isnull=True).exists()
+        if not filed or helper_tabs or Helper.objects.exists():
+            _ask()
     if "application/json" in request.headers.get("Accept", ""):
-        _keep(request, wrong_rows=tuple(wrong))
+        _keep(request, wrong_rows=tuple(wrong), heads=heads)
         return JsonResponse({"tabs": changed, "status": _reading(), "errors": errors})
-    _keep(request, errors, tuple(wrong))
+    _keep(request, errors, tuple(wrong), heads=heads)
     return _back()
 
 
@@ -569,6 +615,9 @@ def _render(
         | {
             "sections": shown,
             "saved": saved(),
+            "recheck": [KINDS[k] for k in mapping.unusable_kinds()]
+            if Helper.objects.exists()
+            else [],
             "errors": errors or [],
             "row_focus": any(r.focus for s in shown for r in s.rows),
             "roles": ColumnMap.Role.choices,
@@ -610,3 +659,28 @@ def ledger_map(request: HttpRequest, slug: str) -> HttpResponse:
     return _render(
         request, shown, errors=errors, error_title="머리 줄을 읽지 못했습니다", reading=reading
     )
+
+
+@member_page("flow.manage")
+def ledger_upload(request: HttpRequest, slug: str) -> HttpResponse:
+    """장부 파일(.xlsx·CSV)을 올려 머리 줄을 읽는다."""
+    if request.method != "POST":
+        return _back()
+    assert isinstance(request.user, User)  # member_page 가 로그인을 지킨다
+    sent = request.FILES.get("file")
+    try:
+        if sent is None:
+            raise files.FileRejected("파일을 고르세요")
+        # 한도를 넘는 파일은 한도 + 1바이트만 읽어도 거절된다.
+        data = sent.read(files.MAX_BYTES + 1)
+        done = files.upload(current_principal(request), request.user, str(sent.name), data)
+    except files.FileRejected as e:
+        return _render(request, sections(), errors=[str(e)], error_title="올리지 못했습니다")
+    request.session.pop(_draft_key(), None)
+    line = f"{sent.name} 읽음 · 탭 {len(done.tabs)}"
+    if done.skipped:
+        line += f" · 도우미가 읽은 탭은 그대로: {', '.join(done.skipped)}"
+    shell.notify(request, line)
+    if done.errors:
+        return _render(request, sections(), errors=done.errors, error_title=NOT_COPIED)
+    return _back()

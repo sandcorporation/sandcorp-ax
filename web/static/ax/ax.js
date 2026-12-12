@@ -266,7 +266,7 @@ function ledgerExtra(select) {
 function ledgerSignature(form) {
   const parts = [];
   for (const el of form.querySelectorAll("select, input")) {
-    if (el.name && !el.name.startsWith("role_") && el.name !== "action") parts.push(el.name + "=" + el.value);
+    if (el.name && el.type !== "file" && !el.name.startsWith("role_") && el.name !== "action") parts.push(el.name + "=" + el.value);
   }
   return parts.join("&");
 }

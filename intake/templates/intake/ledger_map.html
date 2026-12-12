@@ -1,15 +1,18 @@
 {% extends "web/app.html" %}
 {% block main %}
+<form id="lm-upload" method="post" enctype="multipart/form-data" action="{% url 'intake:ledger_upload' slug=tenant.slug %}">{% csrf_token %}</form>
 <form method="post" novalidate data-ledger-map>{% csrf_token %}
 <div class="sc-page-head"><div><h1 class="sc-page-head-title">{{ page_title }}</h1><p class="ax-muted lm-version">{{ version_line }}</p></div>
 {% if sections or saved %}<div class="sc-page-head-actions ax-acts"><button type="submit" name="action" value="reread" class="sc-btn sc-btn--secondary">{% if sections %}머리 줄 다시 읽기{% else %}머리 줄 읽기{% endif %}</button></div>{% endif %}</div>
+<div class="sc-panel lm-note"><div class="sc-panel-section lm-picks"><label class="sc-field"><span class="sc-field-label">장부 파일</span><input class="sc-input" type="file" name="file" accept=".xlsx,.csv" required form="lm-upload"></label><button type="submit" form="lm-upload" class="sc-btn sc-btn--secondary">올리기</button></div></div>
 {% if errors %}<div id="lm-errors" role="alert" class="sc-alert sc-alert--error ax-alert lm-note" tabindex="-1"{% if not row_focus %} data-focus{% endif %}>{% include "web/_icon.html" with name="warn" %}<div><strong>{{ error_title }}</strong><ul class="lm-errors">{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul></div></div>{% endif %}
+{% if recheck %}<div role="alert" class="sc-alert sc-alert--warning ax-alert lm-note">{% include "web/_icon.html" with name="warn" %}<span><strong>도우미용 다시 확인</strong> · {{ recheck|join:", " }} — 머리 줄을 다시 읽어 탭과 코드 열을 확인하세요</span></div>{% endif %}
 {% if read_failed %}<div role="alert" class="sc-alert sc-alert--error ax-alert lm-note" data-read-failed>{% include "web/_icon.html" with name="warn" %}<span><strong>머리 줄을 읽지 못했습니다</strong> · {{ read_failed }}</span></div>{% endif %}
 <p role="status" class="lm-status" data-reading><span data-reading-text>{{ reading }}</span><span data-reading-again{% if not reading %} hidden{% endif %}> · <a class="ax-link" href="">다시 보기</a></span></p>
 {% if ai.working %}<p role="status" class="lm-status">AI 제안 찾는 중 · <a class="ax-link" href="">새로고침</a></p>{% elif ai.reason %}<p role="status" class="lm-status ax-muted">{{ ai.reason }}</p>{% endif %}
 {% for s in sections %}{% with i=forloop.counter0 %}<section class="sc-panel lm-sheet" aria-labelledby="lm-{{ i }}-h" data-sheet>
 <input type="hidden" name="tab_{{ i }}" value="{{ s.header.tab }}"><input type="hidden" name="was_{{ i }}" value="{{ s.binding.kind }}"><input type="hidden" name="sig_{{ i }}" value="{{ s.sig }}"><input type="hidden" name="read_{{ i }}" value="{{ s.header.header_row }}">
-<div class="sc-panel-section lm-head"><h2 class="sc-panel-title" id="lm-{{ i }}-h">{{ s.header.tab }}</h2><span class="ax-muted" data-read-at>{% if s.rereading %}다시 읽는 중{% else %}읽은 때 <span class="ax-mono">{{ s.header.read_at|date:"H:i" }}</span>{% endif %}</span></div>
+<div class="sc-panel-section lm-head"><h2 class="sc-panel-title" id="lm-{{ i }}-h">{{ s.header.tab }}</h2>{% if s.moved %}<span class="sc-badge sc-badge--warning">머리 줄이 바뀜</span>{% endif %}<span class="ax-muted" data-read-at>{% if s.rereading %}다시 읽는 중{% else %}읽은 때 <span class="ax-mono">{{ s.header.read_at|date:"H:i" }}</span>{% endif %}</span>{% if s.copy %}<span class="ax-muted">사본 {% include "web/_copy_origin.html" with copy=s.copy %}</span>{% endif %}</div>
 <div class="sc-panel-section lm-picks">
 <label class="sc-field"><span class="sc-field-label">종류</span><select class="sc-select" name="kind_{{ i }}" data-kind><option value="">—</option>{% for key, label in kinds.items %}<option value="{{ key }}"{% if key == s.kind %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
 <label class="sc-field"><span class="sc-field-label">머리 줄 번호</span><input class="sc-input" type="number" name="row_{{ i }}" min="1" max="{{ max_row }}" value="{{ s.row_number }}" data-row="{{ s.header.header_row }}"{% if not s.kind %} disabled{% endif %}></label>
@@ -23,8 +26,8 @@
 </ul>
 </section>{% endwith %}{% empty %}{% if not saved %}<section class="sc-panel"><div class="ax-empty"><p>읽은 머리 줄이 없습니다.</p><button type="submit" name="action" value="reread" class="sc-btn sc-btn--accent">머리 줄 읽기</button></div></section>{% endif %}{% endfor %}
 {% for s in saved %}<section class="sc-panel lm-sheet" aria-labelledby="lm-saved-{{ forloop.counter0 }}-h">
-<div class="sc-panel-section lm-head"><h2 class="sc-panel-title" id="lm-saved-{{ forloop.counter0 }}-h">{{ s.binding.tab }}</h2><span class="ax-muted">머리 줄을 읽기 전이라 바꿀 수 없습니다</span></div>
-<dl class="sc-panel-section ax-kv"><dt>종류</dt><dd>{{ s.kind_label }}</dd><dt>머리 줄 번호</dt><dd class="ax-mono">{{ s.binding.header_row }}</dd><dt>코드 열</dt><dd class="ax-mono">{{ s.binding.id_col }}열</dd></dl>
+<div class="sc-panel-section lm-head"><h2 class="sc-panel-title" id="lm-saved-{{ forloop.counter0 }}-h">{{ s.binding.tab }}</h2><span class="ax-muted">머리 줄을 읽기 전이라 바꿀 수 없습니다</span>{% if s.copy %}<span class="ax-muted">사본 {% include "web/_copy_origin.html" with copy=s.copy %}</span>{% endif %}</div>
+<dl class="sc-panel-section ax-kv"><dt>종류</dt><dd>{{ s.kind_label }}</dd><dt>머리 줄 번호</dt><dd class="ax-mono">{{ s.binding.header_row }}</dd><dt>코드 열</dt><dd class="ax-mono">{% if s.binding.id_col %}{{ s.binding.id_col }}열{% else %}—{% endif %}</dd></dl>
 <ul class="sc-panel-section lm-rows" aria-label="{{ s.binding.tab }} 칸">{% for r in s.rows %}
 <li class="lm-row"><div class="lm-cell"><span class="sc-field-label">장부 머리</span><span class="lm-name">{% if r.headed %}{{ r.header }} {% endif %}<span class="ax-mono ax-muted">{{ r.column }}열</span></span></div>
 <div class="lm-cell"><span class="sc-field-label">앱 칸</span><span class="lm-name">{{ r.field_label|default:"맞추지 않음" }}</span></div>

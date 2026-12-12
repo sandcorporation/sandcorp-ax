@@ -92,8 +92,12 @@ def customer_list(request: HttpRequest, slug: str) -> HttpResponse:
             if "cleared" in request.GET
             else ("count" if {"q", "page"} & request.GET.keys() else ""),
         }
-    context["copy"] = Snapshot.objects.filter(sheet="customers").first()
+    context["copy"] = _customer_copy()
     return render(request, "orders/customers.html", context)
+
+
+def _customer_copy() -> Snapshot | None:
+    return Snapshot.objects.select_related("uploaded_by").filter(sheet="customers").first()
 
 
 def _day(value: str) -> str:
@@ -186,5 +190,5 @@ def customer_detail(request: HttpRequest, slug: str, code: str) -> HttpResponse:
     }
     if customer:
         context |= {"fields": fields(customer), "orders": recent_orders(code)}
-    context["copy"] = Snapshot.objects.filter(sheet="customers").first()
+    context["copy"] = _customer_copy()
     return render(request, "orders/customer_detail.html", context)
