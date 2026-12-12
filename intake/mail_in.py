@@ -21,6 +21,7 @@ from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.core.ops import system_principal
 
+from accounts import tenants
 from connector import replies
 from intake import ai, flows, services
 from intake.config_flow import ConfigFlow
@@ -132,6 +133,7 @@ def receive_mail(
 
     수동 전달(`manual`)은 고객 칸을 비운다. 보통 문의는 보낸 이로 고객 이름·메일 칸을 채운다.
     `via` 는 연결 메일함으로 받았을 때 그 출처(머리에 경로·연결·공급자 id·스레드 id).
+    정지한 테넌트는 건만 만들고 AI·카드는 보낼 함에 붙잡아 둔다(되살리면 돈다).
     """
     sender = address(mail.sender)
     extra: dict[str, object] = {"sender": mail.sender_name or sender, "subject": mail.subject}
@@ -164,5 +166,8 @@ def receive_mail(
             )
     except IntegrityError:
         return None  # 같은 메일이 동시에 — 먼저 들어간 건 하나만
-    ai.queue(paste, PRINCIPAL)
+    with transaction.atomic():  # 붙잡기 전의 줄을 일꾼이 볼 틈이 없게
+        ai.queue(paste, PRINCIPAL)
+        if tenants.suspended(paste.tenant):
+            tenants.hold_outbox()
     return paste

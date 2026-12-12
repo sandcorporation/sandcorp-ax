@@ -41,8 +41,8 @@ def test_outbox_waits_while_suspended_and_goes_out_after_restore(a: Seat) -> Non
     _work(30)
     assert _posted() == []
 
-    _set(a, Tenant.Status.ACTIVE, 40)
-    _work(41)
+    _set(a, Tenant.Status.ACTIVE, 200)  # 카드 만료(2시간)가 지난 뒤
+    _work(201)
     assert len(_posted()) == 2
 
 

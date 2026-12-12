@@ -23,6 +23,7 @@ from sandcorp_kit.core.errors import Conflict, NotFound
 from sandcorp_kit.core.models import Membership, Outbox, Tenant
 from sandcorp_kit.perm.models import Role, RoleAssignment
 from sandcorp_kit.slack.handlers import TOPIC_INTERACTION
+from sandcorp_kit.slack.posting import TOPIC_POST
 
 from accounts import members
 from accounts.models import Invite
@@ -35,7 +36,7 @@ HELD = datetime(9999, 1, 1, tzinfo=UTC)
 
 
 def suspended(tenant: Tenant) -> bool:
-    """정지 판정. `/t/<slug>/` 해석을 거치지 않는 입구(Slack 단추·메일 웹훅)가 쓴다 — 지금 값을
+    """정지 판정. `/t/<slug>/` 해석을 거치지 않는 입구(Slack 단추·받은 메일)가 쓴다 — 지금 값을
     DB 에서 읽는다."""
     return Tenant.objects.filter(pk=tenant.pk, status=Tenant.Status.SUSPENDED).exists()
 
@@ -43,11 +44,16 @@ def suspended(tenant: Tenant) -> bool:
 def hold_outbox() -> int:
     """정지한 테넌트의 대기 줄을 붙잡고, 되살린 테넌트의 붙잡힌 줄을 놓는다. 바꾼 줄 수.
 
-    Slack 단추 줄은 붙잡지 않는다 — 처리기가 거절하고 누른 사람에게 알려야 한다."""
+    Slack 단추 줄은 붙잡지 않는다 — 처리기가 거절하고 누른 사람에게 알려야 한다.
+    붙잡았던 카드 게시 줄은 만료(`expires_at`)를 떼고 놓는다 — 정지가 길어도 올라간다."""
     pending = Outbox.objects.filter(status=Outbox.Status.PENDING)
     stopped = pending.filter(tenant__status=Tenant.Status.SUSPENDED, due_at__lt=HELD)
     held = stopped.exclude(topic=TOPIC_INTERACTION).update(due_at=HELD)
-    released = pending.filter(tenant__status=Tenant.Status.ACTIVE, due_at=HELD).update(due_at=now())
+    back = pending.filter(tenant__status=Tenant.Status.ACTIVE, due_at=HELD)
+    for row in back.filter(topic=TOPIC_POST):
+        row.payload.pop("expires_at", None)
+        row.save(update_fields=["payload"])
+    released = back.update(due_at=now())
     return held + released
 
 
