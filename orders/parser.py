@@ -1209,8 +1209,15 @@ def unit_key(customer: str, code: str | None, unit_raw: str | None) -> str:
     return f"{customer}|{code}|{unit_raw}"
 
 
+def _adds_half(unit: str) -> bool:
+    """「포 반」의 반은 배수가 아니라 더하기라 「2포 반 = 2.5포」를 기억하면 「10포 반」이 틀린다(#329)."""
+    return "반" in unit
+
+
 def _remembered(line: Line, draft: Draft | None) -> UnitMemo | None:
     if draft is None or not draft.unit_memory or not draft.customer.code:
+        return None
+    if line.unit_raw and _adds_half(line.unit_raw):  # 전에 저장된 기억도 쓰지 않는다
         return None
     return draft.unit_memory.get(unit_key(draft.customer.code, line.code, line.unit_raw))
 
@@ -1589,6 +1596,8 @@ def confirm(ref: Reference, draft: Draft, state: State, *, by: str = "한") -> C
         if not p or not cust or not line.unit_raw or _same_unit(line.unit_raw, p.unit):
             return
         if p.pack and _same_unit(line.unit_raw, p.pack.piece):
+            return
+        if _adds_half(line.unit_raw):
             return
         if not _num(line.qty_raw) > 0 or line.unit != p.unit:
             return

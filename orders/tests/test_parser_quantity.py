@@ -1,4 +1,4 @@
-"""앞 바퀴들의 주문 글 한 표(#313~#315·#321·#322) — 두 단가표 예. DB·네트워크 없음.
+"""앞 바퀴들의 주문 글 한 표(#313~#315·#321·#322·#329~#331) — 두 단가표 예. DB·네트워크 없음.
 
 모르는 글은 막고, 틀린 수량이나 빠진 품목으로 확인되지 않는다.
 """
@@ -16,6 +16,7 @@ PRICE_LISTS = {
         {"code": "F1", "name": "들찬 복합비료 21-17-17", "spec": "20kg", "unit": "포"},
         {"code": "M1", "name": "멀칭비닐", "spec": "0.02x90", "unit": "롤"},
         {"code": "K1", "name": "말뚝", "spec": "", "unit": "개"},
+        {"code": "G1", "name": "고토", "spec": "20kg", "unit": "포"},
     ],
     "office": [
         {"code": "P1", "name": "복사지", "spec": "80g", "unit": "박스"},
@@ -124,3 +125,26 @@ def test_digit_after_latin_letter_is_not_a_quantity(text: str) -> None:
 def test_request_words_do_not_name_the_next_item(ask: str) -> None:
     ref = P.reference_from_dict({"products": PRICE_LISTS["agri"]})
     assert [line.item for line in P.build_lines(ref, f"상토 10{ask} 비료 5포")] == ["상토", "비료"]
+
+
+@pytest.mark.parametrize("remembered", ["포 반", "포반"])
+def test_half_is_added_not_multiplied_so_it_is_not_remembered(remembered: str) -> None:
+    ref = P.reference_from_dict(
+        {"products": PRICE_LISTS["agri"], "customers": [{"code": "C1", "name": "가나상회"}]}
+    )
+
+    def parse(text: str, memory: dict[str, P.UnitMemo]) -> P.Draft:
+        return P.parse(ref, text, sender="가나상회", at="2026-04-25 09:00", unit_memory=memory)
+
+    # 사람이 「두 포 반」을 2.5포로 정해 확인해도 배수로 남지 않는다(#329)
+    first = parse("고토 두 포 반", {})
+    first.lines[0].qty, first.lines[0].unit = 2.5, "포"
+    state = P.confirm(ref, first, P.State(ledger=[])).state
+    assert state.unit_memory == {}
+
+    # 이미 저장돼 있던 기억도 쓰지 않는다
+    old = {P.unit_key("C1", "G1", remembered): P.UnitMemo("포", 1.25)}
+    for text in ("고토 10포 반", "고토 10포반"):
+        for memory in (state.unit_memory, old):
+            (line,) = parse(text, memory).lines
+            assert P.unit_issue(ref, line, line.code), (text, line.qty, line.unit)
