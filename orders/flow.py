@@ -113,7 +113,10 @@ def write_cells(line: OrderLine, sheet: dict[str, Any] | None) -> dict[str, Any]
     full = cells(line)
     if sheet is None:
         return full
-    return {k: v for k, v in full.items() if k != "id" and norm(v) != norm(sheet.get(k))}
+    changed = {k: v for k, v in full.items() if k != "id" and norm(v) != norm(sheet.get(k))}
+    if not full["delivery_date"]:
+        changed.pop("delivery_date", None)  # 앱은 배송일을 지우지 않는다 — 글로 쓴 칸을 남긴다(#376)
+    return changed
 
 
 def write_lines(lines: Sequence[OrderLine]) -> list[dict[str, Any]]:

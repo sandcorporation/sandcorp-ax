@@ -501,6 +501,35 @@ def test_a_change_date_typed_as_the_guessed_day_survives_a_blocked_confirm() -> 
         assert str(OrderLine.objects.get(ref=ref).delivery_on) == "2026-04-15"
 
 
+def _text_date_book(text: str) -> Seat:
+    """배송일 칸이 날짜가 아닌 글인 주문 탭."""
+    head, row = FARM_FULL["주문"]
+    at = head.index("배송일")
+    return _filed(FARM_FULL | {"주문": [head, [*row[:at], text, *row[at + 1 :]]]}, FARM_FULL_MAP)
+
+
+def test_a_text_delivery_date_stays_through_inquiry_change_and_cancel() -> None:
+    text = "4월 15일 오전 중"
+    admin = _text_date_book(text)
+    asked = {"kind": "inquiry", "link": "XL1"}
+    assert _order(admin, "[박말순] [오전 9:00] 고토 언제 오나요", **asked) == "XL1"
+    assert _order(admin, "[박말순] [오전 9:05] 고토 8포로 변경해주세요", 5, link="XL1") == "XL1"
+    assert _order(admin, "[박말순] [오전 9:10] 8포 취소해주세요", 10, link="XL1") == "XL1"
+
+    changed = _by_id(_download(admin), "주문번호")["XL1"]
+    assert (changed["구분"], changed["배송일"]) == ("취소", text)
+
+
+def test_a_new_delivery_date_over_a_text_one_records_both() -> None:
+    admin = _text_date_book("4/15")
+    line = "[박말순] [오전 9:05] 고토 8포로 변경해주세요"
+    assert _order(admin, line, link="XL1", delivery_date="2026-04-20") == "XL1"
+
+    changed = _by_id(_download(admin), "주문번호")["XL1"]
+    assert changed["배송일"] == datetime(2026, 4, 20)
+    assert "배송 4/15 → 4/20" in changed["비고"]
+
+
 def test_order_tab_without_an_id_column_gets_one_after_the_mapped_columns() -> None:
     """둘째 사용 예(사무용품): 주문 탭에 코드 열이 없고 코드가 숫자다."""
     admin = _filed(OFFICE_BOOK, OFFICE_MAP)

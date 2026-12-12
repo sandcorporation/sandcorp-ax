@@ -349,7 +349,12 @@ def _weekday(ymd: str) -> int:
 
 
 def md(ymd: str) -> str:
-    return f"{int(ymd[5:7])}/{int(ymd[8:10])}" if ymd else ""
+    """ISO 날짜(때가 붙어도)는 「4/15」, 손으로 쓴 글은 그대로 — 장부 배송일은 글일 수 있다(#376)."""
+    try:
+        day = date.fromisoformat(ymd[:10])
+    except ValueError:
+        return ymd
+    return f"{day.month}/{day.day}"
 
 
 def match_customers(ref: Reference, name: str) -> list[Customer]:

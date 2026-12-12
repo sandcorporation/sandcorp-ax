@@ -70,7 +70,7 @@ def _sheet_row(key: str, v: dict[str, Any]) -> parser.Row | None:
             qty=parser.number(qty) if qty else 0,
             unit=_text(v.get("unit")),
             price=parser.number(price) if price else None,
-            delivery_date=_text(v.get("delivery_date"))[:10],
+            delivery_date=_sheet_date(v.get("delivery_date")),
             status=_text(v.get("status")) or "정상",
             check=_text(v.get("check")),
             note=_text(v.get("note")),
@@ -245,7 +245,17 @@ def apply_edits(draft: parser.Draft, edits: Edits) -> parser.Draft:
 
 
 def _to_date(ymd: str) -> date | None:
-    return date.fromisoformat(ymd) if ymd else None
+    """날짜로 읽히지 않는 글(「4/15」「내일」)이면 비운다. 엑셀 칸의 글은 남는다(#376)."""
+    try:
+        return date.fromisoformat(ymd) if ymd else None
+    except ValueError:
+        return None
+
+
+def _sheet_date(value: object) -> str:
+    """날짜는 때를 떼고, 글은 자르지 않고 그대로."""
+    text = _text(value)
+    return text[:10] if _to_date(text[:10]) else text
 
 
 def _save(row: parser.Row, message: Message) -> OrderLine:
