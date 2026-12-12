@@ -167,6 +167,7 @@ a.ax-row{text-decoration:none}
 .ax-skip{position:absolute;left:var(--space-2);top:var(--space-2);z-index:10;padding:var(--space-2) var(--space-3);background:var(--color-canvas);color:var(--color-ink);border:2px solid var(--color-focus);border-radius:var(--radius);transform:translateY(-200%)}
 .ax-skip:focus{transform:none}
 .ax-link{color:var(--color-accent);font-weight:600}
+button.ax-link{background:none;border:0;padding:0;font:inherit;font-weight:600;text-decoration:underline;cursor:pointer}
 .sc-list li:target{background:var(--color-tint)}
 .ax-inline{display:inline}
 .ax-day{display:flex;flex-wrap:wrap;gap:var(--space-2);align-items:flex-end}

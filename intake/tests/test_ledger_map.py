@@ -264,7 +264,7 @@ def test_changed_row_number_rereads_that_tab_only() -> None:
         assert not SheetBinding.objects.filter(version__gt=0).exists()
 
 
-def test_picks_survive_the_redirect_until_the_read_is_shown() -> None:
+def test_picks_survive_refreshes_until_confirmed() -> None:
     admin = seat("alpha", role="admin")
     read(admin)
     post(admin, action="reread", read_0="1", col_0_C="", col_0_D="phone")
@@ -280,7 +280,43 @@ def test_picks_survive_the_redirect_until_the_read_is_shown() -> None:
     with with_tenant(admin.tenant):
         Job.objects.update(status=Job.Status.DONE)
     assert shown() == ("2", picked)  # 고치지 않은 번호는 새로 읽은 것
-    assert shown()[1] == {}  # 결과를 보인 뒤에는 두지 않는다
+    assert shown() == ("2", picked)  # 읽기가 끝난 뒤 새로고침해도 남는다(#341)
+
+    assert post(admin, col_0_C="", col_0_D="phone", row_0="2").status_code == 302  # 확인
+    assert "ledger_map_draft:alpha" not in admin.client.session
+
+
+def test_keep_from_a_screen_older_than_the_read_does_not_move_picks() -> None:
+    admin = seat("alpha", role="admin")
+    read(admin)
+    post(admin, action="reread", read_0="1", col_0_C="", col_0_D="phone")
+    sig = admin.client.get(admin.url(URL)).context["sections"][0].sig
+    read(admin, values=["거래처코드", "구분", "상호", "전화번호", "메모"])  # 열이 하나 밀렸다
+    with with_tenant(admin.tenant):
+        Job.objects.update(status=Job.Status.DONE)
+    kept = form(was_0="", sig_0=sig, col_0_C="", col_0_D="phone", action="keep")
+    admin.client.post(admin.url(URL), kept)  # 옛 화면을 본 스크립트가 보낸다
+    section = admin.client.get(admin.url(URL)).context["sections"][0]
+    assert {r.column: r.field for r in section.rows if r.field} == {}
+
+
+def test_kept_picks_are_dropped_when_the_mapping_version_changes() -> None:
+    admin = seat("alpha", role="admin")
+    read(admin)
+    post(admin, action="keep", col_0_C="", col_0_D="phone")
+    bind(admin.tenant, {"customers": SheetMap(tab="거래처", id_col="A", columns={"name": "B"})})
+    section = admin.client.get(admin.url(URL)).context["sections"][0]
+    assert {r.column: r.field for r in section.rows if r.field} == {"B": "name"}
+    assert "ledger_map_draft:alpha" not in admin.client.session
+
+
+def test_a_refresh_before_the_ai_answer_does_not_blank_it() -> None:
+    admin = seat("alpha", role="admin")
+    read(admin)
+    post(admin, action="keep", kind_0="", id_0="", col_0_B="", col_0_C="")
+    suggest(admin, answer(("B", "name")))
+    section = admin.client.get(admin.url(URL)).context["sections"][0]
+    assert {r.column: r.field for r in section.rows if r.field} == {"B": "name"}
 
 
 def test_an_old_session_draft_without_heads_still_shows_the_page() -> None:

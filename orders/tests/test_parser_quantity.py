@@ -135,6 +135,28 @@ CASES = [
     ("agri", "상토 2만 더", [("S1", 2, "포")], OK),
     ("agri", "상토 5만 원", [("S1", None, None)], BLOCKED),
     ("office", "볼펜 0.7 검정 10EA", [("B1", 10, "EA")], OK),
+    # 버린 숫자+셈 말은 주소·시각·금액·날짜가 아니면 막는다(#340)
+    ("agri", "상토 10포씩 보내주세요\n매주 2번", [("S1", None, None)], BLOCKED),
+    ("agri", "상토 10포 주 3번", [("S1", None, None)], BLOCKED),
+    ("agri", "고토 10포 월 2번", [("G1", None, None)], BLOCKED),
+    ("agri", "고토 10포 격주로 2번", [("G1", None, None)], BLOCKED),
+    ("agri", "상토 10포 3일 간격으로 2번", [("S1", None, None)], BLOCKED),
+    ("office", "생수 20병씩 2시 4시", [("W1", None, None)], BLOCKED),
+    ("office", "생수 20병씩 2시에 4시에", [("W1", None, None)], BLOCKED),
+    ("agri", "상토 10포 2번 보내주세요", [("S1", None, None)], BLOCKED),
+    ("agri", "상토 10포 두 번 보내주세요", [("S1", None, None)], BLOCKED),
+    ("agri", "상토 10포\n3개월", [("S1", None, None)], BLOCKED),
+    ("office", "볼펜 10EA 302호\n2번", [("B1", None, None)], BLOCKED),
+    ("office", "볼펜 10EA, 오후 3시까지", [("B1", 10, "EA")], OK),
+    ("office", "볼펜 10EA 12월 20일까지", [("B1", 10, "EA")], OK),
+    ("office", "볼펜 10EA 12월 20일에", [("B1", 10, "EA")], OK),
+    ("office", "볼펜 10EA 20일 오전에", [("B1", 10, "EA")], OK),
+    ("office", "볼펜 10EA 3시 30분에 배송", [("B1", 10, "EA")], OK),
+    ("office", "볼펜 10EA 3만원 2층 302호", [("B1", 10, "EA")], OK),
+    ("office", "볼펜 10EA 1,000원 2026년", [("B1", 10, "EA")], OK),
+    ("office", "볼펜 10EA 10월분", [("B1", 10, "EA")], OK),
+    ("office", "볼펜 10EA 두 번째 창고", [("B1", 10, "EA")], OK),
+    ("office", "볼펜 10EA 한번 확인해 주세요", [("B1", 10, "EA")], OK),
 ]
 
 
@@ -158,6 +180,12 @@ def test_digit_after_latin_letter_is_not_a_quantity(text: str) -> None:
 def test_request_words_do_not_name_the_next_item(ask: str) -> None:
     ref = P.reference_from_dict({"products": PRICE_LISTS["agri"]})
     assert [line.item for line in P.build_lines(ref, f"상토 10{ask} 비료 5포")] == ["상토", "비료"]
+
+
+def test_change_with_a_dropped_count_leaves_the_quantity_empty() -> None:
+    ref = P.reference_from_dict({"products": PRICE_LISTS["agri"]})
+    draft = P.parse(ref, "상토 10포 말고 20포 주 2번으로 바꿔주세요")
+    assert (draft.kind, draft.lines[0].qty) == ("change", None)
 
 
 @pytest.mark.parametrize("remembered", ["포 반", "포반"])

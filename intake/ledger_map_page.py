@@ -417,25 +417,16 @@ def _keep(
     errors: list[str] | None = None,
     wrong_rows: tuple[int, ...] = (),
     *,
-    same_heads: bool = False,
-    heads: dict[str, list[str]] | None = None,
-    chosen_only: bool = False,
+    heads: dict[str, list[str]],
 ) -> None:
-    """고르던 값을 둔다. 잘못 고친 머리 줄 번호(`wrong_rows` 의 시트)는 두지 않는다. `same_heads` 는
-    이미 둔 값의 머리 글을 그대로 쓴다(읽기가 끝난 뒤라 지금 화면의 머리 글은 이미 새것이다).
-    `heads` 는 다시 읽기 전에 떠 둔 머리 글(파일 탭은 바로 바뀐다). `chosen_only` 면 종류를 고른 적
-    없는 시트는 두지 않는다 — 올린 뒤 오는 AI 제안을 빈 값이 덮지 않게."""
+    """고르던 값을 둔다. 잘못 고친 머리 줄 번호(`wrong_rows` 의 시트)는 두지 않는다. `heads` 는
+    보낸 화면이 보였던 머리 글. 종류를 고른 적 없는 시트는 두지 않는다 — 뒤에 오는 AI 제안을 빈
+    값이 덮지 않게."""
     skip = {"csrfmiddlewaretoken", "action", *(f"row_{i}" for i in wrong_rows)}
     data = {k: str(v) for k, v in request.POST.items() if k not in skip}
-    if chosen_only:
-        for _, i in _posted(data):
-            if not data.get(f"kind_{i}") and not data.get(f"was_{i}"):
-                data[f"tab_{i}"] = ""  # 어느 시트에도 얹히지 않는다
-    before: Draft | None = request.session.get(_draft_key())
-    if same_heads and before is not None:
-        heads = before.get("heads", {})
-    elif heads is None:
-        heads = _heads(sections())
+    for _, i in _posted(data):
+        if not data.get(f"kind_{i}") and not data.get(f"was_{i}"):
+            data[f"tab_{i}"] = ""  # 어느 시트에도 얹히지 않는다
     request.session[_draft_key()] = Draft(
         version=mapping.version(), data=data, errors=errors or [], heads=heads
     )
@@ -463,13 +454,13 @@ def _drop_moved_columns(
 
 
 def _restore(request: HttpRequest, shown: list[Section], reading: bool) -> list[str]:
-    """두어 둔 값을 새로 읽은 화면에 얹고 그때의 오류를 돌려준다. 읽기가 끝났으면 버린다."""
+    """두어 둔 값을 새로 읽은 화면에 얹고 그때의 오류를 한 번 돌려준다. 값은 확인하거나 맞춤 판이
+    바뀔 때까지 둔다(#341)."""
     draft: Draft | None = request.session.get(_draft_key())
     if draft is None:
         return []
-    if not reading or draft["version"] != mapping.version():
-        del request.session[_draft_key()]
     if draft["version"] != mapping.version():
+        del request.session[_draft_key()]
         return []
     data = dict(draft["data"])
     for tab, i in _posted(data):
@@ -483,10 +474,13 @@ def _restore(request: HttpRequest, shown: list[Section], reading: bool) -> list[
             next((s.header for s in shown if s.header.tab == tab), None),
         )
     _apply(data, shown)
-    if reading and draft["errors"]:
-        request.session[_draft_key()] = Draft(
-            version=draft["version"], data=draft["data"], errors=[], heads=draft.get("heads", {})
-        )
+    # 읽기가 끝났으면 밀린 열의 값은 뺀 채 지금 보인 머리 글로 둔다.
+    request.session[_draft_key()] = Draft(
+        version=draft["version"],
+        data=draft["data"] if reading else data,
+        errors=[],
+        heads=draft.get("heads", {}) if reading else _heads(shown),
+    )
     return draft["errors"]
 
 
@@ -545,8 +539,17 @@ def _reread(request: HttpRequest) -> HttpResponse:
 
 
 def _keep_and_show(request: HttpRequest) -> HttpResponse:
-    """읽기가 끝난 것을 안 스크립트가 고르던 값을 둔 채 화면을 새로 받는다."""
-    _keep(request, same_heads=True)
+    """고르던 값을 둔 채 화면을 새로 받는다 — 새로고침 단추와, 읽기가 끝난 것을 안 스크립트."""
+    before: Draft | None = request.session.get(_draft_key())
+    old = before.get("heads", {}) if before else {}
+    shown = sections()
+    heads = _heads(shown)
+    current = {(s.header.tab, s.sig) for s in shown}
+    for tab, i in _posted(request.POST):
+        # 지문이 다르면 화면을 낸 뒤 새로 읽힌 것 — 두던 때의 머리 글이 화면의 것이다.
+        if (tab, request.POST.get(f"sig_{i}")) not in current:
+            heads[tab] = old.get(tab, [])
+    _keep(request, heads=heads)
     return _back()
 
 
@@ -695,7 +698,7 @@ def ledger_upload(request: HttpRequest, slug: str) -> HttpResponse:
     except files.FileRejected as e:
         _apply(request.POST, shown)  # 고르던 값을 둔 화면
         return _render(request, shown, errors=[str(e)], error_title="올리지 못했습니다")
-    _keep(request, heads=heads, chosen_only=True)  # 확인하지 않은 고른 값(#333)
+    _keep(request, heads=heads)  # 확인하지 않은 고른 값(#333)
     line = f"{sent.name} 읽음 · 탭 {len(done.tabs)}"
     if done.skipped:
         line += f" · 도우미가 읽은 탭은 그대로: {', '.join(done.skipped)}"
