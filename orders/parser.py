@@ -1389,11 +1389,8 @@ def _without_quantities(ref: Reference, text: str, qtys: list[Qty]) -> str:
         eol = text.find("\n", q.end)  # 쉼표 든 수의 끝 토막은 다음 줄의 호와도 이어 본다
         if found := _NEXT_PLACE.match(text, q.end, len(text) if tails or eol < 0 else eol):
             b = found[1]
-            if tails:
-                # 끝 토막은 쉼표로 붙인 첫 호일 수 있다(「10,301, 302호」, #355). 1,500 은 수량
-                a = tails[-1]
-                near = abs(int(a) - int(b)) == 1
-                place = a[0] != "0" and (near or (len(b) > 2 and not a.endswith("00")))
+            if tails:  # 둥근 끝 토막(「10,500, 501호」)은 이웃한 번호일 때만 곳이다
+                place = tails[-1][0] != "0" and abs(int(tails[-1]) - int(b)) == 1
             else:
                 a = re.sub(r"\D", "", number)
                 place = bool(a) and (len(a) == len(b) or abs(int(a) - int(b)) == 1)
@@ -1401,6 +1398,17 @@ def _without_quantities(ref: Reference, text: str, qtys: list[Qty]) -> str:
                 continue
         text = text[: q.index] + "#" * (q.end - q.index) + text[q.end :]
     return text
+
+
+def _joined(ref: Reference, text: str) -> bool:
+    """「10,301」 — 수량 10 과 301호를 쉼표로 붙여 적은 것일 수 있다. 뒤따르는 글의 꼴은 끝이
+    없어 수만 본다(#360): 단위 없는 쉼표 수는 끝 토막이 둥글어야(000·050·500) 수량이다."""
+    for q in find_qtys(text, ref):
+        tails = re.findall(r",(\d{3})", text[q.index : q.end])
+        bare = q.unit is None or not q.listed  # 「10,301 그리고」처럼 뒤 낱말이 단위 칸에 든다
+        if bare and tails and tails[-1][0] != "0" and not tails[-1].endswith("00"):
+            return True
+    return False
 
 
 def _two_places(ref: Reference, text: str) -> bool:
@@ -1449,7 +1457,7 @@ def _repeats(ref: Reference, text: str) -> bool:
     if _EVERY.search(masked):
         return bool(_COUNTED.search(masked) or _WHEN.search(masked))
     days = ({"".join(m[0].split()) for m in p.finditer(masked)} for p in _DAYS)
-    return any(len(d) > 1 for d in days) or _two_places(ref, masked)
+    return any(len(d) > 1 for d in days) or _joined(ref, masked) or _two_places(ref, masked)
 
 
 # 위 숫자(_NOT_COUNT)를 버려도 되는 것은 주소·시각·금액·날짜로 읽힐 때뿐이다(#340)

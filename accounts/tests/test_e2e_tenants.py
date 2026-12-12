@@ -121,3 +121,26 @@ def test_a_bad_address_name_takes_focus_below_the_list(
     expect(slug).to_be_focused()
     expect(slug).to_be_in_viewport()
     expect(slug).to_have_accessible_description("영문 소문자·숫자·하이픈(-)만 씁니다.")
+
+
+def test_an_error_after_the_skip_link_takes_focus(
+    page: Page, live_server: LiveServer, ops_cookie: str
+) -> None:
+    members.create_tenant(slug="garam", name="가람", admin_email="a@example.test", by=None)
+    _open(page, live_server, ops_cookie)
+    page.keyboard.press("Tab")
+    page.keyboard.press("Enter")  # 「본문으로 건너뛰기」 — 주소에 조각이 남는다
+    expect(page).to_have_url(live_server.url + "/ops/tenants/#main")
+    form = page.get_by_role("form", name="새 테넌트")
+    form.get_by_role("textbox", name="고객사 이름").fill("가람")
+    slug = form.get_by_role("textbox", name="주소 이름")
+    slug.fill("garam")
+    form.get_by_role("checkbox", name="첫 관리자는 나").check()
+    slug.press("Enter")
+
+    expect(form.get_by_role("alert")).to_have_text("이미 있는 주소 이름입니다.")
+    # 주소 조각의 초점은 쪽을 다 읽고 처음 그릴 때 온다 — 그 뒤를 본다
+    page.wait_for_load_state()
+    page.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+    expect(slug).to_be_focused()
+    expect(slug).to_be_in_viewport()
