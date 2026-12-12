@@ -1402,12 +1402,7 @@ def validate(ref: Reference, draft: Draft, ledger: Sequence[Row] | None = None) 
     """빈 칸. `ledger` 를 주면 장부 중복까지 본다(화면·확인은 늘 준다)."""
     miss: list[Missing] = []
     if draft.kind != "other" and not draft.customer.code:
-        miss.append(
-            {
-                "field": "customer",
-                "msg": "거래처 (같음·다른 거래처·새 거래처 중 하나를 먼저 고르세요)",
-            }
-        )
+        miss.append({"field": "customer", "msg": "거래처"})
     if draft.kind == "order":
         if not draft.lines:
             miss.append({"field": "lines", "msg": "품목 줄"})
