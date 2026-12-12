@@ -1305,6 +1305,16 @@ _ASKED = re.compile(
 )
 
 
+def _other_item(ref: Reference, text: str, used: list[Line]) -> bool:
+    """`text` 가 `used` 줄들이 아직 말하지 않은 품목을 부르는가."""
+    text = RE_CONSULT.sub("", text)  # 「무슨 약」은 주문 품목이 아니라 상담이다
+    seen = {c for line in used for c in (line.code, *line.item_cands)}
+    codes = find_aliases(ref, text)
+    if codes:
+        return not seen.issuperset(codes)
+    return any(v.regex.search(text) and not seen.issuperset(v.candidates) for v in ref.vague)
+
+
 def build_lines(ref: Reference, text: str) -> list[Line]:
     lines = []
     # 점으로 적은 전화번호가 문장 나누기에 쪼개지지 않게 먼저 붙임표로 바꾼다.
@@ -1323,24 +1333,30 @@ def build_lines(ref: Reference, text: str) -> list[Line]:
         seg = body[lo:hi]
         qs = find_qtys(seg, ref)
         if not qs:
-            if find_aliases(ref, seg):
+            if _other_item(ref, seg, []):
                 lines.append(make_line(ref, src[lo:hi], seg, None))
             continue
         raw = src[lo + _lead(seg[: qs[0].index]) : hi].strip()
-        prev = 0
+        prev, first, borrowed = 0, len(lines), False
         for i, q in enumerate(qs):
-            item_text = seg[prev : q.index]
+            item_text, borrowed = seg[prev : q.index], False
             if i:
                 item_text = _ASKED.sub("", item_text)
             if not find_aliases(ref, item_text):
                 vague = any(v.regex.search(item_text) for v in ref.vague)
                 after = seg[q.end : qs[i + 1].index if i + 1 < len(qs) else len(seg)]
                 if not vague and find_aliases(ref, after):
-                    item_text = after
+                    item_text, borrowed = after, True
                 else:  # 흐린 말(「비료」)로 걸린 조각도 거래처·시간 말은 뺀다(#267)
                     item_text = _item_words(item_text)
             lines.append(make_line(ref, raw, item_text, q))
             prev = q.end
+        # 마지막 수량 뒤에 남은 품목은 수량 빈 줄로 막는다(#321). 「10포 상토」처럼 뒤에서 가져온
+        # 이름과, 이미 쓴 품목을 다시 말한 꼴은 빼고.
+        tail = seg[qs[-1].end :]
+        if not borrowed and _other_item(ref, tail, lines[first:]):
+            words = _item_words(_ASKED.sub("", tail).strip())
+            lines.append(make_line(ref, raw, words, None))
     return lines
 
 

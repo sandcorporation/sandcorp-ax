@@ -1,4 +1,7 @@
-"""무엇이 수량이고 무엇이 단위인가(#313·#314·#315) — 두 단가표 예. DB·네트워크 없음."""
+"""앞 바퀴들의 주문 글 한 표(#313~#315·#321·#322) — 두 단가표 예. DB·네트워크 없음.
+
+모르는 글은 막고, 틀린 수량이나 빠진 품목으로 확인되지 않는다.
+"""
 
 from __future__ import annotations
 
@@ -11,6 +14,8 @@ PRICE_LISTS = {
         {"code": "S1", "name": "상토", "spec": "50L", "unit": "포"},
         {"code": "N1", "name": "비료", "spec": "20kg", "unit": "포"},
         {"code": "F1", "name": "들찬 복합비료 21-17-17", "spec": "20kg", "unit": "포"},
+        {"code": "M1", "name": "멀칭비닐", "spec": "0.02x90", "unit": "롤"},
+        {"code": "K1", "name": "말뚝", "spec": "", "unit": "개"},
     ],
     "office": [
         {"code": "P1", "name": "복사지", "spec": "80g", "unit": "박스"},
@@ -19,47 +24,95 @@ PRICE_LISTS = {
     ],
 }
 
+# (단가표, 글, 줄들 (품목, 수량, 단위), 확인이 막히는가)
+OK, BLOCKED = False, True
+VAGUE = [{"pattern": "약", "candidates": [], "why": "약 이름 없음"}]
+
 CASES = [
     # 소수는 한 수(#313)
-    ("agri", "상토 0.5포", [("S1", 0.5, "포")]),
-    ("agri", "상토 1.5포", [("S1", 1.5, "포")]),
-    ("office", "복사지 0.5박스", [("P1", 0.5, "박스")]),
+    ("agri", "상토 0.5포", [("S1", 0.5, "포")], OK),
+    ("agri", "상토 1.5포", [("S1", 1.5, "포")], OK),
+    ("agri", "1.5포", [(None, 1.5, "포")], BLOCKED),
+    ("office", "복사지 0.5박스", [("P1", 0.5, "박스")], OK),
     # 단위 없는 소수·길이 치수는 규격이다
-    ("office", "볼펜 0.7 10EA", [("B1", 10, "EA")]),
-    ("office", "볼펜 0.5mm 10EA", [("B1", 10, "EA")]),
-    ("agri", "상토 1.5", [("S1", None, None)]),
-    # 숫자 뒤 부탁 말은 단위가 아니다(#314)
-    ("agri", "상토 10해주세요", [("S1", 10, "포")]),
-    ("agri", "상토 10줘", [("S1", 10, "포")]),
-    ("agri", "상토 10드려요", [("S1", 10, "포")]),
-    ("agri", "상토 10부탁해요", [("S1", 10, "포")]),
-    ("agri", "상토 10해주세요 비료 5포", [("S1", 10, "포"), ("N1", 5, "포")]),
-    # 적은 단위는 남긴다
-    ("agri", "상토 2톤", [("S1", 2, "톤")]),
-    ("agri", "상토 40kg", [("S1", 40, "kg")]),
-    ("office", "볼펜 2다스", [("B1", 2, "다스")]),
-    ("office", "볼펜 2다스만 보내주세요", [("B1", 2, "다스")]),
-    ("office", "볼펜 2톤주세요", [("B1", 2, "톤")]),
-    # 영문자에 붙은 숫자는 수량이 아니다(#315)
-    ("office", "복사지 A4 보내주세요", [("P1", None, None)]),
-    ("office", "복사지 A4 3박스", [("P1", 3, "박스")]),
-    ("office", "복사지 B5 3박스", [("P1", 3, "박스")]),
-    ("office", "볼펜x3", [("B1", 3, "EA")]),
+    ("office", "볼펜 0.7 10EA", [("B1", 10, "EA")], OK),
+    ("office", "볼펜 0.5mm 10EA", [("B1", 10, "EA")], OK),
+    ("agri", "상토 1.5", [("S1", None, None)], BLOCKED),
+    ("agri", "0.02x90 2롤", [(None, 2, "롤")], BLOCKED),
+    ("agri", "멀칭비닐 0.02x90 2롤", [("M1", 2, "롤")], OK),
+    # 숫자 뒤 부탁 말·품목 이름은 단위가 아니다(#314)
+    ("agri", "상토 10해주세요", [("S1", 10, "포")], OK),
+    ("agri", "상토 10줘", [("S1", 10, "포")], OK),
+    ("agri", "상토 10드려요", [("S1", 10, "포")], OK),
+    ("agri", "상토 10부탁해요", [("S1", 10, "포")], OK),
+    ("agri", "상토 10내일 보내주세요", [("S1", 10, "포")], OK),
+    ("agri", "상토 10해주세요 비료 5포", [("S1", 10, "포"), ("N1", 5, "포")], OK),
+    ("agri", "10말뚝 5", [("K1", 10, "개"), ("K1", 5, "개")], OK),
+    ("agri", "상토 10말뚝 5", [("S1", 10, "포"), ("K1", 5, "개")], OK),
+    # 적은 단위는 남겨 환산 확인으로 막는다(#307·#322)
+    ("agri", "상토 2톤", [("S1", 2, "톤")], BLOCKED),
+    ("agri", "상토 40kg", [("S1", 40, "kg")], BLOCKED),
+    ("agri", "비료 40kg", [("N1", 40, "kg")], BLOCKED),
+    ("agri", "상토 2 톤", [("S1", 2, "톤")], BLOCKED),
+    ("agri", "비료 40 kg", [("N1", 40, "kg")], BLOCKED),
+    ("agri", "상토 3빠레트", [("S1", 3, "빠레트")], BLOCKED),
+    ("agri", "상토 1천개", [("S1", 1, "천개")], BLOCKED),
+    ("office", "볼펜 2다스", [("B1", 2, "다스")], BLOCKED),
+    ("office", "볼펜 2다스만 보내주세요", [("B1", 2, "다스")], BLOCKED),
+    ("office", "볼펜 2톤주세요", [("B1", 2, "톤")], BLOCKED),
+    ("office", "볼펜 6 다스", [("B1", 6, "다스")], BLOCKED),
+    ("office", "복사지 2연", [("P1", 2, "연")], BLOCKED),
+    ("office", "볼펜 2더즌", [("B1", 2, "더즌")], BLOCKED),
+    # 때·횟수·기간은 수량이 아니다
+    ("agri", "상토 3시에", [("S1", None, None)], BLOCKED),
+    ("agri", "상토 두 포 반", [("S1", 2, "포 반")], BLOCKED),
+    ("agri", "상토 10포반", [("S1", 10, "포반")], BLOCKED),
+    ("agri", "상토 10됨", [("S1", 10, "포")], OK),
+    ("agri", "상토 5포랑 무슨 약 써야 해요", [("S1", 5, "포")], OK),
+    ("agri", "상토 10개월", [("S1", None, None)], BLOCKED),
+    # 영문자에 붙은 숫자는 단위가 붙어 있을 때만 수량이다(#315·#321)
+    ("office", "복사지 A4 보내주세요", [("P1", None, None)], BLOCKED),
+    ("office", "복사지 A4 3박스", [("P1", 3, "박스")], OK),
+    ("office", "복사지 B5 3박스", [("P1", 3, "박스")], OK),
+    ("office", "볼펜x3", [("B1", 3, "EA")], OK),
+    ("agri", "비료 20kg7포", [("N1", 7, "포")], OK),
+    ("agri", "상토 50L9포", [("S1", 9, "포")], OK),
+    ("agri", "상토 10포 비료 20kg3포", [("S1", 10, "포"), ("N1", 3, "포")], OK),
+    ("office", "볼펜5EA USB3EA", [("B1", 5, "EA"), (None, 3, "EA")], BLOCKED),
+    # 곱하기 꼴은 곱하지 않고 막는다(#321)
+    ("office", "볼펜 2x15EA", [("B1", 2, "x15EA")], BLOCKED),
+    ("office", "볼펜 2x15", [("B1", None, None)], BLOCKED),
+    ("agri", "상토 2x15포", [("S1", 2, "x15포")], BLOCKED),
+    # 마지막 수량 뒤에 남은 품목은 빈 수량 줄(#321)
+    ("agri", "상토 15포 비료 2.5", [("S1", 15, "포"), ("N1", None, None)], BLOCKED),
+    ("agri", "상토 10포 비료", [("S1", 10, "포"), ("N1", None, None)], BLOCKED),
+    (
+        "office",
+        "볼펜 21EA 복사지 A4 보내주세요",
+        [("B1", 21, "EA"), ("P1", None, None)],
+        BLOCKED,
+    ),
+    ("office", "볼펜 22EA 복사지 보내주세요", [("B1", 22, "EA"), ("P1", None, None)], BLOCKED),
+    ("agri", "상토 10포 상토로 부탁해요", [("S1", 10, "포")], OK),
+    ("agri", "10포 상토", [("S1", 10, "포")], OK),
     # 그대로여야 하는 것
-    ("agri", "들찬 복합비료 21-17-17 3포", [("F1", 3, "포")]),
-    ("office", "생수 500ml 20병", [("W1", 20, "병")]),
-    ("office", "볼펜 1,000EA", [("B1", 1000, "EA")]),
+    ("agri", "들찬 복합비료 21-17-17 3포", [("F1", 3, "포")], OK),
+    ("office", "복사지 A4 80g 3박스", [("P1", 3, "박스")], OK),
+    ("office", "생수 500ml 20병", [("W1", 20, "병")], OK),
+    ("office", "볼펜 1,000EA", [("B1", 1000, "EA")], OK),
+    ("office", "12,500개", [(None, 12500, "개")], BLOCKED),
 ]
 
 
-@pytest.mark.parametrize(("who", "text", "expected"), CASES, ids=[c[1] for c in CASES])
-def test_quantity_and_unit(who: str, text: str, expected: list[tuple[object, ...]]) -> None:
-    ref = P.reference_from_dict({"products": PRICE_LISTS[who]})
-    found = [
-        (line.code, line.qty, line.unit if line.qty is not None else None)
-        for line in P.build_lines(ref, text)
-    ]
+@pytest.mark.parametrize(("who", "text", "expected", "blocked"), CASES, ids=[c[1] for c in CASES])
+def test_order_text(who: str, text: str, expected: list[tuple[object, ...]], blocked: bool) -> None:
+    ref = P.reference_from_dict({"products": PRICE_LISTS[who], "vague": VAGUE})
+    lines = P.build_lines(ref, text)
+    found = [(line.code, line.qty, line.unit if line.qty is not None else None) for line in lines]
     assert found == expected
+    assert blocked == any(
+        not line.code or line.qty is None or P.unit_issue(ref, line, line.code) for line in lines
+    )
 
 
 @pytest.mark.parametrize("text", ["A4", "B5 용지", "M10 볼트"])
