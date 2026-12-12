@@ -777,6 +777,33 @@ def extract_note(text: str) -> str:
     return ", ".join(h[0] for h in hits)
 
 
+# 이름을 빼고 이것만 남는 줄은 인사·서명이라 비고에 옮기지 않는다
+_GREETING = re.compile(
+    r"(?<![가-힣])(?:안녕(?:하세요|하십니까|하셨어요)|(?:감사|고맙)(?:합니다|해요|드립니다|드려요|습니다)|"
+    r"수고(?:하세요|하십니다|많으세요|많으십니다|하셨습니다)|"
+    r"(?:잘\s?)?부탁(?:드립니다|드려요|드릴게요|해요|합니다)|(?:주문|연락)(?:합니다|드립니다|드려요)|"
+    r"보내\s?주세요|좋은\s?(?:하루|주말)\s?(?:되세요|보내세요)|(?:사장|담당자|실장|과장|대리)님|"
+    r"입니다|드림|올림|님|네|넵)(?![가-힣])"
+)
+
+
+def order_note(ref: Reference, text: str, names: Sequence[str]) -> str:
+    """비고 초깃값. 품목 줄에서는 때·곳 말만 뽑고, 품목 없는 줄의 부탁은 통째로 옮긴다(#365)."""
+    used: list[str] = []
+    asked: list[str] = []
+    for line in (raw.strip() for raw in RE_PHOTO.sub("", text).split("\n")):
+        # 흐린 말(「비닐」)만 걸린 줄은 부탁일 수 있어 품목 줄로 치지 않는다
+        if find_qtys(line, ref) or find_aliases(ref, line):
+            used.append(line)
+            continue
+        rest = line
+        for name in sorted(filter(None, names), key=len, reverse=True):
+            rest = rest.replace(name, " ")
+        if re.search(r"[가-힣A-Za-z0-9]", _GREETING.sub(" ", rest)):
+            asked.append(line)
+    return " / ".join(filter(None, [extract_note("\n".join(used)), *asked]))
+
+
 def delivery_from(text: str, base: str) -> tuple[str, str]:
     m = re.search(r"(오늘|내일|모레|글피)|([월화수목금토일])(요일|욜)", text)
     if not m:
@@ -1630,7 +1657,10 @@ def parse(
     if kind == "order":
         draft.lines = build_lines(ref, body_text)
         draft.delivery_date, draft.date_flag = delivery_from(body_text, day)
-        draft.note = extract_note(body_text)
+        buyer = ref.customer(draft.customer.code)
+        names = [who, *(c.base for c in names_in(ref, body_text))]
+        names += [buyer.name, buyer.base, buyer.contact] if buyer else []
+        draft.note = order_note(ref, body_text, names)
     elif kind == "change":
         q = qtys[-1] if qtys else None
         if mentioned:
