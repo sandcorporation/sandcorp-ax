@@ -3,7 +3,7 @@
 웹훅 갈고리(`AX_MAIL_HOOKS["inbound"]`): 받는 주소 → 테넌트(옛 주소면 걸러낸 줄) → `with_tenant`
 → 같은 메일이면 끝 → 가르기(`mailgate.triage`) → 전달 확인 저장 / 걸러낸 줄 / `receive_mail`.
 AI 는 Outbox 일감(`intake.ai.queue`)만 남긴다 — 웹훅 응답은 AI 를 기다리지 않는다.
-받기를 연결 메일함(`mail_route=mailbox`)으로 바꾼 업무의 옛 받는 주소로 온 메일은 걸러낸 줄
+받기를 연결 메일함(`mail_route=mailbox`)으로 바꾼 업무의 무효가 된 받는 주소로 온 메일은 걸러낸 줄
 (「받는 곳 바뀜」)만 남긴다. 연결 메일함 조회(`intake.mailbox_in`)도 `receive_mail` 로 건을 만든다.
 """
 

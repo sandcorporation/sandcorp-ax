@@ -44,7 +44,8 @@ def test_staff_sees_one_line_without_buttons(db: None, slack: FakeSlack) -> None
     staff = seat("alpha", role="staff")
     slack.state = "revoked"
     page = _page(staff)
-    assert STAFF_LINE in page and ADMIN_BAND not in page and MARK not in page
+    assert STAFF_LINE in page and "관리자에게 알려 주세요" in page
+    assert ADMIN_BAND not in page and MARK not in page
     assert "settings/flow/#sl-h" not in page
 
 

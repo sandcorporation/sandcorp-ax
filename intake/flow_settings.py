@@ -21,7 +21,10 @@ from mailgate import inbound
 from slack.models import SlackChannels
 
 UNREADABLE = "채널 목록을 읽지 못했습니다."
-NO_APP_CHANNEL = "앱을 초대한 채널이 없습니다."
+NO_APP_CHANNEL = (
+    "앱을 초대한 채널이 없습니다. Slack 채널에서 /invite 로 이 앱을 초대한 뒤 "
+    "「채널 목록 다시 읽기」를 누르세요."
+)
 FOCUS = "slack"  # Slack 칸 동작 뒤 초점: 칸 제목
 FOCUS_CHANNELS = "slack-channels"  # 다시 읽기 뒤: 업무 채널 칸(못 고르면 칸 제목)
 
@@ -44,7 +47,7 @@ class ChannelSlot:
 
 
 SLOTS = (
-    ChannelSlot("work", "업무 채널", "확인 필요 건 · 엑셀 쓰기 실패", "work_channel"),
+    ChannelSlot("work", "업무 채널", "확인 필요 건 · 엑셀 쓰기 실패·불일치", "work_channel"),
     ChannelSlot("admin", "관리자 채널", "AI 한도 80%·100%", "admin_channel"),
 )
 

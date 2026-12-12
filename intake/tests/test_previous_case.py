@@ -1,4 +1,4 @@
-"""재답장 건의 「바로 앞 건 보기」가 확인한 앞 건도 읽게 한다(#183): 확인한 건은 건 읽기 쪽
+"""재답장 건의 「앞서 받은 문의 건 보기」가 확인한 앞 건도 읽게 한다(#183): 확인한 건은 건 읽기 쪽
 (문의 원문·보낸 답장, 고치기 없음), 열린 건은 확인할 건, 다른 테넌트·업무는 404."""
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ def test_previous_confirmed_case_reads_inquiry_and_sent_reply(desk: tuple[Seat, 
     first, after = _replied(a)
     page = a.client.get(a.url(f"w/{KEY}/") + f"?m={after.pk}").content.decode()
     link = f"/w/{KEY}/c/{first.pk}/"
-    assert f'{link}">바로 앞 건 보기</a>' in page and f"?m={first.pk}" not in page
+    assert f'{link}">앞서 받은 문의 건 보기</a>' in page and f"?m={first.pk}" not in page
 
     r = a.client.get(a.url(f"w/{KEY}/c/{first.pk}/"))
     assert r.status_code == 200

@@ -1,4 +1,5 @@
 {% extends "web/app.html" %}
+{% load intake_tags %}
 {% block main %}
 <section class="ax-view" aria-labelledby="d-h">
 <form method="post" id="board" aria-label="회차">{% csrf_token %}<input type="hidden" name="day" value="{{ board.day|date:'Y-m-d' }}"><input type="hidden" name="round" value="{{ picked }}"><button type="submit" name="action" value="round" class="sc-visually-hidden" tabindex="-1" aria-hidden="true">저장</button></form>
@@ -6,7 +7,7 @@
 <div><h1 id="d-h" class="sc-page-head-title">배차표 · {{ board.day|date:"n/j(D)" }} {{ picked|default:"회차 미정" }}</h1><p class="sc-page-head-sub">엑셀 주문장부{% if copy %} <span class="ax-mono">{{ copy.read_at|date:"H:i" }}</span> 읽음{% endif %} · 엑셀에 아직 안 쓴 확인 주문 포함</p></div>
 <div class="sc-page-head-actions" style="align-items: center">
 <nav class="ax-seg" aria-label="배차 회차"><span class="sc-field-label">배차 회차</span><span class="ax-seg-opts">{% for key, label, n in chips %}<a class="sc-chip ax-seg-opt" href="?day={{ board.day|date:'Y-m-d' }}&amp;round={{ key }}"{% if key == picked %} aria-current="page"{% endif %}>{{ label }} <span class="ax-mono">{{ n }}</span></a>{% endfor %}</span></nav>
-{% if picked %}<button type="submit" form="board" name="action" value="print:{{ picked }}" class="sc-btn sc-btn--sm">{% include "web/_icon.html" with name="output" %}{{ picked }} 배차표 출력</button>{% endif %}
+{% if picked %}<button type="submit" form="board" name="action" value="print:{{ picked }}" class="sc-btn sc-btn--sm">{% include "web/_icon.html" with name="output" %}{{ picked }} 배차표 출력</button>{% elif lines %}<button type="button" class="sc-btn sc-btn--sm" disabled>{% include "web/_icon.html" with name="output" %}회차를 정하면 출력</button>{% endif %}
 </div>
 </div>
 <form method="get" class="ax-day" aria-label="배송일">
@@ -15,7 +16,7 @@
 <button type="submit" class="sc-btn sc-btn--secondary sc-btn--sm">보기</button>
 </form>
 {% if empty %}<div role="alert" class="sc-alert ax-alert ax-alert--warning">{% include "web/_icon.html" with name="warn" %}<span>{{ board.day|date:"n/j" }} {{ empty }}에 실을 주문이 없어 출력하지 않았습니다.</span></div>{% endif %}
-{% if picked %}<ol class="ax-phist" aria-label="{{ picked }} 출력 기록">{% for p in printouts %}<li><a href="{% url 'orders:printout' slug=tenant.slug printout_id=p.pk %}">출력 <span class="ax-mono">{{ p.at|date:"H:i" }}</span> {{ p.by.get_full_name|default:p.by.email }}</a></li>{% empty %}<li>이 회차는 아직 출력하지 않았습니다</li>{% endfor %}</ol>{% endif %}
+{% if picked %}<ol class="ax-phist" aria-label="{{ picked }} 출력 기록">{% for p in printouts %}<li><a href="{% url 'orders:printout' slug=tenant.slug printout_id=p.pk %}">출력 <span class="ax-mono">{{ p.at|date:"H:i" }}</span> {{ p.by|person }}</a></li>{% empty %}<li>이 회차는 아직 출력하지 않았습니다</li>{% endfor %}</ol>{% endif %}
 {% if lines %}<div class="sc-table-scroll">
 <table class="sc-table">
 <caption class="sc-visually-hidden">배차표 {{ board.day|date:"n/j" }} {{ picked|default:"회차 미정" }}</caption>

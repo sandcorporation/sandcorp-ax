@@ -3,7 +3,7 @@
 <div class="sc-page-head"><div><h1 class="sc-page-head-title">{{ page_title }}</h1></div></div>
 {% if mail|length > 1 %}<nav class="ax-chips" aria-label="흐름">{% for m in mail %}<a class="ax-chip" href="#ml-{{ m.d.key }}-h">{{ m.d.name }}</a>{% endfor %}</nav>{% endif %}
 <div class="ax-set">
-<div class="ax-set-main">{% for m in mail %}{% include "intake/_mail_panel.html" %}{% endfor %}</div>
+<div class="ax-set-main">{% for m in mail %}{% include "intake/_mail_panel.html" %}{% empty %}<section class="ax-empty" aria-labelledby="fs-empty"><h2 id="fs-empty" class="sc-panel-title">메일로 받는 업무가 없습니다</h2></section>{% endfor %}</div>
 <aside class="ax-set-side" aria-label="Slack">{% include "intake/_slack_panel.html" %}</aside>
 </div>
 {% endblock %}

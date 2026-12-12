@@ -318,7 +318,7 @@ def test_scenario_11_customer_reply_links_previous_case(desk: tuple[Seat, Seat])
         after = Message.objects.get(paste=head.paste_id)
     assert head.previous is not None and head.previous.paste_id == before.paste_id
     page = a.client.get(a.url(f"w/{KEY}/") + f"?m={after.pk}").content.decode()
-    assert f"?m={before.pk}" in page and "바로 앞 건 보기" in page
+    assert f"?m={before.pk}" in page and "앞서 받은 문의 건 보기" in page
 
 
 def test_retired_address_still_filtered_by_real_hook(desk: tuple[Seat, Seat]) -> None:

@@ -12,6 +12,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 
+from intake import korean
+
 
 class State(StrEnum):
     PROPOSED = "proposed"
@@ -27,6 +29,11 @@ class State(StrEnum):
     def label(self) -> str:
         return _STATE_LABELS[self]
 
+    @property
+    def hint(self) -> str:
+        """뜻이 바로 안 읽히는 단계의 짧은 풀이(툴팁). 나머지는 빈 글."""
+        return _STATE_HINTS.get(self, "")
+
 
 _STATE_LABELS = {
     State.PROPOSED: "제안됨",
@@ -38,6 +45,7 @@ _STATE_LABELS = {
     State.MATCHED: "맞춤 끝",
     State.DISCARDED: "버림",
 }
+_STATE_HINTS = {State.AWAITING_COPY: "엑셀에 쓴 줄이 다음 장부 읽기에 보이기를 기다리는 중"}
 TERMINAL = frozenset({State.APPLIED, State.MATCHED, State.DISCARDED})
 OPEN = tuple(s for s in State if s not in TERMINAL)
 
@@ -179,7 +187,9 @@ def _check(state: State, event: Event, ctx: Context) -> Rejected | None:
     if (event in _NEW_CODE and (ctx.code_in_copy or ctx.code_in_open)) or (
         event in _IN_LEDGER and ctx.code_in_open
     ):
-        return Rejected(Refusal.DUPLICATE_CODE, f"코드 {ctx.code} 는 이미 있습니다")
+        return Rejected(
+            Refusal.DUPLICATE_CODE, f"코드 {ctx.code}{korean.eun(ctx.code)} 이미 있습니다"
+        )
     if event is E.RESEND and ctx.stop_reason in (EXISTS, TWO_ROWS):
         return Rejected(
             Refusal.USE_MANUAL,

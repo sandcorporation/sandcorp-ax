@@ -211,7 +211,7 @@ def test_confirm_with_blank_redraws_blank_shape(a: Seat) -> None:
         Message.objects.filter(pk=m.pk).update(draft={**m.draft, "customer": {"code": None}})
     _press(a, first, "confirm")
     assert _said() == ["웹에서 채우세요"]
-    assert _buttons(_card(a, first)) == ["웹에서 채우기", "보류", "웹에서 열기"]
+    assert _buttons(_card(a, first)) == ["웹에서 채우기", "넘길 일로 보류", "웹에서 열기"]
 
 
 # ── 시나리오 6: [보류] ─────────────────────────────────────────────────────────────────
@@ -327,7 +327,7 @@ def test_same_button_twice_applies_once(a: Seat) -> None:
         )
         assert Write.objects.filter(message_id=first.pk).count() == 1
     card = _card(a, first)
-    assert _lines(card)[-2] == "이미 확인됨(김직원)"
+    assert _lines(card)[-2] == "이미 확인됨(김직원) · 04-14 09:03"
     assert _buttons(card) == []
 
 
@@ -338,7 +338,7 @@ def test_decided_on_web_then_button_says_already(a: Seat) -> None:
     _work(2)
     _press(a, second, "hold")
     assert _state(a, second) == Message.State.SKIPPED
-    assert _lines(_card(a, second))[-2] == "이미 버림(owner)"
+    assert _lines(_card(a, second))[-2] == "이미 버림(owner) · 04-14 09:02"
     _press(a, first, "hold")
     _press(a, first, "hold", at=4)  # 보류한 건에 또 [보류]
     with with_tenant(a.tenant):
@@ -347,7 +347,7 @@ def test_decided_on_web_then_button_says_already(a: Seat) -> None:
             == 1
         )
     card = _card(a, first)
-    assert _lines(card)[-2] == "이미 보류(김직원)"
+    assert _lines(card)[-2] == "이미 보류(김직원) · 04-14 09:03"
     assert _buttons(card) == ["확인", "웹에서 열기"]
     # 이미 그린 「이미」 꼴은 다음 갱신에서 지금 상태로 돌아간다
     with use_clock(_at(6)):

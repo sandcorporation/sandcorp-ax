@@ -55,3 +55,28 @@ def test_operator_sets_ai_limit_on_the_web(two_tenants: tuple[Seat, Seat]) -> No
     ops = _operator()
     ops.post("/ops/tenants/alpha/flow/", {"enabled": "on", "limit_usd": "3"})
     assert "$3.00" in ops.get("/ops/tenants/alpha/flow/").content.decode()
+
+
+def test_saving_a_flow_leaves_a_notice_with_focus_and_a_way_back(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    """저장 뒤 알림이 초점을 받고(#131-13), 테넌트 관리로 돌아갈 길이 있다(#272-7)."""
+    ops = _operator()
+    r = ops.post("/ops/tenants/alpha/flow/orders/", {"enabled": "on"})
+    assert r.status_code == 303
+    page = ops.get(r["Location"]).content.decode()
+    assert 'role="status" tabindex="-1" data-focus><span>저장했습니다.</span>' in page
+    assert 'href="/ops/tenants/"' in page
+    assert "저장했습니다." not in ops.get(r["Location"]).content.decode()  # 한 번만
+
+
+def test_members_page_says_nothing_about_ai_columns_when_ai_is_off(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    a, _ = two_tenants
+    said = "모든 칸에 AI 가 후보를 냅니다"
+    assert said in a.client.get(a.url("members/")).content.decode()  # 켜진 업무 · 빼는 칸 없음
+    with with_tenant(a.tenant):
+        FlowSettings.objects.update_or_create(flow="orders", defaults={"ai_enabled": False})
+    page = a.client.get(a.url("members/")).content.decode()
+    assert said not in page and "AI가 하지 않는 일" not in page

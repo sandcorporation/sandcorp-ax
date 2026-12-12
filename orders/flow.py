@@ -228,8 +228,8 @@ class OrderFlow(flows.Flow):
     )
     card_template = "orders/_card.html"
     noun = "주문"
-    source_label = "카톡 글"
-    pipe = "카톡 글 → 주문장부"
+    source_label = "받은 글"
+    pipe = "받은 글 → 주문장부"
     ok_labels = OK_LABEL
     kind_tones = {"change": "warning", "cancel": "warning"}  # noqa: RUF012
     output = flows.Slot("orders:dispatch", "배차표")
@@ -259,7 +259,7 @@ class OrderFlow(flows.Flow):
             if failed and failed.message.pk == message.pk:
                 card = failed
             else:
-                card = flows.Card(message, services.current_draft(message))
+                card = flows.Card(message, services.current_draft(message, ref, rows))
             draft: parser.Draft = card.draft
             card.extra["ref"] = ref
             if panel := panels.get(message.pk):
@@ -377,6 +377,9 @@ class OrderFlow(flows.Flow):
     def on_ready(self, message: Message) -> None:
         customers.consider(message)
 
+    def on_skip(self, message: Message, by: AbstractBaseUser) -> None:
+        customers.skipped(message, by)
+
     def on_restore(self, message: Message) -> None:
         customers.restored(message)
 
@@ -447,10 +450,15 @@ class OrderFlow(flows.Flow):
         )
         code = draft.customer.code or next(iter([*draft.customer.candidates, *ai]), None)
         if code:
-            ref: parser.Reference = card.extra.setdefault("ref", reference.current())
+            ref: parser.Reference = card.extra.get("ref") or card.extra.setdefault(
+                "ref", reference.current()
+            )
             found = ref.customer(code)
             if found is not None:
-                return found.name
+                twins = sum(1 for c in ref.customers if c.name == found.name)
+                return (
+                    parser.customer_label(ref, found) if twins > 1 else found.name
+                )  # 동명은 구분 값까지
         return ""
 
     def delivery(self, card: flows.Card) -> str | None:

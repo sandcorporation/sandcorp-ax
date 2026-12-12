@@ -32,10 +32,10 @@ def test_ledger_walked_once_not_per_draft(monkeypatch: pytest.MonkeyPatch) -> No
     calls = 0
     real = P.row_summary
 
-    def counted(r: P.Reference, row: P.Row) -> str:
+    def counted(r: P.Reference, row: P.Row, **kwargs: bool) -> str:
         nonlocal calls
         calls += 1
-        return real(r, row)
+        return real(r, row, **kwargs)
 
     monkeypatch.setattr(P, "row_summary", counted)
     index = flow.LinkIndex(ref(), _ledger(5))

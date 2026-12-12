@@ -67,7 +67,7 @@ def _ready(
     headers: tuple[tuple[str, str], ...] = (),
 ) -> tuple[MailConnection, Message]:  # fmt: skip
     """받기·보내기 둘 다 연결 메일함인 업무에 건 하나. `forward` 면 그 건을 전달로 받은 건으로
-    (전달 웹훅 머리처럼 References 가 있다)."""
+    (자동 전달 머리처럼 References 가 있다)."""
     line = _linked(who, fakes)
     _flow(who, line)
     with with_tenant(who.tenant):
@@ -148,11 +148,11 @@ def test_scenario_6_same_connection_replies_in_same_thread(admin: Seat, server: 
     assert box["conversationId"] == received["conversationId"]  # 같은 스레드
     assert _write(admin).status == "sent"
     assert f'보낸 계정 <span class="ax-mono">{HELP.mail} · Outlook</span>' in _page(admin)
-    # 연결 계정으로 보내도 Reply-To 줄은 우리 발송 주소일 때와 같은 말(#195)
+    # 연결 계정으로 보내도 Reply-To 줄은 서비스 발송 주소일 때와 같은 말(#195)
     panel = admin.client.get(admin.url(FLOW)).content.decode()
     assert (
         f'<dt>보낸 계정</dt><dd><span class="ax-mono">{HELP.mail} · Outlook</span></dd>'
-        f'<dt>Reply-To</dt><dd><span class="ax-mono">{HELP.mail}</span>'
+        f'<dt>답장 받는 주소</dt><dd><span class="ax-mono">{HELP.mail}</span>'
         f'<span class="sc-field-hint">{REPLY_TO_HINT}</span></dd>'
     ) in panel
 
@@ -312,14 +312,14 @@ def test_scenario_14_disconnect_rejects_waiting_reply_resend_elsewhere_only(
     page = _page(admin)
     assert "답장 다시 보내기" in page
 
-    # 같은 연결로는 거부 — 끊기는 보내는 곳을 우리 발송 주소로 되돌리지만, 그 전 설정이라면
+    # 같은 연결로는 거부 — 끊기는 보내는 곳을 서비스 발송 주소로 되돌리지만, 그 전 설정이라면
     with with_tenant(admin.tenant):
         FlowSettings.objects.filter(flow=KEY).update(reply_route="customer", mailbox_id=line.pk)
     r = admin.client.post(admin.url(f"m/{m.pk}/"), {"action": "reply_resend"})
     assert "보내는 곳을 바꾼 뒤" in r.content.decode()
     assert _write(admin).status == "failed"
 
-    with with_tenant(admin.tenant):  # 보내는 곳을 우리 발송 주소로 바꾼 뒤
+    with with_tenant(admin.tenant):  # 보내는 곳을 서비스 발송 주소로 바꾼 뒤
         FlowSettings.objects.filter(flow=KEY).update(reply_route="ours", mailbox_id="")
     admin.client.post(admin.url(f"m/{m.pk}/"), {"action": "reply_resend"})
     write = _write(admin)
@@ -339,7 +339,7 @@ def test_waiting_replies_counted_on_card_cut_dialog_and_alert(
 
     def counted() -> tuple[str, str]:
         with with_tenant(admin.tenant):
-            body = mailbox_alert._body(admin.tenant, line, "invalid_grant")
+            body = mailbox_alert._body(admin.tenant, line, "invalid_grant", fix=True, see=True)
         return admin.client.get(admin.url(PAGE)).content.decode(), body
 
     page, body = counted()  # 0통
@@ -352,7 +352,7 @@ def test_waiting_replies_counted_on_card_cut_dialog_and_alert(
     link = f'<a class="ax-link" href="{writes}"><span>{one}</span></a>'
     assert f"<p>{link}은 보내지 않고 실패로 남깁니다.</p>" in page
     assert "대기 답장 1통을 보내지 않습니다." in body
-    assert f"답장 상태: https://ax.example.test{writes}" in body
+    assert f": https://ax.example.test{writes}" in body and "답장 상태 · " in body
 
     _put(fakes, message_id="<q2@example.com>")
     assert _poll(admin).cases == 1

@@ -1,6 +1,7 @@
 {% extends "web/plain.html" %}
 {% block title %}테넌트 관리 · AX{% endblock %}
 {% block main %}
+<p class="ax-back"><a class="ax-link" href="/">첫 화면</a></p>
 <div class="sc-page-head"><div><h1 class="sc-page-head-title">테넌트 관리</h1></div></div>
 {% include "accounts/_mail_notice.html" %}
 <div class="ax-ops">
@@ -9,7 +10,7 @@
 {% if tenants %}<table class="ax-tt">
 <thead><tr><th scope="col">이름</th><th scope="col">주소 이름</th><th scope="col">상태</th><th scope="col">첫 관리자 초대</th></tr></thead>
 <tbody>{% for t, invite in tenants %}<tr><td class="ax-tt-name" data-label="이름"><a class="ax-link" href="{% url 'ops_flow' slug=t.slug %}">{{ t.name }}</a></td><td class="ax-mono ax-tt-slug" data-label="주소 이름">{{ t.slug }}</td><td data-label="상태"><span class="ax-status ax-status--{% if t.status == "active" %}on{% else %}warn{% endif %}"><span class="ax-status-dot" aria-hidden="true"></span><span class="ax-status-text">{% if t.status == "active" %}사용 중{% else %}{{ t.get_status_display }}{% endif %}</span></span></td><td class="ax-tt-inv" data-label="첫 관리자 초대">{% if invite %}<span class="ax-mono">{{ invite.email }}</span>
-<form method="post" class="ax-inline">{% csrf_token %}<input type="hidden" name="tenant" value="{{ t.slug }}"><button type="submit" name="action" value="resend" class="sc-btn sc-btn--secondary sc-btn--sm" aria-label="{{ t.name }} 첫 관리자 초대 다시 보내기">다시 보내기</button></form>{% else %}<span class="ax-muted">사용 중</span>{% endif %}</td></tr>{% endfor %}</tbody>
+<form method="post" class="ax-inline">{% csrf_token %}<input type="hidden" name="tenant" value="{{ t.slug }}"><button type="submit" name="action" value="resend" class="sc-btn sc-btn--secondary sc-btn--sm" aria-label="{{ t.name }} 첫 관리자 초대 다시 보내기">다시 보내기</button></form>{% else %}<span class="ax-muted">받아들임</span>{% endif %}</td></tr>{% endfor %}</tbody>
 </table>
 {% else %}<div class="ax-sec-body"><p class="ax-hint">테넌트가 없습니다.</p></div>{% endif %}
 </section>

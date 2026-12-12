@@ -87,11 +87,10 @@ def _headers() -> dict[str, SheetHeader]:
 
 
 def _mark(target: mapping.Wanted) -> str:
-    """탭 하나에 물을 것의 지문."""
+    """탭 하나에 물을 것의 지문. 읽은 시각은 넣지 않는다 — 머리 줄이 그대로면 다시 읽어도 묻지 않아,
+    관리자가 맞추지 않기로 한 탭에 제안이 되살아나지 않는다."""
     h = target.header
-    text = json.dumps(
-        [h.tab, h.header_row, h.values, h.read_at.isoformat(), target.kind], ensure_ascii=False
-    )
+    text = json.dumps([h.tab, h.header_row, h.values, target.kind], ensure_ascii=False)
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 

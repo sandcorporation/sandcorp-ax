@@ -10,7 +10,7 @@ import pytest
 from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat, assert_closed
-from connector.models import ColumnMap
+from connector.models import ColumnMap, Snapshot
 from intake import shell
 from intake.models import Handoff, Message
 from orders.models import Customer, OrderLine
@@ -38,11 +38,13 @@ def _headings(body: str) -> list[str]:
     return re.findall(r'<h2 id="c-[^"]*" class="sc-panel-title">([^<]*)</h2>', body)
 
 
-def _line(who: Seat, m: Message, ref: str, day: int, item: str, code: str = "C007") -> None:
+def _line(
+    who: Seat, m: Message, ref: str, day: int, item: str, code: str = "C007", product: str = "P1"
+) -> None:
     with with_tenant(who.tenant):
         OrderLine.objects.create(
             ref=ref, message=m, received_on=date(2026, 4, day), source="카톡",
-            customer_code=code, customer_name="선우길", item_raw=item, code="P1",
+            customer_code=code, customer_name="선우길", item_raw=item, code=product,
             qty=3, unit="포", delivery_on=date(2026, 4, 20),
         )  # fmt: skip
 
@@ -164,3 +166,24 @@ def test_handoff_rows_link_the_name_only_when_they_have_a_code(
     assert _link(a, "C007", "선우길").replace(">선우길 거래처 보기<", ">선우길<") in body
     assert "</a> · 윗마을 · 010-1 · " in body
     assert '<div class="sc-list-title">들녘농원 · 010-2 · ' in body
+
+
+def test_detail_names_empty_cells_the_item_and_the_copy_read_time(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    a, _ = two_tenants
+    m = _held(a)
+    _line(a, m, "r1", 10, "복합비료 3포 부탁", product="F01")
+    with with_tenant(a.tenant):
+        Customer.objects.filter(code="C007").update(phone="", address="", extra={"마을": ""})
+        ColumnMap.objects.create(
+            kind="customers", column="E", model_field="extra:마을",
+            source=ColumnMap.Source.ADMIN, confirmed_at=AT,
+        )  # fmt: skip
+        Snapshot.objects.create(sheet="customers", read_at=AT, digest="x")
+    body = _detail(a, "C007")
+    assert "<dt>전화</dt><dd>사본에 값 없음</dd>" in body
+    assert "<dt>마을</dt><dd>사본에 값 없음</dd>" in body
+    orders = body.split("최근 주문")[1].split("최근 건")[0]
+    assert "들찬 복합비료 21-17-17 20kg" in orders and "부탁" not in orders
+    assert '사본 읽은 때 <span class="ax-mono">' in body

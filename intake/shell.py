@@ -21,7 +21,7 @@ from sandcorp_kit.mailbox.models import MailConnection
 from sandcorp_kit.perm.check import Allowed, check, current_principal
 from sandcorp_kit.usage.models import UsageLimit
 
-from connector import snapshots, writes
+from connector import replies, snapshots, writes
 from connector.models import Helper, Write
 from intake import flows, report, slack_link
 from intake.models import FlowSettings, LedgerEntry, Message
@@ -41,6 +41,12 @@ class NavItem:
     current: bool = False
     mark: str = ""  # 메뉴 옆 경고 표시(예: Slack 알림 멈춤 `slack`, 메일 연결 끊김 `mail`)
     icon: str = ""  # 비우면 `key` 의 아이콘
+    unit: str = "건"  # 수 뒤에 붙는 말 — 숫자만으로는 무엇의 수인지 모른다(#131-11)
+
+    @property
+    def count_name(self) -> str:
+        """수의 이름(「쓰기 상태 2건 대기」) — 툴팁·낭독에 쓴다."""
+        return f"{self.label} {self.count}{self.unit}"
 
     @property
     def mark_text(self) -> str:
@@ -67,11 +73,23 @@ def can(request: HttpRequest, scope: str) -> bool:
 
 
 def notify(
-    request: HttpRequest, text: str, undo: str = "", focus: bool | str = False, reopen: int = 0
+    request: HttpRequest,
+    text: str,
+    undo: str = "",
+    focus: bool | str = False,
+    reopen: int = 0,
+    link: tuple[str, str] | None = None,
 ) -> None:
     """다음 화면에 한 번 띄울 알림. `undo` 는 되살릴 건 id, `reopen` 은 처리함을 되돌릴 넘길 일 id,
-    `focus` 면 다음 화면이 초점을 옮긴다(글이면 옮길 자리 이름 — 화면이 `data-focus` 를 단다)."""
-    request.session[NOTICE_KEY] = {"text": text, "undo": undo, "focus": focus, "reopen": reopen}
+    `link` 는 (글, 주소)로 알림에 붙는 길, `focus` 면 다음 화면이 초점을 옮긴다
+    (글이면 옮길 자리 이름 — 화면이 `data-focus` 를 단다)."""
+    request.session[NOTICE_KEY] = {
+        "text": text,
+        "undo": undo,
+        "focus": focus,
+        "reopen": reopen,
+        "link": link,
+    }
 
 
 @dataclass(frozen=True)
@@ -200,9 +218,12 @@ def mail_cut() -> bool:
 
 
 def mail_cut_stops_work() -> bool:
-    """켜진 업무가 끊긴 연결을 실제로 쓴다(#208)."""
-    ids = _cut_connections().values_list("pk", flat=True)
-    return FlowSettings.using_mailbox(ids).filter(enabled=True).exists()
+    """켜진 업무가 끊긴 연결을 실제로 쓰거나, 그 연결로 나갈 대기 답장이 남아 있다(#208,
+    #148-44 — 업무를 우리 발송으로 바꿨어도 옛 연결의 대기 답장은 다시 연결될 때까지 안 나간다)."""
+    ids = list(_cut_connections().values_list("pk", flat=True))
+    return FlowSettings.using_mailbox(ids).filter(enabled=True).exists() or any(
+        replies.waiting(i).exists() for i in ids
+    )
 
 
 def _nav(
@@ -234,6 +255,7 @@ def _nav(
                         flow.writes_label,
                         flow_url("writes", flow),
                         _writes_count(request, flow),
+                        unit="건 대기",
                     ),
                     NavItem("handoffs", "넘길 일", url("intake:handoffs")),
                 ],
@@ -252,7 +274,7 @@ def _nav(
             groups.append(NavGroup(flow.label, own))
     admin = []
     if can(request, "member.manage"):
-        admin.append(NavItem("settings", "설정", url("accounts:members")))
+        admin.append(NavItem("settings", "직원·AI 한도", url("accounts:members")))
     if can(request, "flow.manage"):
         admin.append(
             NavItem(
@@ -316,6 +338,7 @@ def context(request: HttpRequest, tab: str, title: str = "") -> dict[str, Any]:
         "inbox_url": flow_url("inbox", flow),
         "writes_url": flow_url("writes", flow),
         "can_manage": can(request, "member.manage"),
+        "can_flow": can(request, "flow.manage"),
         "my_tenants": _my_tenants(request),
         "me_name": name,
         "me_role": "관리자" if can(request, "member.manage") else "직원",
@@ -333,6 +356,9 @@ def context(request: HttpRequest, tab: str, title: str = "") -> dict[str, Any]:
             if cut and can(request, "flow.manage")
             else ""
         ),
-        "mail_cut": cut and (can(request, "flow.manage") or mail_cut_stops_work()),
+        # 메일 연결 화면은 끊김을 카드가 말한다 — 같은 화면을 가리키는 띠를 또 두지 않는다(#148-36)
+        "mail_cut": cut
+        and tab != "mailbox"
+        and (can(request, "flow.manage") or mail_cut_stops_work()),
         "toast": request.session.pop(NOTICE_KEY, None),
     }

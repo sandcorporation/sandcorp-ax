@@ -23,7 +23,10 @@ def test_narrow_menu_shows_names_and_counts(
     )  # fmt: skip
     page.set_viewport_size({"width": 390, "height": 844})
     page.goto(staff.url())
-    opener = page.get_by_role("button", name="메뉴")
+    expect(
+        page.get_by_role("button", name="메뉴")
+    ).to_be_hidden()  # 여는 단추는 아래 「더보기」 하나(#271-1)
+    opener = page.get_by_role("button", name="더보기")
     box = opener.bounding_box()
     assert box and box["width"] >= 44 and box["height"] >= 44
     opener.click()
@@ -32,7 +35,11 @@ def test_narrow_menu_shows_names_and_counts(
     expect(inbox).to_be_visible()
     expect(inbox).to_have_attribute("aria-current", "page")
     row = menu.get_by_role("listitem").filter(has_text="확인할 건")
-    expect(row.locator(".sc-badge")).to_have_text("0")
+    expect(row.locator(".sc-badge")).to_have_text("0건")
+    box = menu.bounding_box()
+    assert box
+    page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] - 4)  # 서랍 안 빈 여백
+    expect(menu).to_be_visible()
     menu.get_by_role("button", name="닫기").click()
     expect(menu).to_be_hidden()
 

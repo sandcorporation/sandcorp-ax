@@ -216,7 +216,8 @@ def test_fix_on_a_row_already_handled_says_why_as_notice(
     r = a.client.post(url, {"action": "reply_resend", "to": "late@example.com"})
     assert r.status_code == 409
     body = r.content.decode()
-    alert = r'role="alert"[^>]*autofocus.*?<span>지금은 다시 보낼 수 없습니다\.</span>'
+    done = "(다시 보낸|직접 보냄으로 처리한)"
+    alert = rf'role="alert"[^>]*autofocus.*?<span>[^<]*이미 {done} 답장입니다\.'
     assert re.search(alert, body, re.DOTALL)
     assert 'name="to"' not in body
 

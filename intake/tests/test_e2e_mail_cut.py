@@ -64,7 +64,7 @@ def test_admin_wide_menu_names_cut_and_band_link_by_keyboard(
 def test_admin_narrow_menu_names_cut(page: Page, live_server: LiveServer, admin: Seat) -> None:
     _open(page, live_server, admin, 390)
     expect(page.get_by_role("alert").filter(has_text="메일 연결이 끊겼습니다")).to_be_visible()
-    page.get_by_role("button", name="메뉴").focus()
+    page.get_by_role("button", name="더보기").focus()
     page.keyboard.press("Enter")
     menu = page.get_by_role("dialog")
     item = menu.get_by_role("link", name="메일 연결 끊김", exact=True)

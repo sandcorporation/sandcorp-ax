@@ -4,11 +4,15 @@ import json
 import re
 from pathlib import Path
 
+import pytest
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat, assert_isolated, seat
 from connector.models import Helper, Snapshot, SnapshotRow, Write
+from intake import card_hooks
 from intake.models import FlowSettings, Message
 from orders import reference
 from orders.models import OrderLine
@@ -69,7 +73,9 @@ def _confirm(who: Seat, m: Message):  # type: ignore[no-untyped-def]
 
 
 def _page(who: Seat, m: Message) -> str:
-    return who.client.get(who.url(f"?m={m.pk}")).content.decode()
+    return who.client.get(
+        who.url(f"?m={m.pk}"), follow=True
+    ).content.decode()  # 확인한 건은 건 읽기로 넘어간다
 
 
 def _writes(who: Seat, m: Message) -> int:
@@ -216,7 +222,7 @@ def test_field_errors_are_also_said_at_the_head(two_tenants: tuple[Seat, Seat]) 
         snapshot = Snapshot.objects.create(sheet="customers", read_at=now(), digest="d")
         SnapshotRow.objects.create(snapshot=snapshot, row=2, key="C0042")
     r = _step(a, first, "later", name="들녘농원", code="C0042")
-    assert _head_alert(r.content.decode())[1] == "코드 C0042 는 이미 있습니다"
+    assert _head_alert(r.content.decode())[1] == "코드 C0042는 이미 있습니다"
 
 
 def test_discard_drops_the_orders_and_restore_proposes_again(
@@ -296,3 +302,57 @@ def test_order_waiting_for_its_customer_is_counted_and_said(
 def _menu_writes(who: Seat) -> int:
     nav = who.client.get(who.url()).context["nav"]
     return next(int(i.count) for group in nav for i in group.items if i.key == "writes")
+
+
+def test_skipping_every_bundled_order_closes_the_proposal(two_tenants: tuple[Seat, Seat]) -> None:
+    a, _ = two_tenants
+    _load(a)
+    first, second = _two(a)
+    assert a.client.post(a.url(f"m/{first.pk}/"), {"action": "skip"}).status_code == 303
+    assert _proposal(a).state == "proposed"
+    assert "묶인 건" not in _page(a, second)  # 하나만 남으면 묶였다는 말이 없다
+    assert a.client.post(a.url(f"m/{second.pk}/"), {"action": "skip"}).status_code == 303
+    assert _proposal(a).state == "discarded"
+    # 버린 건을 되살리면 새로 판단한다
+    assert a.client.post(a.url(f"m/{first.pk}/"), {"action": "restore"}).status_code == 303
+    with with_tenant(a.tenant):
+        assert CustomerProposal.objects.exclude(state="discarded").count() == 1
+
+
+def test_skipping_locks_the_proposal_before_the_order_like_confirming(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    """버리기와 확인이 거꾸로 잠그면 서로 기다린다 — 둘 다 제안 → 건 차례."""
+    a, _ = two_tenants
+    _load(a)
+    first, _second = _two(a)
+    with CaptureQueriesContext(connection) as queries:
+        assert a.client.post(a.url(f"m/{first.pk}/"), {"action": "skip"}).status_code == 303
+    locks = [q["sql"] for q in queries if "FOR UPDATE" in q["sql"]]
+    proposal = next(i for i, q in enumerate(locks) if 'FROM "proposals_customerproposal"' in q)
+    order = next(i for i, q in enumerate(locks) if 'FROM "intake_message"' in q)
+    assert proposal < order
+
+
+def test_skipping_every_bundled_order_closes_a_draft_too(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    a, _ = two_tenants
+    _load(a)
+    first, second = _two(a)
+    _step(a, first, "new")
+    for m in (first, second):
+        assert a.client.post(a.url(f"m/{m.pk}/"), {"action": "skip"}).status_code == 303
+    assert _proposal(a).state == "discarded"
+
+
+def test_bundling_redraws_the_card_already_sent(
+    two_tenants: tuple[Seat, Seat], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a, _ = two_tenants
+    _load(a)
+    first = _paste(a)[0]
+    seen: list[str] = []
+    monkeypatch.setattr(card_hooks, "CARD_HOOKS", [lambda m: seen.append(m.pk)])
+    _paste(a, AGAIN)
+    assert first.pk in seen

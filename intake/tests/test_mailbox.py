@@ -117,7 +117,8 @@ def test_scenario_1_connect_outlook_and_gmail(admin: Seat, fakes: FakeProviders)
     assert "연결된 메일 계정이 없습니다" in body
     assert ">Outlook 연결</button>" in body and ">Gmail 연결</button>" in body
     # 연결 전에 Outlook 은 보내기부터라는 것을 알린다(#158)
-    assert "Outlook 연결은 보내기부터 잇고, 받기는 연결 뒤 [받기 권한 더하기]로 더합니다." in body
+    assert "Outlook 은 먼저 보내기만 연결됩니다." in body
+    assert "연결한 뒤 [받기 권한 더하기]를 누르세요." in body
 
     body = connect(admin, fakes)
     assert said(f"연결됨: {HELP.mail}") in body and 'role="status"' in body
@@ -337,7 +338,7 @@ def test_mailbox_route_folder_shows_up_front_and_survives_route_round_trip(
     connect(admin, fakes)
     with_read(admin, fakes)
     help_id = line(admin).pk
-    _mail_flow(admin)  # 전달 웹훅 · 연결 고르지 않음
+    _mail_flow(admin)  # 자동 전달 · 연결 고르지 않음
     body = admin.client.get(admin.url(FLOW)).content.decode()
     assert f'<option value="{help_id}" selected>{HELP.mail} · Outlook</option>' in body
     assert '<div class="mb-inlet" data-route="mailbox">' in body
@@ -412,6 +413,36 @@ def test_scenario_10_11_revoked_mails_admins_once_then_same_account_only(
     with with_tenant(admin.tenant):
         alerts = list(MailboxAlert.objects.order_by("at").values_list("reason", "mailed"))
     assert alerts == [("invalid_grant", True), ("invalid_grant", False), ("consent_required", True)]
+
+
+def test_alert_counts_as_mailed_when_any_permission_group_got_it(
+    admin: Seat,
+    fakes: FakeProviders,
+    monkeypatch: pytest.MonkeyPatch,
+    django_capture_on_commit_callbacks: Callable[..., Any],
+) -> None:
+    """권한 묶음별로 보내다 하나만 못 갔어도 이미 받은 사람이 다음 끊김에 또 받지 않는다."""
+    from accounts import mailing
+    from intake import mailbox_alert
+
+    connect(admin, fakes)
+    sent: list[list[str]] = []
+
+    def send(subject: str, body: str, to: list[str], **_: object) -> bool:
+        sent.append(list(to))
+        return len(sent) == 1  # 첫 묶음만 갔다
+
+    monkeypatch.setattr(
+        mailbox_alert,
+        "_recipients",
+        lambda: {"a@example.test": (True, True), "b@example.test": (False, False)},
+    )
+    monkeypatch.setattr(mailing, "send", send)
+    with django_capture_on_commit_callbacks(execute=True):
+        mailbox_alert.on_invalidated(None, line(admin), "invalid_grant")
+    assert len(sent) == 2
+    with with_tenant(admin.tenant):
+        assert list(MailboxAlert.objects.values_list("mailed", flat=True)) == [True]
 
 
 def _local(at: datetime) -> str:
@@ -492,7 +523,7 @@ def test_scenario_14_disconnect_turns_flows_off_and_routes_back(
     # 확인 창: 꺼질 업무·새 문의 멈춤·받는 곳·보내는 곳이 돌아갈 곳을 쉬운 말로(#171)
     assert (
         "<p>문의 응대 업무를 끕니다. 다시 켤 때까지 새 문의를 받지 않습니다. "
-        "받는 곳은 「전달 웹훅」으로 돌아갑니다. 보내는 곳은 「우리 발송 주소」로 돌아갑니다.</p>"
+        "받는 곳은 「자동 전달」로 돌아갑니다. 보내는 곳은 「서비스 발송 주소」로 돌아갑니다.</p>"
         in body
     )
     assert "토큰" not in body and "허용되면" not in body
@@ -510,8 +541,8 @@ def test_scenario_14_disconnect_turns_flows_off_and_routes_back(
     body = admin.client.get(admin.url(PAGE)).content.decode()
     assert (
         f"연결을 끊었습니다: {HELP.mail}. 문의 응대 업무를 껐습니다. "
-        "다시 켤 때까지 새 문의를 받지 않습니다. 받는 곳을 「전달 웹훅」으로 되돌렸습니다. "
-        "보내는 곳을 「우리 발송 주소」로 되돌렸습니다." in body
+        "다시 켤 때까지 새 문의를 받지 않습니다. 받는 곳을 「자동 전달」로 되돌렸습니다. "
+        "보내는 곳을 「서비스 발송 주소」로 되돌렸습니다." in body
     )
     assert HELP.mail not in body.split("연결을 끊었습니다")[0]
 
@@ -558,11 +589,11 @@ E = mailbox_page.Effect
     ("effects", "ask", "said"),
     [
         ([], [], []),
-        ([E("문의 응대", True, "전달 웹훅", None)],
+        ([E("문의 응대", True, "자동 전달", None)],
          ["문의 응대 업무를 끕니다. 다시 켤 때까지 새 문의를 받지 않습니다. "
-          "받는 곳은 「전달 웹훅」으로 돌아갑니다."],
+          "받는 곳은 「자동 전달」로 돌아갑니다."],
          ["문의 응대 업무를 껐습니다. 다시 켤 때까지 새 문의를 받지 않습니다. "
-          "받는 곳을 「전달 웹훅」으로 되돌렸습니다."]),
+          "받는 곳을 「자동 전달」로 되돌렸습니다."]),
         ([E("견적 문의", False, None, mailbox_page.NOWHERE)],
          ["견적 문의: 보내는 곳을 되돌릴 길이 없어 흐름 설정에서 다시 골라야 합니다."],
          ["견적 문의: 보내는 곳을 되돌릴 길이 없어 흐름 설정에서 다시 골라야 합니다."]),

@@ -30,6 +30,8 @@ class Connection:
     domain: str = ""
     by: str = ""
     at: datetime | None = None
+    reason: str = ""  # 「다시 연결 필요」의 까닭(앱 지워짐·권한 취소)
+    unsent: int = 0  # 「다시 연결 필요」 동안 카드가 안 간 확인 대기 건 수
 
 
 class ChannelsUnavailable(Exception):

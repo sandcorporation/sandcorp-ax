@@ -1,7 +1,7 @@
 """받는 주소 → 테넌트·업무, 다시 발급, 걸러낸 메일 줄 (명세 #84 「웹훅 순서」의 받는 주소 단계).
 
 다시 발급하면 옛 줄에 `retired_at` 을 찍고 새 줄을 만든다(되돌릴 수 없음). 옛 주소로 온 메일은
-곧바로 걸러낸 줄(이유 「옛 받는 주소」)만 남긴다. 웹훅 갈고리는 `intake.mail_in.receive`.
+곧바로 걸러낸 줄(이유 「무효가 된 받는 주소」)만 남긴다. 웹훅 갈고리는 `intake.mail_in.receive`.
 """
 
 from __future__ import annotations
@@ -78,7 +78,7 @@ def record_filtered(flow_key: str, reason: Reason, sender: str) -> FilteredMail:
 
 
 def drop_if_retired(mail: InboundMail) -> bool:
-    """옛 받는 주소로 온 메일이면 그 테넌트에 걸러낸 줄을 남기고 True."""
+    """무효가 된 받는 주소로 온 메일이면 그 테넌트에 걸러낸 줄을 남기고 True."""
     routed = route(mail.to)
     if routed is None or not routed.retired:
         return False

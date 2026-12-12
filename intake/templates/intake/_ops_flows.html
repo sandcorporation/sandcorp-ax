@@ -1,7 +1,7 @@
 <section class="sc-panel" aria-labelledby="tf-h">
 <div class="sc-panel-section"><h2 class="sc-panel-title" id="tf-h">{{ tenant.name }} 업무</h2></div>
 <div class="sc-table-scroll"><table class="sc-table">
-<thead><tr><th scope="col">업무</th><th scope="col">키</th><th scope="col">상태</th><th scope="col">AI</th><th scope="col">AI 안 하는 칸</th></tr></thead>
+<thead><tr><th scope="col">업무</th><th scope="col">키</th><th scope="col">켜기</th><th scope="col">AI</th><th scope="col">AI 안 하는 칸</th></tr></thead>
 <tbody>{% for r in flows %}<tr>
 <td><a class="ax-link" href="{% url 'ops_flow_of' slug=tenant.slug flow=r.flow.key %}"{% if chosen.key == r.flow.key %} aria-current="page"{% endif %}>{{ r.flow.label }}</a> <span class="sc-table-sub">{% if r.configured %}설정{% else %}코드{% endif %}</span></td>
 <td class="ax-mono">{% if r.configured %}<a class="ax-link" href="{% url 'ops_def' slug=tenant.slug key=r.flow.key %}">{{ r.flow.key }}</a>{% else %}{{ r.flow.key }}{% endif %}</td>

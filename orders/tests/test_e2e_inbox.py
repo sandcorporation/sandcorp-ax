@@ -87,7 +87,7 @@ def test_keyboard_only_paste_at_390px(page: Page, live_server: LiveServer, staff
     expect(page.locator(":focus")).to_have_accessible_description("2건으로 나눴습니다.")
 
     draft = page.get_by_role("form", name="초안")
-    expect(page.get_by_role("heading", level=2, name="1번선우길")).to_be_focused()
+    expect(page.get_by_role("heading", level=2, name="1번 선우길")).to_be_focused()
     expect(page.get_by_role("figure", name="원문")).to_contain_text("상토 삼십포")
     expect(draft.get_by_role("combobox", name="거래처")).to_have_value("C007")
     expect(draft.get_by_role("combobox", name="품목")).to_have_value("M05")
@@ -126,7 +126,7 @@ def test_keyboard_only_confirm_all_then_writes_at_390px(
 
     draft = page.get_by_role("form", name="초안")
     _press(page, draft.get_by_role("button", name="확인", exact=True))
-    expect(page.get_by_role("heading", level=2, name="2번반영순")).to_be_visible()
+    expect(page.get_by_role("heading", level=2, name="2번 반영순")).to_be_visible()
     _press(page, draft.get_by_role("button", name="확인", exact=True))
     expect(page.get_by_role("heading", level=2, name="확인할 주문이 없습니다")).to_be_visible()
 
@@ -147,10 +147,10 @@ def test_keyboard_only_hold_then_reopen_from_queue(
     _press(page, page.get_by_role("form", name="초안").get_by_role("button", name="보류"))
     queue = page.get_by_role("navigation", name="확인 전·보류 건")
     expect(queue.get_by_role("link", name="1번 선우길, 보류")).to_be_visible()
-    expect(page.get_by_role("heading", level=2, name="2번반영순")).to_be_visible()
+    expect(page.get_by_role("heading", level=2, name="2번 반영순")).to_be_visible()
 
     _press(page, queue.get_by_role("link", name="1번 선우길, 보류"))
-    expect(page.get_by_role("heading", level=2, name="1번선우길")).to_be_visible()
+    expect(page.get_by_role("heading", level=2, name="1번 선우길")).to_be_visible()
 
 
 def test_keyboard_only_drop_held_then_restore(
@@ -164,8 +164,8 @@ def test_keyboard_only_drop_held_then_restore(
     queue = page.get_by_role("navigation", name="확인 전·보류 건")
     _press(page, page.get_by_role("form", name="초안").get_by_role("button", name="버리기"))
     expect(queue.get_by_role("link", name=re.compile("^1번 선우길"))).to_have_count(0)
-    expect(page.get_by_role("heading", level=2, name="2번반영순")).to_be_focused()
-    expect(page.get_by_role("heading", level=2, name="2번반영순")).to_have_accessible_description(
+    expect(page.get_by_role("heading", level=2, name="2번 반영순")).to_be_focused()
+    expect(page.get_by_role("heading", level=2, name="2번 반영순")).to_have_accessible_description(
         re.compile("버렸습니다.")
     )
 
@@ -176,7 +176,7 @@ def test_keyboard_only_drop_held_then_restore(
     page.keyboard.press("Tab")
     expect(restore).to_be_focused()
     page.keyboard.press("Enter")
-    expect(page.get_by_role("heading", level=2, name="1번선우길")).to_be_visible()
+    expect(page.get_by_role("heading", level=2, name="1번 선우길")).to_be_visible()
     _no_side_scroll(page)
 
 
@@ -196,7 +196,7 @@ def test_keyboard_only_drop_last_then_restore_from_all_dropped(
     page.keyboard.press("Tab")
     expect(queue.get_by_role("button", name="1번 선우길 되살리기")).to_be_focused()
     page.keyboard.press("Enter")
-    expect(page.get_by_role("heading", level=2, name="1번선우길")).to_be_visible()
+    expect(page.get_by_role("heading", level=2, name="1번 선우길")).to_be_visible()
     _no_side_scroll(page)
 
 
@@ -214,11 +214,14 @@ def test_keyboard_only_manual_excel_close(page: Page, live_server: LiveServer, s
     _press(page, opener)
     ask = page.get_by_role("alertdialog")
     expect(ask).to_contain_text("되돌릴 수 없고")
-    expect(sure).to_be_focused()
+    cancel = ask.get_by_role("link", name="그만두기")
+    expect(cancel).to_be_focused()  # 되돌릴 수 없는 확인은 [그만두기]에서 시작(#131-17)
     page.keyboard.press("Escape")
     expect(page.get_by_role("alertdialog")).to_have_count(0)
 
     _press(page, opener)
+    expect(cancel).to_be_focused()
+    page.keyboard.press("Shift+Tab")
     expect(sure).to_be_focused()
     page.keyboard.press("Enter")
     expect(item).to_contain_text("닫힘")
@@ -275,6 +278,13 @@ def test_keyboard_only_round_and_print_at_390px(
     pick = page.get_by_role("combobox", name=re.compile(r"^박말순 석회고토.* 회차$"))
     expect(pick).to_have_value("오전")
     _no_side_scroll(page)
+    # 표시 배지가 가장 길게 붙어도 회차·기사 칸이 표 밖으로 잘리지 않는다(#111-5)
+    page.evaluate(
+        """() => { document.querySelector('.ax-marks').innerHTML =
+        '<span class="sc-badge">엑셀에 아직 안 씀</span><span class="sc-badge">엑셀 반영 전</span>'
+        + '<span class="sc-badge">출력 뒤 변경 · 수량 4포 → 5포</span>'; }"""
+    )
+    assert page.locator(".sc-table-scroll").evaluate("e => e.scrollWidth <= e.clientWidth")
     # 390px 에서도 회차 값(글자 칸 = 폭 - 화살표 자리 42px)과 품목이 읽힌다(#52)
     assert pick.evaluate("e => e.getBoundingClientRect().width") - 42 >= 40
     item = page.get_by_role("cell", name="석회고토 20kg 4포")
@@ -289,7 +299,7 @@ def test_keyboard_only_round_and_print_at_390px(
     _no_side_scroll(page)
     page.keyboard.press("Enter")  # 기사 칸에서 Enter 는 저장(출력 아님)
     # 초점 자리를 정하지 않은 화면은 결과 알림 자체로(#172)
-    expect(page.get_by_role("status", name="회차·기사를 저장했습니다.")).to_be_focused()
+    expect(page.get_by_role("status", name="오후로 1줄 옮겼습니다.")).to_be_focused()
     _press(
         page, page.get_by_role("navigation", name="배차 회차").get_by_role("link", name="오후 1")
     )
@@ -393,7 +403,7 @@ def test_keyboard_open_from_list_focuses_case_title(
     _login(page, live_server, staff)
     page.goto(staff.url())
     _press(page, page.get_by_role("link", name=re.compile("^2번 반영순")))
-    title = page.get_by_role("heading", level=2, name="2번반영순")
+    title = page.get_by_role("heading", level=2, name="2번 반영순")
     expect(title).to_be_focused()
     page.keyboard.press("Tab")
     expect(
@@ -408,11 +418,11 @@ def test_keyboard_opens_held_case_from_handoffs_with_focus_on_title(
     _login(page, live_server, staff)
     page.goto(staff.url())
     _press(page, page.get_by_role("form", name="초안").get_by_role("button", name="보류"))
-    expect(page.get_by_role("heading", level=2, name="2번반영순")).to_be_focused()
+    expect(page.get_by_role("heading", level=2, name="2번 반영순")).to_be_focused()
 
     page.goto(staff.url("handoffs/"))
     _press(page, page.get_by_role("link", name="1번 선우길"))
-    expect(page.get_by_role("heading", level=2, name="1번선우길")).to_be_focused()
+    expect(page.get_by_role("heading", level=2, name="1번 선우길")).to_be_focused()
 
 
 def _height(box: Locator) -> float:
@@ -440,3 +450,42 @@ def test_paste_box_is_one_line_until_clicked_or_focused(
     page.keyboard.insert_text(BATCH)
     page.keyboard.press("Tab")
     assert _height(box) > one_line
+
+
+def test_action_row_and_touch_targets_measure(
+    page: Page, live_server: LiveServer, staff: Seat
+) -> None:
+    """버리기가 1280px 에서 확인과 같은 줄이고, 390px 되살리기·체크칸 줄은 44px 이상(#272-3·4)."""
+    _decide(staff, _pasted(staff)[0], {"action": "skip"})
+    _login(page, live_server, staff)
+    page.set_viewport_size({"width": 1280, "height": 800})
+    page.goto(staff.url())
+    form = page.get_by_role("form", name="초안")
+    ok = form.get_by_role("button", name="확인").bounding_box()
+    discard = form.get_by_role("button", name="버리기").bounding_box()
+    assert ok and discard and abs(ok["y"] - discard["y"]) < 4
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.get_by_text("버림 1").click()
+    restore = page.get_by_role("button", name="1번 선우길 되살리기").bounding_box()
+    assert restore and restore["height"] >= 44
+    for label in page.locator("label:has(> input[type=checkbox])").all():
+        assert label.bounding_box()["height"] >= 44  # type: ignore[index]
+
+
+def test_item_select_shows_its_name_at_390px(
+    page: Page, live_server: LiveServer, staff: Seat
+) -> None:
+    """390px 품목 상자가 긴 품목 이름을 자르지 않는다(#145-11·#167-17)."""
+    text = "[선우길] [오전 5:50] 들찬 NK 웃거름 18-0-16 삼십포"
+    assert staff.client.post(staff.url(), {"text": text}).status_code == 303
+    _login(page, live_server, staff)
+    page.goto(staff.url())
+    item = page.get_by_role("combobox", name="품목")
+    page.wait_for_load_state("load")
+    room = item.evaluate(
+        """e => { const s = getComputedStyle(e);
+        const c = document.createElement('canvas').getContext('2d'); c.font = s.font;
+        const pad = parseFloat(s.paddingLeft) + parseFloat(s.paddingRight);
+        return e.clientWidth - pad - c.measureText(e.options[e.selectedIndex].text).width }"""
+    )
+    assert room >= 0, f"글이 {-room:.0f}px 잘린다"

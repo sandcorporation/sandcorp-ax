@@ -10,10 +10,10 @@
 {% if rows %}<ul class="sc-list" aria-label="거래처 쓰기">
 {% for r in rows %}<li class="ax-wrow{% if r.state == 'stopped' %} ax-wrow--danger{% elif r.state == 'applied' %} ax-wrow--dim{% endif %}">
 <article aria-label="{{ r.title }}" tabindex="-1"{% if toast.focus == r.id %} data-focus{% endif %}>
-<div class="ax-wrow-top"><span class="sc-badge sc-badge--{{ r.tone }} ax-dot">{{ r.state.label }}</span><span class="ax-wrow-who">{{ r.name }}</span>{% if r.code %}<span class="ax-mono">{{ r.code }}</span>{% endif %}{% if r.note %}<span class="ax-wrow-meta">{{ r.note }}</span>{% endif %}</div>
+<div class="ax-wrow-top"><span class="sc-badge sc-badge--{{ r.tone }} ax-dot"{% if r.state.hint %} title="{{ r.state.hint }}"{% endif %}>{{ r.state.label }}</span><span class="ax-wrow-who">{{ r.name }}</span>{% if r.code %}<span class="ax-mono">{{ r.code }}</span>{% endif %}{% if r.note %}<span class="ax-wrow-meta">{{ r.note }}</span>{% endif %}</div>
 {% if r.why %}<span class="ax-wrow-reason" id="why-{{ r.id }}">{{ r.why }}</span>{% endif %}
 {% if r.by_hand %}{% include "orders/_ledger_entry.html" with name=r.name code=r.code draft=r.draft state=r.state.value %}{% endif %}
-{% if r.orders %}<details class="ax-drop"><summary class="ax-link">묶인 주문 {{ r.orders|length }} · {{ r.orders_state }}</summary><ul class="ax-bound">{% for o in r.orders %}<li><a class="ax-link" href="{{ o.url }}">{{ o.label }}</a></li>{% endfor %}</ul></details>{% endif %}
+{% if r.orders %}<details class="ax-drop"><summary class="ax-link">묶인 주문 {{ r.orders|length }} · {{ r.orders_state }}</summary><ul class="ax-bound">{% for o in r.orders %}<li><a class="ax-link" href="{{ o.url }}">{{ o.label }}</a> <span class="sc-badge sc-badge--neutral">{{ o.state }}</span></li>{% endfor %}</ul></details>{% endif %}
 {% if opened.proposal == r.id and opened.act == "discard" and r.open and not r.writing %}<form method="post" action="{{ request.path }}" role="alertdialog" aria-labelledby="ask-{{ r.id }}" class="sc-alert sc-alert--error ax-ask">
 {% csrf_token %}<input type="hidden" name="proposal" value="{{ r.id }}">
 <p id="ask-{{ r.id }}" class="sc-alert-title">버리면 묶인 주문 {{ r.orders|length }}건도 버립니다. 되돌릴 수 없습니다.</p>

@@ -18,7 +18,10 @@ def usd(amount: Decimal | None) -> str:
     """`$1,234.50` 꼴. `None` 은 한도가 꺼진 것 — 「한도 없음」."""
     if amount is None:
         return NO_LIMIT
-    return f"${Decimal(amount).quantize(_CENT, ROUND_HALF_UP):,.2f}"
+    amount = Decimal(amount)
+    if 0 < abs(amount) < _CENT / 2:
+        return "<$0.01"  # 0이 아닌 금액이 $0.00 으로 보이지 않게
+    return f"${amount.quantize(_CENT, ROUND_HALF_UP):,.2f}"
 
 
 def limit_usd() -> Decimal:

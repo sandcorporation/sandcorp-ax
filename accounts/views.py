@@ -19,7 +19,7 @@ from sandcorp_kit.usage.limits import MANAGE_SCOPE
 from accounts import members, tenancy
 from accounts.access import member_page, operator_page
 from accounts.models import Invite
-from intake import shell
+from intake import korean, shell
 from intake.money import usd
 from intake.ops import NOT_AI, LimitForm, flow_summary, limit_initial, set_monthly_limit
 
@@ -130,6 +130,8 @@ class InviteForm(forms.Form):
 
 NOTICE = "ax_settings_notice"
 """설정 화면 다음 그림에 한 번 띄울 상태 알림(한도·초대 취소·막기·되살리기)."""
+NOTICE_REFUSED = "ax_settings_notice_refused"
+"""막기·되살리기가 역할 보호 규칙에 거절됐다 — 알림을 alert 로 읽히고 초점을 준다."""
 NOTICE_FOCUS = "ax_settings_notice_focus"
 """한도를 바꾼 뒤 다음 그림이 초점을 상태 알림으로 옮긴다."""
 
@@ -174,9 +176,10 @@ def _member_action(request: HttpRequest, action: str) -> HttpResponse:
             done = change(principal, membership_id)
         except RoleProtected:
             request.session[NOTICE] = members.refusal(principal, membership_id, action)
+            request.session[NOTICE_REFUSED] = True
         else:
             word = "막았습니다" if action == "block" else "되살렸습니다"
-            request.session[NOTICE] = f"{done.user.email} 을(를) {word}."
+            request.session[NOTICE] = f"{done.user.email}{korean.eul(done.user.email)} {word}."
     return HttpResponseRedirect(request.path, status=303)
 
 
@@ -227,9 +230,11 @@ def tenant_members(request: HttpRequest, slug: str) -> HttpResponse:
         "limit_form": limit_form if can_limit else None,
         "notice": request.session.pop(NOTICE, None),
         "notice_focus": request.session.pop(NOTICE_FOCUS, False),
+        "notice_refused": request.session.pop(NOTICE_REFUSED, False),
         "mail_notice": _notice(request),
         "rows": rows,
         "flow": [(k, v) for k, v in summary if k != NOT_AI],
+        "ai_on": ("AI 후보", "켜짐") in summary,
         "not_ai": [x for k, v in summary if k == NOT_AI for x in v.split(", ") if v != "없음"],
     }
     failed = form.errors or (limit_form is not None and limit_form.errors)

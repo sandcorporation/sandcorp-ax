@@ -89,6 +89,8 @@ def test_definition_errors_point_at_their_fields(two_tenants: tuple[Seat, Seat])
     assert 'aria-describedby="e-key"' in page and "「orders」는 코드 업무" in page
     assert 'aria-describedby="e-inlets"' in page and "고를 수 없는 길입니다." in page
     assert 'aria-describedby="e-fn1"' in page  # 둘째 칸 이름 겹침
+    for spot in ("d-key", "f-inlets", "fn1", "fv1"):  # 오류 요약이 틀린 칸으로 잇는다(#131-14)
+        assert f'<a class="ax-link" href="#{spot}">' in page and f'id="{spot}"' in page
     assert 'aria-invalid="true" aria-describedby="e-fv1"' not in page
     assert 'aria-describedby="e-fv1" aria-invalid="true"' in page  # 값 목록 비었음
     with with_tenant(two_tenants[0].tenant):

@@ -10,7 +10,7 @@
 - 원문 → 초안: `drafts`
 - 후보 찾기: `cards`(확인할 건에 그릴 값)·`ai_ask`·`ai_found`
 - 어댑터 쓰기 내용과 원래 줄 찾기: `write_sheet`·`write_rows`·`sheets`·`on_snapshot`
-- 건에 딸린 판단(선택): `on_ready`·`on_restore`·`lock_confirm`·`write_held`·`held_count`·
+- 건에 딸린 판단(선택): `on_ready`·`on_skip`·`on_restore`·`lock_confirm`·`write_held`·`held_count`·
   `card_context`
 - 출력물(선택): `output` 에 흐름의 화면을 걸고 `intake.printing` 을 쓴다
 - 확인 필요 보기(선택): `review` 에 흐름이 모을 것을 보이는 화면을 걸고 `review_count` 로 센다
@@ -53,6 +53,7 @@ class Flag:
 
     text: str
     tone: str = "neutral"
+    working: bool = False  # AI 후보를 아직 묻는 중 — 끝나면 화면이 이 표시를 바꾼다
 
 
 @dataclass(frozen=True)
@@ -123,6 +124,9 @@ class AiAsk:
 
 
 NO_SENDER = "보낸 사람 없음"
+NO_CUSTOMER = "고객 메일 없음"  # 직원이 전달한 문의 건에 고객 메일을 아직 안 넣었을 때
+PURGED_NAME = "지운 건"  # 보관 기한이 지나 원문을 비운 건
+UNNAMED = (NO_SENDER, NO_CUSTOMER, PURGED_NAME)  # 「누구 건」 이름이 아닌 것들
 
 
 class Flow:
@@ -138,6 +142,7 @@ class Flow:
     icon: str = "flow"  # 메뉴 아이콘(web/_icon.html) — 업무마다 달라 보이게(#203)
     source_label: str = "받은 글"  # 원문 머리
     pipe: str = ""  # 들어오는 곳 → 쓰는 곳(사이드 메뉴)
+    waiting_label: str = "쓰기 대기"  # 확인함 빈 화면에서 세는 대기 건 이름
     writes_label: str = "쓰기 상태"  # 쓰기 상태 화면·메뉴 이름(메일 답장 업무는 「답장 상태」)
     ok_labels: Mapping[str, str] = {}  # 처리 종류 → 확인 단추 글(없는 종류는 「확인」)
     kind_tones: Mapping[str, str] = {}  # 건 종류 → 배지 tone(없으면 neutral)
@@ -221,6 +226,9 @@ class Flow:
     def on_ready(self, message: Message) -> None:
         """받은 건이 AI 후보 채움까지 끝났다(카드에 넣기 전). 부른 쪽 트랜잭션에서 돈다."""
 
+    def on_skip(self, message: Message, by: AbstractBaseUser) -> None:
+        """건을 버렸다(건너뛰기·흐름이 버림). 부른 쪽 트랜잭션에서 돈다."""
+
     def on_restore(self, message: Message) -> None:
         """버린 건을 되살렸다."""
 
@@ -252,6 +260,10 @@ class Flow:
 
     def title(self, card: Card) -> str:
         """확인할 건 줄·쓰기 상태 줄의 제목(누구 건인가)."""
+        from intake import retention  # 보관 기한을 다루는 쪽이 이 모듈을 끌어온다
+
+        if not card.message.text and retention.expired(card.message.paste):
+            return PURGED_NAME
         return self.sender(card) or NO_SENDER
 
     def sender(self, card: Card) -> str:
@@ -275,7 +287,7 @@ class Flow:
     def customer(self, card: Card) -> str:
         """누구 건인가(거래처). 모르면 빈 글 — 카드가 「거래처 미정」으로 보인다."""
         title = self.title(card)
-        return "" if title == NO_SENDER else title
+        return "" if title in UNNAMED else title
 
     def flags(self, card: Card) -> list[Flag]:
         draft = card.draft if isinstance(card.draft, Mapping) else {}

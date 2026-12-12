@@ -1,1 +1,1 @@
-{% if writes_tabs %}<nav class="ax-seg" aria-label="장부"><span class="ax-seg-opts">{% for t in writes_tabs %}<a class="sc-chip ax-seg-opt" href="{{ t.href }}"{% if t.current %} aria-current="page"{% endif %}>{{ t.label }} {{ t.count }}</a>{% endfor %}</span></nav>{% endif %}
+{% if writes_tabs %}<nav class="ax-seg" aria-label="장부"><span class="ax-seg-opts">{% for t in writes_tabs %}<a class="sc-chip ax-seg-opt" href="{{ t.href }}" title="끝나지 않은 쓰기 {{ t.count }}"{% if t.current %} aria-current="page"{% endif %}>{{ t.label }} {{ t.count }}</a>{% endfor %}</span></nav>{% endif %}

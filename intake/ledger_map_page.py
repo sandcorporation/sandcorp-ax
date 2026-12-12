@@ -19,6 +19,7 @@ from sandcorp_kit.core.context import current_tenant
 from sandcorp_kit.perm.check import current_principal
 
 from accounts.access import member_page
+from axhelper.excel import col_index
 from connector import headers, mapping
 from connector.common_model import (
     EXTRA_NAME_LIMIT,
@@ -37,6 +38,15 @@ EXTRA_KIND = "customers"  # 추가 칸을 둘 수 있는 종류
 ROLE_TOPICS = {ColumnMap.Role.TWIN: "동명 구분은", ColumnMap.Role.OWNER: "넘길 담당자는"}
 
 
+def source_name(source: str) -> str:
+    """고른 칸의 출처 이름. 「이전」은 어디서 옮겼는지까지 말한다."""
+    if not source:
+        return ""
+    if source == ColumnMap.Source.MIGRATED:
+        return "이전 설정에서 옮김"
+    return ColumnMap.Source(source).label
+
+
 @dataclass
 class Row:
     column: str
@@ -47,6 +57,7 @@ class Row:
     role: str = ""  # `ColumnMap.Role` 값
     confirmed_name: str = ""  # 이미 확인된 추가 칸의 이름 — 머리 글이 바뀌어도 그대로다
     role_invalid: bool = False
+    headed: bool = True  # 장부에 머리 글이 있는 열 — 없으면 열 글자만 보인다
     field_error: bool = False  # 오류 글을 읽어 주는 고르기 상자
     focus: str = ""  # 오류 뒤 초점이 갈 고르기 상자: "field"·"role"
 
@@ -56,7 +67,7 @@ class Row:
 
     @property
     def source_label(self) -> str:
-        return ColumnMap.Source(self.source).label if self.source else ""
+        return source_name(self.source)
 
 
 @dataclass
@@ -94,7 +105,7 @@ def _rows(header: SheetHeader, binding: SheetBinding | None) -> list[Row]:
     for column in sorted(columns, key=lambda c: (len(c), c)):
         found = maps.get(column)
         text = mapping.header_text(header, column) or (found.header if found else "")
-        row = Row(column, text or f"{column}열")
+        row = Row(column, text or f"{column}열", headed=bool(text))
         if found and found.model_field:
             row.field, row.source = found.model_field, found.source
             if found.model_field.startswith(EXTRA_PREFIX):
@@ -131,6 +142,7 @@ def sections() -> list[Section]:
 class SavedRow:
     header: str
     column: str
+    headed: bool
     field_label: str  # 맞추지 않은 열은 빈 글
     source_label: str
     role_label: str
@@ -164,10 +176,11 @@ def saved() -> list[Saved]:
             SavedRow(
                 m.header or f"{m.column}열",
                 m.column,
+                bool(m.header),
                 f"추가 칸 · {m.model_field.removeprefix(EXTRA_PREFIX)}"
                 if m.model_field.startswith(EXTRA_PREFIX)
                 else labels.get(m.model_field, ""),
-                ColumnMap.Source(m.source).label if m.model_field else "",
+                source_name(m.source) if m.model_field else "",
                 ColumnMap.Role(m.role).label if m.role else "",
             )
             for m in sorted(maps, key=lambda m: (len(m.column), m.column))
@@ -299,16 +312,14 @@ def _check(request: HttpRequest, posted: list[tuple[int, Section]]) -> list[str]
             used = [r for r in s.rows if r.field == f.name]
             if len(used) > 1:
                 where = " · ".join(f"{r.column}열" for r in used)
-                errors.append(
-                    f"{tab}: 모형 칸 「{f.label}」{_particle(f.label)} {where}에 겹칩니다"
-                )
+                errors.append(f"{tab}: 앱 칸 「{f.label}」{_particle(f.label)} {where}에 겹칩니다")
                 for r in used:
                     r.invalid = True
             elif f.required and not used:
-                errors.append(f"{tab}: 필수 모형 칸 「{f.label}」{_particle(f.label)} 비었습니다")
+                errors.append(f"{tab}: 필수 앱 칸 「{f.label}」{_particle(f.label)} 비었습니다")
         errors += _check_extras(s)
         if s.id_col not in {r.column for r in s.rows}:
-            errors.append(f"{tab}: id 열이 비었습니다")
+            errors.append(f"{tab}: 코드 열이 비었습니다")
     if not errors and not taken:
         errors.append("맞출 시트의 종류를 고르세요")
     return errors
@@ -366,17 +377,53 @@ class Draft(TypedDict):
     version: int
     data: dict[str, str]
     errors: list[str]
+    heads: dict[str, list[str]]  # 탭 → 두던 때 화면에 있던 머리 글
 
 
 def _draft_key() -> str:
     return f"ledger_map_draft:{current_tenant().slug}"
 
 
-def _keep(request: HttpRequest, errors: list[str] | None = None) -> None:
-    data = {k: v for k, v in request.POST.items() if k not in ("csrfmiddlewaretoken", "action")}
-    draft = Draft(version=mapping.version(), data={k: str(v) for k, v in data.items()},
-                  errors=errors or [])  # fmt: skip
-    request.session[_draft_key()] = draft
+def _keep(
+    request: HttpRequest,
+    errors: list[str] | None = None,
+    wrong_rows: tuple[int, ...] = (),
+    *,
+    same_heads: bool = False,
+) -> None:
+    """고르던 값을 둔다. 잘못 고친 머리 줄 번호(`wrong_rows` 의 시트)는 두지 않는다. `same_heads` 는
+    이미 둔 값의 머리 글을 그대로 쓴다(읽기가 끝난 뒤라 지금 화면의 머리 글은 이미 새것이다)."""
+    skip = {"csrfmiddlewaretoken", "action", *(f"row_{i}" for i in wrong_rows)}
+    data = {k: str(v) for k, v in request.POST.items() if k not in skip}
+    before: Draft | None = request.session.get(_draft_key())
+    if same_heads and before is not None:
+        heads = before.get("heads", {})
+    else:
+        heads = {s.header.tab: [str(v) for v in s.header.values] for s in sections()}
+    request.session[_draft_key()] = Draft(
+        version=mapping.version(), data=data, errors=errors or [], heads=heads
+    )
+
+
+def _drop_moved_columns(
+    data: dict[str, str], i: int, before: list[str] | None, header: SheetHeader | None
+) -> None:
+    """다시 읽어 머리 글이 달라진 열(열이 밀린 것)에 두었던 값은 버린다 — 다른 머리에 붙지 않게."""
+    if header is None:
+        return
+    old = before or []
+
+    def text(values: list[str], column: str) -> str:
+        n = col_index(column) - 1
+        return str(values[n]).strip() if n < len(values) else ""
+
+    now = [str(v) for v in header.values]
+    for key in [k for k in data if k.startswith((f"col_{i}_", f"role_{i}_"))]:
+        column = key.rsplit("_", 1)[1]
+        if text(old, column) != text(now, column):
+            del data[key]
+    if f"id_{i}" in data and text(old, data[f"id_{i}"]) != text(now, data[f"id_{i}"]):
+        del data[f"id_{i}"]
 
 
 def _restore(request: HttpRequest, shown: list[Section], reading: bool) -> list[str]:
@@ -389,14 +436,20 @@ def _restore(request: HttpRequest, shown: list[Section], reading: bool) -> list[
     if draft["version"] != mapping.version():
         return []
     data = dict(draft["data"])
-    for _, i in _posted(data):
+    for tab, i in _posted(data):
         # 번호를 고치지 않은 시트는 새로 읽은 번호를 따른다.
         if data.get(f"row_{i}") == data.get(f"read_{i}"):
             data.pop(f"row_{i}", None)
+        _drop_moved_columns(
+            data,
+            i,
+            draft.get("heads", {}).get(tab),
+            next((s.header for s in shown if s.header.tab == tab), None),
+        )
     _apply(data, shown)
     if reading and draft["errors"]:
         request.session[_draft_key()] = Draft(
-            version=draft["version"], data=draft["data"], errors=[]
+            version=draft["version"], data=draft["data"], errors=[], heads=draft.get("heads", {})
         )
     return draft["errors"]
 
@@ -415,27 +468,29 @@ def _reread(request: HttpRequest) -> HttpResponse:
     posted = _apply(request.POST, sections())
     changed: list[str] = []
     errors = []
-    for _, s in posted:
+    wrong: list[int] = []
+    for i, s in posted:
         if s.row_number == str(s.header.header_row):
             continue
         number = int(s.row_number) if s.row_number.isdecimal() else 0
         if not 1 <= number <= MAX_HEADER_ROW:
             errors.append(f"{s.header.tab}: 머리 줄 번호는 1~{MAX_HEADER_ROW}입니다")
+            wrong.append(i)
             continue
         _ask(s.header.tab, number)
         changed.append(s.header.tab)
     if not changed and not errors:
         _ask()
     if "application/json" in request.headers.get("Accept", ""):
-        _keep(request)
+        _keep(request, wrong_rows=tuple(wrong))
         return JsonResponse({"tabs": changed, "status": _reading(), "errors": errors})
-    _keep(request, errors)
+    _keep(request, errors, tuple(wrong))
     return _back()
 
 
 def _keep_and_show(request: HttpRequest) -> HttpResponse:
     """읽기가 끝난 것을 안 스크립트가 고르던 값을 둔 채 화면을 새로 받는다."""
-    _keep(request)
+    _keep(request, same_heads=True)
     return _back()
 
 
@@ -495,7 +550,7 @@ def _version_line() -> str:
         if at:
             line += f" · {timezone.localtime(at):%m-%d}"
     if mapping.proposed():
-        line += f" · 제안 판 {version + 1} 확인 전"
+        line += f" · 확인하면 판 {version + 1}"
     return line
 
 

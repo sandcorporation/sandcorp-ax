@@ -134,6 +134,8 @@ def active_tenants(user: AbstractBaseUser) -> list[Tenant]:
 
 
 STATUS_LABEL = {"invited": "초대됨", "active": "사용 중", "disabled": "막힘"}
+# 소유자 역할 — 「소유자는 막을 수 없다」 알림과 보호된 줄(구성원 목록)이 같은 조건을 쓴다(#111-21)
+OWNER_ROLE = {"role__tenant": None, "role__key": Invite.Role.OWNER}
 NO_INVITE = "초대 없음"
 """invited 멤버십인데 열린 초대 행이 없다 — 첫 화면에 받을 초대가 없어 「초대됨」이 아니다."""
 EXPIRED = "초대 만료"
@@ -177,7 +179,10 @@ def send_invite(invite: Invite, home_url: str) -> bool:
     return mailing.send(
         f"{tenant.name} AX 초대",
         f"{tenant.name}에서 {invite.get_role_display()}(으)로 초대했습니다.\n"
-        f"이 메일 주소로 로그인하세요: {home_url}",
+        "AX 는 들어온 문의·주문을 AI 가 정리하고 사람이 확인해 처리하는 업무 화면입니다.\n"
+        f"이 메일 주소({invite.email})로 로그인하면 초대가 받아들여집니다: {home_url}\n"
+        f"초대는 보낸 날부터 {settings.AX_INVITE_DAYS}일 안에만 쓸 수 있습니다. "
+        "기한이 지났으면 관리자에게 다시 보내 달라고 하세요.",
         [invite.email],
         target_type="accounts.invite",
         target_id=invite.pk,
@@ -235,10 +240,7 @@ def refusal(principal: Principal, membership_id: int, action: str) -> str:
     target = find_membership(membership_id)
     if target.pk == principal.membership_id:
         return "자기 자신은 막을 수 없습니다."
-    owner = RoleAssignment.objects.filter(
-        membership=target, role__tenant=None, role__key=Invite.Role.OWNER
-    ).exists()
-    if owner:
+    if RoleAssignment.objects.filter(membership=target, **OWNER_ROLE).exists():
         return "소유자는 막을 수 없습니다." if action == "block" else "소유자는 되살릴 수 없습니다."
     return "이 구성원은 막거나 되살릴 수 없습니다."
 
@@ -354,11 +356,15 @@ def roster(me: int | None = None) -> list[Row]:
         .select_related("role")
     )
     roles = {a.membership_id: a.role.name for a in assigned}
-    owners = {a.membership_id for a in assigned if a.role.key == Invite.Role.OWNER}
+    owners = set(
+        RoleAssignment.objects.filter(membership__tenant=tenant, **OWNER_ROLE).values_list(
+            "membership_id", flat=True
+        )
+    )
     viewer_owner = any(m.user_id == me and m.pk in owners for m in rows)
     pending = {i.email: i for i in _pending(Invite.objects.all())}
     canceled = set(Invite.objects.filter(canceled_at__isnull=False).values_list("email", flat=True))
-    return [
+    out = [
         _row(
             m,
             roles.get(m.pk, ""),
@@ -369,3 +375,5 @@ def roster(me: int | None = None) -> list[Row]:
         )
         for m in rows
     ]
+    # 취소된 초대·초대 없는 줄은 쌓이므로 맨 아래로(#111-10) — 나머지 순서는 그대로
+    return sorted(out, key=lambda r: r.state in (CANCELED, NO_INVITE))

@@ -91,3 +91,68 @@ def test_user_disconnected_and_other_tenant_show_nothing(db: None) -> None:
     page = _page(admin)
     assert ADMIN_BAND not in page and MARK not in page
     assert ADMIN_BAND in _page(other)
+
+
+def test_mailbox_screen_has_no_band_pointing_at_itself(db: None) -> None:
+    """메일 연결 화면은 끊김을 카드가 말한다 — 그 화면을 가리키는 띠는 다른 화면에만(#148-36)."""
+    admin = seat("alpha", role="admin")
+    _cut(admin)
+    assert ADMIN_BAND in _page(admin)
+    here = admin.client.get(admin.url("settings/mailbox/")).content.decode()
+    assert ADMIN_BAND not in here and "다시 연결 필요" in here
+
+
+def test_staff_line_when_only_waiting_replies_are_left_on_the_cut_line(
+    db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """업무를 우리 발송으로 바꿔도 옛 연결의 대기 답장이 남았으면 직원에게 끊김 줄(#148-44)."""
+    staff = seat("alpha", role="staff")
+    _flow(staff, _cut(staff), mail_route="forward", reply_route="ours")
+    assert STAFF_LINE not in _page(staff)
+
+    class _Held:
+        def exists(self) -> bool:
+            return True
+
+    monkeypatch.setattr("connector.replies.waiting", lambda _id: _Held())
+    assert STAFF_LINE in _page(staff)
+
+
+def test_card_links_each_flow_to_its_settings_and_says_not_received_yet(db: None) -> None:
+    admin = seat("alpha", role="admin")
+    line = stored(admin, HELP.mail)
+    with with_tenant(admin.tenant):
+        MailConnection.objects.filter(pk=line.pk).update(scopes=["Mail.Send", "Mail.Read"])
+    _flow(admin, line, mail_route="mailbox")
+    page = admin.client.get(admin.url("settings/mailbox/")).content.decode()
+    assert f'href="{admin.url("settings/flow/")}#ml-quote-h"' in page  # #148-24
+    assert "아직 안 받음" in page and "처음 연결" in page  # #148-32·31
+
+
+def test_waiting_links_go_to_every_flow_and_the_alert_skips_links_nobody_can_open() -> None:
+    from django.template.loader import render_to_string
+
+    from intake.mailbox_page import Link, Waiting
+
+    held = Waiting(3, (Link("견적 문의", 2, "/a/"), Link("발주", 1, "/b/")))
+    html = render_to_string("intake/_waiting.html", {"w": held})
+    assert 'href="/a/"' in html and 'href="/b/"' in html and "대기 답장" in html  # #148-42
+    solo = Waiting(1, (Link("견적 문의", 1, "/a/"),))
+    one = render_to_string("intake/_waiting.html", {"w": solo})
+    assert one.count("<a ") == 1
+
+
+def test_alert_mail_has_no_link_for_an_admin_who_cannot_open_the_screen(db: None) -> None:
+    from sandcorp_kit.core.context import current_tenant
+
+    from intake import mailbox_alert
+
+    admin = seat("alpha", role="admin")
+    with with_tenant(admin.tenant):
+        line = stored(admin, HELP.mail, status="needs_reconnect", reason="invalid_grant")
+        assert mailbox_alert._recipients()  # 관리자는 둘 다 연다
+        assert all(v == (True, True) for v in mailbox_alert._recipients().values())
+        tenant = current_tenant()
+        full = mailbox_alert._body(tenant, line, "invalid_grant", fix=True, see=True)
+        bare = mailbox_alert._body(tenant, line, "invalid_grant", fix=False, see=False)
+    assert "settings/mailbox/" in full and "settings/mailbox/" not in bare  # #148-41

@@ -2,7 +2,9 @@
 {% load intake_tags %}
 {% block title %}{{ tenant.name }} 흐름 · AX{% endblock %}
 {% block main %}
+<p class="ax-back"><a class="ax-link" href="{% url 'accounts:ops_tenants' %}">테넌트 관리</a></p>
 <div class="sc-page-head"><div><h1 class="sc-page-head-title">{{ tenant.name }} 흐름</h1></div></div>
+{% include "intake/_ops_notice.html" %}
 <div class="ax-cols">
 <form method="post" class="sc-panel ax-form" aria-labelledby="flow-h">
 {% csrf_token %}
@@ -15,6 +17,6 @@
 <dl class="ax-kv">
 <dt>월 AI 한도</dt><dd>{{ limit_usd|usd }}</dd>
 <dt>Slack 알림 실패</dt><dd>{{ slack_failed }}(최근 24시간)</dd>
-<dt>Slack 카드 고치기 실패</dt><dd>{{ slack_unfixed }}(최근 24시간)</dd>
+<dt>Slack 카드 다시 그리기 실패</dt><dd>{{ slack_unfixed }}(최근 24시간)</dd>
 </dl>
 {% endblock %}

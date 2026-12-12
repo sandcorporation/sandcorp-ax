@@ -118,6 +118,19 @@ def _asks(paste: Paste, settings: FlowSettings) -> list[tuple[Message, flows.AiA
     return asks
 
 
+def _answered(purpose: str, input_ref: str) -> AiRun | None:
+    """AI 는 답했는데 원장에 쓰기 전에 죽은 건 — 같은 건을 다시 묻지(과금하지) 않고 그 답을 쓴다."""
+    return (
+        AiRun.objects.filter(
+            purpose=purpose,
+            input_ref=input_ref,
+            status__in=(AiRun.Status.OK, AiRun.Status.REFUSED),
+        )
+        .order_by("-created_at")
+        .first()
+    )
+
+
 def suggest(paste: Paste, principal: Principal) -> int:
     """붙여넣은 묶음의 확인 전 건마다 흐름이 정한 칸의 후보를 묻는다. 받은 건 수를 돌려준다."""
     settings = FlowSettings.current(flows.for_paste(paste).key)
@@ -127,7 +140,7 @@ def suggest(paste: Paste, principal: Principal) -> int:
     asks = _asks(paste, settings)
     done = 0
     for i, (message, ask) in enumerate(asks):
-        run = ai.run(
+        run = _answered(ask.purpose, f"message:{message.pk}") or ai.run(
             principal,
             ask.purpose,
             variables=ask.variables,

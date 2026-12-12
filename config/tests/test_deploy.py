@@ -76,6 +76,34 @@ def test_every_setting_and_compose_key_is_listed_in_env_example() -> None:
     assert set(keys.values()) == {""}  # 키 이름만 둔다
 
 
+def _kit_env_names() -> set[str]:
+    """키트가 설정을 거치지 않고 환경에서 바로 읽는 `KIT_*` 이름(settings.py 로는 못 잡는다)."""
+    root = Path(deploy.__file__).resolve().parents[2]
+    names: set[str] = set()
+    for path in root.rglob("*.py"):
+        if "tests" in path.parts:
+            continue
+        text = path.read_text()
+        if re.search(r"\benviron\b|\bgetenv\b", text):
+            names |= set(re.findall(r"""["'](KIT_[A-Z0-9_]+)["']""", text))
+    return names
+
+
+def test_kit_env_names_are_listed_in_env_example() -> None:
+    names = _kit_env_names()
+    assert {"KIT_ENCRYPTION_KEYS", "KIT_BLIND_INDEX_KEY"} <= names  # 찾는 법이 살아 있다
+    assert names <= set(_env_example())
+
+
+def test_production_settings_refuse_fake_helper_without_review_marker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """운영 환경 변수에 FAKE_HELPER 만 켜지면 설정이 뜨지 않는다."""
+    with pytest.raises(RuntimeError, match="FAKE_HELPER"):
+        _findings(monkeypatch, {**_ENV, "FAKE_HELPER": "1"})
+    assert _findings(monkeypatch, {**_ENV, "FAKE_HELPER": "1", "KIT_ALLOW_FAKE": "1"}) == []
+
+
 def test_deploy_checks_after_migrate() -> None:
     text = (_ROOT / "deploy" / "deploy.sh").read_text()
     assert text.index("manage.py migrate --noinput") < text.index("manage.py kit_check --deploy")

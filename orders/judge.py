@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import TypedDict
 
+from intake import korean
 from orders import parser
 
 SENDER_MEMORY = timedelta(days=90)
@@ -101,7 +102,9 @@ def judge(
     if phone:
         for c in ref.customers:
             if digits(c.phone) == phone:
-                reasons.setdefault(c.code, []).append(f"전화 {party.phone} 이 {c.code} 와 같음")
+                reasons.setdefault(c.code, []).append(
+                    f"전화 {party.phone}{korean.i(party.phone)} {c.code}{korean.gwa(c.code)} 같음"
+                )
     named = parser.match_customers(ref, party.name)
     with_item: set[str] = set()
     for c in named:

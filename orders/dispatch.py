@@ -24,10 +24,6 @@ class NotARound(ValueError):
     pass
 
 
-class NotOnBoard(LookupError):
-    """그날 배차표에 없는 줄(다른 날·다른 테넌트 줄 id)."""
-
-
 class NothingToLoad(ValueError):
     """그 회차에 실을 주문(취소 아닌 줄)이 없다 — 출력하지 않는다."""
 
@@ -108,33 +104,45 @@ def board(day: date) -> Board:
     return Board(day, lines, printing.of_day(FLOW, day))
 
 
+@dataclass(frozen=True)
+class Saved:
+    """저장한 것. `moved` 는 회차가 바뀐 줄 id → 새 회차, `missing` 은 그 사이 배차표에서 빠져
+    저장하지 않은 줄 id."""
+
+    moved: dict[str, str]
+    drivers: int
+    missing: list[str]
+
+
 @transaction.atomic
-def choose(day: date, choices: Mapping[str, str], by: AbstractBaseUser) -> int:
-    """회차 고르기. 그날 배차표에 실린 줄만, 바뀐 것만 남긴다. 돌려주는 값은 바뀐 줄 수."""
-    current = {x.row["id"]: x.round for x in board(day).lines}
-    changed: dict[str, str] = {}
+def save(
+    day: date, choices: Mapping[str, str], names: Mapping[str, str], by: AbstractBaseUser
+) -> Saved:
+    """회차 고르기·기사 넣기(자유 글). 그날 배차표에 실린 줄만, 바뀐 것만 남긴다. 배차표에서 빠진
+    줄(다른 날로 옮겼거나 엑셀에서 지워짐)은 그 줄만 건너뛰고 `missing` 으로 알린다."""
+    lines = board(day).lines
+    current = {x.row["id"]: x for x in lines}
+    moved: dict[str, str] = {}
+    missing: list[str] = []
     for line_id, value in choices.items():
         if value not in (*ROUNDS, UNSET):
             raise NotARound(value)
-        if line_id in current and current[line_id] != value:
-            changed[line_id] = value
-    printing.set_groups(FLOW, day, changed, by)
-    return len(changed)
-
-
-@transaction.atomic
-def name_drivers(day: date, names: Mapping[str, str], by: AbstractBaseUser) -> int:
-    """기사 넣기(자유 글). 그날 배차표에 없는 줄이 하나라도 있으면 NotOnBoard. 바뀐 줄 수."""
-    current = {x.row["id"]: x.driver for x in board(day).lines}
-    changed: dict[str, str] = {}
+        if line_id not in current:
+            missing.append(line_id)
+        elif current[line_id].round != value:
+            moved[line_id] = value
+    printing.set_groups(FLOW, day, moved, by)
+    named: dict[str, str] = {}
     for line_id, raw in names.items():
         if line_id not in current:
-            raise NotOnBoard(line_id)
+            if line_id not in missing:
+                missing.append(line_id)
+            continue
         value = " ".join(raw.split())[:DRIVER_MAX]
-        if current[line_id] != value:
-            changed[line_id] = value
-    printing.set_drivers(FLOW, day, changed, by)
-    return len(changed)
+        if current[line_id].driver != value:
+            named[line_id] = value
+    printing.set_drivers(FLOW, day, named, by)
+    return Saved(moved, len(named), missing)
 
 
 @transaction.atomic

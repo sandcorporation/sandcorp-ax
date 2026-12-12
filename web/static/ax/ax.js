@@ -78,6 +78,14 @@ document.addEventListener("DOMContentLoaded", () => {
       const response = await fetch(box.dataset.aiPoll, { headers: { Accept: "application/json" } });
       if (response.ok && (await response.json()).working === 0) {
         box.querySelector("[data-ai-text]").textContent = "AI 후보를 다 찾았습니다";
+        // 목록 줄의 「AI 후보 찾는 중」 배지도 끝난 것으로 바꾼다(줄 낭독 이름 포함).
+        for (const badge of document.querySelectorAll("[data-ai-working]")) {
+          const before = badge.textContent;
+          badge.textContent = "AI 확인 끝";
+          badge.removeAttribute("data-ai-working");
+          const row = badge.closest("a[aria-label]");
+          if (row) row.setAttribute("aria-label", row.getAttribute("aria-label").replace(before, "AI 확인 끝"));
+        }
         return;
       }
     } catch {
@@ -96,23 +104,26 @@ document.addEventListener("click", (event) => {
   if (drawer instanceof HTMLDialogElement) drawer.showModal();
 });
 
-// 복사 단추(data-copy): 값을 클립보드에 넣고 화면 낭독기에 「복사했습니다」.
+// 복사 단추(data-copy): 값을 클립보드에 넣고 화면 낭독기에 「복사했습니다」. 못 넣으면 못 했다고 말한다.
 document.addEventListener("click", async (event) => {
   const button = event.target instanceof Element && event.target.closest("[data-copy]");
   if (!button) return;
+  let copied = true;
   try {
     await navigator.clipboard.writeText(button.dataset.copy);
   } catch {
-    // 클립보드를 못 써도 값은 화면에 있다.
+    copied = false; // 값은 화면에 있다 — 직접 고르게 한다.
   }
+  const said = copied ? "복사했습니다" : "복사하지 못했습니다. 값을 직접 선택해 복사하세요";
   const live = document.querySelector("[data-say]");
   if (live) {
     live.textContent = "";
     requestAnimationFrame(() => {
-      live.textContent = "복사했습니다";
+      live.textContent = said;
     });
   }
-  button.textContent = "복사함";
+  button.textContent = copied ? "복사함" : "복사 실패";
+  button.title = copied ? "" : said;
 });
 
 // 받기 경로를 바꾸면 그 경로에만 쓰는 칸(data-route — 연결 메일함의 폴더)을 바로 보이거나 숨긴다.
@@ -140,11 +151,18 @@ document.addEventListener("change", (event) => {
   const scope = document.getElementById(select.getAttribute("aria-describedby"));
   const data = box && JSON.parse(box.querySelector('script[type="application/json"]').textContent);
   const view = data && data[select.value];
+  if (scope && scope.classList.contains("sc-field-error")) {
+    // 앞 저장의 오류 글은 연결을 바꾸면 그 칸에서 사라진다.
+    scope.className = "sc-field-hint";
+    scope.removeAttribute("role");
+    select.removeAttribute("aria-invalid");
+  }
   if (scope && scope.classList.contains("sc-field-hint") && data) scope.textContent = view ? view.scope : "";
   if (!view) return;
   const route = select.form.querySelector('input[name="mail_route"][value="mailbox"]');
-  const why = route && route.closest("label").querySelector("[data-inlet-block]");
-  if (route && !route.checked) {
+  const label = route && route.closest("label"); // 길이 하나뿐이면 라디오가 아니라 hidden 이라 label 이 없다
+  const why = label && label.querySelector("[data-inlet-block]");
+  if (route && why && !route.checked) {
     route.disabled = Boolean(view.block);
     why.textContent = view.block;
     why.hidden = !view.block;
@@ -320,10 +338,14 @@ document.addEventListener("click", (event) => {
   }
 });
 
-// 서랍 바깥(어두운 면)을 누르면 닫힌다.
+// 서랍 바깥(어두운 면)을 누르면 닫힌다. 서랍 안쪽 빈 여백도 대상이 서랍 자신이라 좌표로 가른다.
 document.addEventListener("click", (event) => {
   const drawer = event.target;
-  if (drawer instanceof HTMLDialogElement && drawer.classList.contains("ax-drawer")) drawer.close();
+  if (!(drawer instanceof HTMLDialogElement) || !drawer.classList.contains("ax-drawer")) return;
+  const box = drawer.getBoundingClientRect();
+  const inside =
+    event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom;
+  if (!inside) drawer.close();
 });
 
 // 오류 화면의 「이전 화면」: 돌아갈 곳이 있을 때만 보인다.

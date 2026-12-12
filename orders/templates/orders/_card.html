@@ -43,7 +43,7 @@
 {% if d.kind == "change" or d.kind == "cancel" or d.kind == "inquiry" %}
 {% if card.extra.answers %}<div class="ax-box">
 <p class="sc-panel-title" style="margin: 0 0 var(--space-2)">답할 정보</p>
-<dl class="ax-kv" aria-label="답할 정보">{% for a in card.extra.answers %}<dt>주문</dt><dd>{{ a.order }}</dd><dt>배송일</dt><dd>{{ a.delivery }}</dd><dt>회차</dt><dd>{{ a.round }}</dd>{% endfor %}</dl>
+<dl class="ax-kv" role="group" aria-label="답할 정보">{% for a in card.extra.answers %}<dt>주문</dt><dd>{{ a.order }}</dd><dt>배송일</dt><dd>{{ a.delivery }}</dd><dt>회차</dt><dd>{{ a.round }}</dd>{% endfor %}</dl>
 </div>{% endif %}
 {% endif %}
 
@@ -79,7 +79,7 @@
 {% if line.item_reason %}<span id="{{ m.id }}-why-{{ i }}" class="ax-muted">{{ line.item_reason }}</span>{% endif %}
 </div>
 {% with dups=card.extra.duplicates|get:i %}{% if dups %}
-{% for r in dups %}<label class="ax-check"><input type="checkbox" name="dup-{{ i }}" value="{{ r.id }}"{% if r.id in line.dup_ok %} checked{% endif %}{% if "dup" in miss %} aria-invalid="true"{% endif %}><span><strong>장부에 같은 주문 · 따로 넣기</strong> — {{ r.summary }} ({{ r.origin }})</span></label>{% endfor %}
+{% for r in dups %}<label class="ax-check"><input type="checkbox" name="dup-{{ i }}" value="{{ r.id }}"{% if r.id in line.dup_ok %} checked{% endif %}{% if "dup" in miss %} aria-invalid="true"{% endif %}><span><strong title="같은 주문이 장부에 이미 있어도 이 건을 한 줄 더 넣습니다">장부에 같은 주문 · 따로 넣기</strong> — {{ r.summary }} ({{ r.origin }})</span></label>{% endfor %}
 {% endif %}{% endwith %}
 {% if d.lines|length > 1 %}<label class="ax-check"><input type="checkbox" name="drop-{{ i }}" value="1"><span>{{ forloop.counter }}줄 빼기</span></label>{% endif %}
 </div>

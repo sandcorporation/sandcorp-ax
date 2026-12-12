@@ -1,5 +1,6 @@
 """모든 건을 버린 묶음(메일 한 통·한 줄 붙여넣기)도 확인함 「버림」에서 찾아 되살린다(#125).
-재답장의 「바로 앞 건 보기」가 버린 건을 가리키면 그 「버림」이 펼쳐지고 되살리기에 초점이 간다."""
+재답장의 「앞서 받은 문의 건 보기」가 버린 건을 가리키면
+그 「버림」이 펼쳐지고 되살리기에 초점이 간다."""
 
 from __future__ import annotations
 
@@ -54,7 +55,7 @@ def test_dropped_single_mail_can_be_restored_after_reload(desk: tuple[Seat, Seat
 
 
 def test_previous_link_to_dropped_case_opens_restore(desk: tuple[Seat, Seat]) -> None:
-    """버린 지 오래된 건도 재답장의 「바로 앞 건 보기」로 가면 되살리기에 닿는다."""
+    """버린 지 오래된 건도 재답장의 「앞서 받은 문의 건 보기」로 가면 되살리기에 닿는다."""
     a, _ = desk
     assert _post(_mail(a, message_id="<first@example.com>")) == 200
     with with_tenant(a.tenant):

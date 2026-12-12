@@ -16,6 +16,8 @@ from django.contrib.auth.models import User
 from django.db import transaction
 from django.db.models import Max
 from sandcorp_kit.core.clock import now
+from sandcorp_kit.core.context import current_tenant
+from sandcorp_kit.core.models import Tenant
 
 from axhelper.excel import SheetMap, col_index
 from connector.common_model import EXTRA_PREFIX, FIELDS, KINDS, OLD_COLUMNS
@@ -259,6 +261,12 @@ def next_version(choices: list[Choice], shown: set[str]) -> int:
     return current
 
 
+def _one_at_a_time() -> None:
+    """판을 올리는 확인끼리 한 줄로 세운다. 테넌트 줄을 잠그면 먼저 확인한 쪽이 커밋한 뒤에야 다음이
+    판을 읽어 번호가 겹치지 않는다(맞춤이 아직 없어도 잠글 줄이 있다)."""
+    Tenant.objects.select_for_update(no_key=True).get(pk=current_tenant().pk)
+
+
 @transaction.atomic
 def confirm(choices: list[Choice], shown: set[str], user: User) -> int:
     """고른 것을 확인된 맞춤으로 둔다. 확인 뒤의 판을 돌려준다.
@@ -268,6 +276,7 @@ def confirm(choices: list[Choice], shown: set[str], user: User) -> int:
     값 검사는 부르는 쪽이 한다. 고른 값이 담겨 있던 것과 같으면 출처와 `migrated_from` 을
     그대로 둔다.
     """
+    _one_at_a_time()
     next_version, at = version() + 1, now()
     kinds = {c.kind for c in choices}
     gone = SheetBinding.objects.filter(kind__in=set(KINDS) - kinds, tab__in=shown)
@@ -330,6 +339,7 @@ def import_sheets(sheets: Mapping[str, SheetMap]) -> Imported:
     칸을 그대로 옮긴다.
     잘못된 값이면 `ValueError` — 아무것도 남기지 않는다.
     """
+    _one_at_a_time()
     result = Imported()
     next_version, at = version() + 1, now()
     for kind, sheet in sheets.items():

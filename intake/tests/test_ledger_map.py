@@ -97,7 +97,7 @@ def test_ai_answer_only_fills_candidates() -> None:
         ("C", "phone", "ai"),
         ("D", "", ""),
     ]
-    assert "맞춤 없음 · 제안 판 1 확인 전" in page.content.decode()
+    assert "맞춤 없음 · 확인하면 판 1" in page.content.decode()
     with with_tenant(admin.tenant):
         assert mapping.version() == 0
         assert do_map() == {"version": 0, "sheets": {}}
@@ -167,9 +167,9 @@ def test_confirm_raises_the_version_the_helper_downloads() -> None:
 @pytest.mark.parametrize(
     ("changes", "message"),
     [
-        ({"col_0_B": ""}, "필수 모형 칸 「이름」이 비었습니다"),
-        ({"col_0_C": "name"}, "모형 칸 「이름」이 B열 · C열에 겹칩니다"),
-        ({"id_0": ""}, "id 열이 비었습니다"),
+        ({"col_0_B": ""}, "필수 앱 칸 「이름」이 비었습니다"),
+        ({"col_0_C": "name"}, "앱 칸 「이름」이 B열 · C열에 겹칩니다"),
+        ({"id_0": ""}, "코드 열이 비었습니다"),
         ({"row_0": "2"}, "머리 줄을 다시 읽어야 합니다"),
         ({"sig_0": "old"}, "머리 줄이 바뀌었습니다"),
         ({"kind_0": ""}, "맞출 시트의 종류를 고르세요"),
@@ -283,11 +283,61 @@ def test_picks_survive_the_redirect_until_the_read_is_shown() -> None:
     assert shown()[1] == {}  # 결과를 보인 뒤에는 두지 않는다
 
 
+def test_an_old_session_draft_without_heads_still_shows_the_page() -> None:
+    admin = seat("alpha", role="admin")
+    read(admin)
+    post(admin, action="reread", read_0="1", col_0_C="", col_0_D="phone")
+    session = admin.client.session
+    key = "ledger_map_draft:alpha"
+    session[key] = {k: v for k, v in session[key].items() if k != "heads"}
+    session.save()
+    assert admin.client.get(admin.url(URL)).status_code == 200
+    assert post(admin, action="reread", read_0="1", col_0_D="phone").status_code in (200, 302, 303)
+
+
+def test_picks_on_shifted_columns_are_not_put_on_other_headers() -> None:
+    """다시 읽어 열이 밀리면 고르던 값이 다른 머리에 붙지 않는다(#227-14)."""
+    admin = seat("alpha", role="admin")
+    read(admin)
+    post(admin, action="reread", read_0="1", col_0_C="", col_0_D="phone")
+    read(admin, values=["거래처코드", "구분", "상호", "전화번호", "메모"])  # 열이 하나 밀렸다
+    with with_tenant(admin.tenant):
+        Job.objects.update(status=Job.Status.DONE)
+    section = admin.client.get(admin.url(URL)).context["sections"][0]
+    assert {r.column: r.field for r in section.rows if r.field} == {}
+
+
+def test_a_column_without_a_header_shows_its_letter_once() -> None:
+    admin = seat("alpha", role="admin")
+    bind(admin.tenant, {"customers": SheetMap(tab="거래처", id_col="A", columns={"name": "B"})})
+    read(admin, values=["코드", "", "전화"])
+    page = admin.client.get(admin.url(URL)).content.decode()
+    assert "B열 B열" not in page and ">B열</option>" in page
+
+
+def test_a_reread_with_the_same_header_does_not_bring_the_candidates_back() -> None:
+    """관리자가 맞추지 않기로 한 탭은 머리 줄이 그대로면 다시 읽어도 AI 에 묻지 않는다(#227-5)."""
+    admin = seat("alpha", role="admin")
+    read(admin)
+    fake = answer(("B", "name"))
+    suggest(admin, fake)
+    admin.client.get(admin.url(URL))
+    with with_tenant(admin.tenant):
+        SheetBinding.objects.all().delete()
+        ColumnMap.objects.all().delete()  # 관리자가 이 탭은 맞추지 않기로 하고 확인했다
+    read(admin)  # 같은 머리 줄을 다시 읽음 — 읽은 시각만 바뀐다
+    suggest(admin, fake)
+    assert len(fake.requests) == 1
+
+
 def test_wrong_row_number_is_shown_after_the_redirect() -> None:
     admin = seat("alpha", role="admin")
     read(admin)
     assert post(admin, action="reread", row_0="11").status_code == 302
-    assert "머리 줄 번호는 1~10입니다" in admin.client.get(admin.url(URL)).content.decode()
+    page = admin.client.get(admin.url(URL))
+    assert "머리 줄 번호는 1~10입니다" in page.content.decode()
+    assert page.context["sections"][0].row_number == "1"  # 잘못 친 번호는 두지 않는다(#227-15)
+    assert admin.client.get(admin.url(URL)).context["sections"][0].row_number == "1"
     with with_tenant(admin.tenant):
         assert not Job.objects.exists()
 
@@ -319,18 +369,20 @@ def test_confirmed_map_is_shown_before_any_header_is_read() -> None:
     bind(admin.tenant, {"customers": SheetMap(tab="거래처", id_col="A", columns={"name": "B"})})
     page = admin.client.get(admin.url(URL)).content.decode()
     table = page[page.index('aria-label="거래처 칸"') :].split("</ul>")[0]
-    assert all(text in table for text in ("B열", "이름", "이전"))
+    assert all(text in table for text in ("B열", "이름", "이전 설정에서 옮김"))
+    assert "머리 줄을 읽기 전이라 바꿀 수 없습니다" in page  # 읽기 전용인 까닭(#254-7)
+    assert "B열 B열" not in page  # 머리 글이 없는 열은 열 글자만(#227-11)
     assert "읽은 머리 줄이 없습니다." not in page
     assert 'value="reread"' in page and 'value="confirm"' not in page
 
     read(admin)
     page = admin.client.get(admin.url(URL)).content.decode()
     assert page.count('aria-label="거래처 칸"') == 1
-    assert 'aria-label="상호 모형 칸"' in page and 'value="confirm"' in page
+    assert 'aria-label="상호 앱 칸"' in page and 'value="confirm"' in page
 
 
 def extra_columns() -> dict[str, tuple[str, str]]:
-    """확인된 거래처 맞춤의 열 → (모형 칸, 역할)."""
+    """확인된 거래처 맞춤의 열 → (앱 칸, 역할)."""
     maps = ColumnMap.objects.filter(kind="customers").exclude(model_field="")
     return {m.column: (m.model_field, m.role) for m in maps}
 

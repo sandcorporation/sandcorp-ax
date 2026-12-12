@@ -6,7 +6,7 @@ from datetime import date
 from urllib.parse import urlencode
 
 from django.db import transaction
-from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect
+from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from django.shortcuts import get_object_or_404, render
 from django.urls import reverse
 from django.utils import timezone
@@ -14,7 +14,7 @@ from sandcorp_kit.core.clock import now
 
 from accounts.access import member_page
 from connector import snapshots
-from intake import flows, shell
+from intake import flows, korean, shell
 from intake import views as intake_views
 from intake.models import Message, Printout
 from orders import customers, dispatch, ledger_writes
@@ -46,8 +46,8 @@ def customer(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
         request.ax_customer = form  # type: ignore[attr-defined]
         return intake_views.page_at(request, message_id, status)
 
-    def done(text: str, url: str = back) -> HttpResponse:
-        shell.notify(request, text, focus=True)
+    def done(text: str, url: str = back, focus: bool | str = True) -> HttpResponse:
+        shell.notify(request, text, focus=focus)
         return HttpResponseRedirect(url, status=303)
 
     def rejected(result: Rejected, posted: dict[str, str]) -> HttpResponse:
@@ -59,7 +59,12 @@ def customer(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
         return refuse(customers.Form(head=result.reason, posted=posted), status)
 
     step = request.POST.get("step", "")
-    values = {name: request.POST.get(name, "").strip()[:200] for name in customers.FIELDS}
+    unmapped = customers.unmapped_fields()  # 화면에 칸이 없는 것은 초안 값을 그대로 둔다
+    values = {
+        name: request.POST.get(name, "").strip()[:200]
+        for name in customers.FIELDS
+        if name not in unmapped
+    }
     if step in MATCH_STEPS:
         field = MATCH_STEPS[step]
         found = Customer.objects.filter(code=request.POST.get(field, "")).first()
@@ -71,7 +76,7 @@ def customer(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
     if step == "new":
         if result := customers.new(proposal.pk, by=by, scopes=scopes):
             return rejected(result, {})
-        return done("등록 초안을 만들었습니다.")
+        return done("등록 초안을 만들었습니다.", focus="customer")  # 폼이 접힌 화면 아래에 있다
     if step == "discard":
         if result := customers.discard(proposal.pk, by=by, scopes=scopes):
             return rejected(result, {})
@@ -91,8 +96,8 @@ def customer(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
     if result := send(proposal.pk, values, by=by, scopes=scopes):
         return rejected(result, values)
     if step == "write":
-        return done(f"코드 {values['code']} 를 장부에 쓰는 중입니다.")
-    return done(f"코드 {values['code']} 가 장부에 보이면 맞춥니다.")
+        return done(f"코드 {values['code']}{korean.eul(values['code'])} 장부에 쓰는 중입니다.")
+    return done(f"코드 {values['code']}{korean.i(values['code'])} 장부에 보이면 맞춥니다.")
 
 
 @member_page("intake.paste")
@@ -126,6 +131,27 @@ def _day(raw: str | None) -> date:
         return dispatch.next_day(timezone.localdate(now()))
 
 
+def _saved_text(saved: dispatch.Saved) -> str:
+    """저장 알림: 어느 회차로 몇 줄을 옮겼는지, 기사는 몇 줄, 빠진 줄은 그 줄만."""
+    by_round: dict[str, int] = {}
+    for value in saved.moved.values():
+        label = value or "미정"
+        by_round[label] = by_round.get(label, 0) + 1
+    parts = []
+    if by_round:
+        moved = ", ".join(f"{label}{korean.ro(label)} {n}줄" for label, n in by_round.items())
+        parts.append(f"{moved} 옮겼습니다.")
+    if saved.drivers:
+        parts.append(f"기사 {saved.drivers}줄을 저장했습니다.")
+    if saved.missing:
+        parts.append(_missing_text(saved.missing))
+    return " ".join(parts) or "바뀐 것이 없습니다."
+
+
+def _missing_text(missing: list[str]) -> str:
+    return f"{len(missing)}줄은 그 사이 배차표에서 빠져 저장하지 않았습니다. 나머지는 저장했습니다."
+
+
 @member_page("intake.paste")
 def dispatch_board(request: HttpRequest, slug: str) -> HttpResponse:
     source = request.POST if request.method == "POST" else request.GET
@@ -143,26 +169,25 @@ def dispatch_board(request: HttpRequest, slug: str) -> HttpResponse:
             if key.startswith("driver-")
         }
         action = request.POST.get("action", "")
+        saved = dispatch.Saved({}, 0, [])
         try:
             with transaction.atomic():
-                dispatch.choose(day, choices, request.user)
-                dispatch.name_drivers(day, names, request.user)
+                saved = dispatch.save(day, choices, names, request.user)
                 if action.startswith("print:"):
                     p = dispatch.print_round(day, action.removeprefix("print:"), request.user)
                     to = reverse("orders:printout", kwargs={"slug": slug, "printout_id": p.pk})
+                    if saved.missing:
+                        shell.notify(request, _missing_text(saved.missing))
                     return HttpResponseRedirect(to, status=303)
         except dispatch.NotARound:
             return HttpResponse(status=400)
-        except dispatch.NotOnBoard as missing:
-            raise Http404 from missing
         except dispatch.NothingToLoad as empty:
-            dispatch.choose(day, choices, request.user)  # 고른 회차·기사는 남긴다
-            dispatch.name_drivers(day, names, request.user)
+            dispatch.save(day, choices, names, request.user)  # 고른 회차·기사는 남긴다
             back = reverse("orders:dispatch", kwargs={"slug": slug})
             query = urlencode({"day": day.isoformat(), "round": str(empty), "empty": str(empty)})
             return HttpResponseRedirect(f"{back}?{query}", status=303)
         back = reverse("orders:dispatch", kwargs={"slug": slug})
-        shell.notify(request, "회차·기사를 저장했습니다.")
+        shell.notify(request, _saved_text(saved))
         query = f"day={day.isoformat()}&round={request.POST.get('round', '')}"
         return HttpResponseRedirect(f"{back}?{query}", status=303)
     board = dispatch.board(day)

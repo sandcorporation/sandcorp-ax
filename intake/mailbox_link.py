@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import time
 from contextlib import suppress
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
@@ -180,9 +181,26 @@ def find(connection_id: str) -> Connection | None:
     return next((c for c in connections() if c.id == connection_id), None)
 
 
+_FOLDER_KEEP = 30.0  # 초 — 흐름 설정을 그릴 때마다 연결 수만큼 묻지 않게 읽은 목록을 잠깐 기억한다
+_folder_memo: dict[str, tuple[float, Folders]] = {}
+
+
 def folders(connection_id: str) -> Folders:
     """받을 폴더 후보(키트 `list_folders`, 하위 폴더 포함·경로 이름). 보낸·임시·정크·지운 편지함과
-    그 아래는 종류(`kind`)로 뺀다 — 표시 이름은 보지 않는다. 못 읽으면 빈 목록."""
+    그 아래는 종류(`kind`)로 뺀다 — 표시 이름은 보지 않는다. 못 읽으면 빈 목록. 읽은 목록은
+    잠깐(`_FOLDER_KEEP`) 기억한다(#148-43)."""
+    memo = _folder_memo.get(connection_id)
+    if memo is not None and time.monotonic() - memo[0] < _FOLDER_KEEP:
+        return memo[1]
+    got = _read_folders(connection_id)
+    if got:
+        _folder_memo[connection_id] = (time.monotonic(), got)
+    else:
+        _folder_memo.pop(connection_id, None)
+    return got
+
+
+def _read_folders(connection_id: str) -> Folders:
     got = Folders()
     line = MailConnection.objects.filter(pk=connection_id).first()
     if line is None:

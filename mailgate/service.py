@@ -1,7 +1,7 @@
 """메일 서비스 경계 — 인바운드 해석·서명 검증·보내기·`Message-ID` 조회·반송 이벤트 해석.
 
-받는 길(`InletKind`)과 보내는 길(`OutletKind`)이 둘씩이다. 받기: 전달 웹훅(`forward`)·연결된
-메일함(`mailbox`, OAuth). 보내기: 우리 발송 주소(`ours`)·고객사 메일 계정(`customer`). 어느 길로
+받는 길(`InletKind`)과 보내는 길(`OutletKind`)이 둘씩이다. 받기: 자동 전달(`forward`)·연결된
+메일함(`mailbox`, OAuth). 보내기: 서비스 발송 주소(`ours`)·연결한 메일 계정(`customer`). 어느 길로
 받아도 해석 결과는 같은 `InboundMail` 이다. 어댑터가 구현하지 않은 길은 `NotConnected` 다.
 
 메일 서비스는 아직 정하지 않았다. 앱은 이 인터페이스만 쓰고, 어떤 구현을 쓸지는 키트 Slot
@@ -20,8 +20,8 @@ type Lookup = Literal["sent", "failed", "unknown"]
 type InletKind = Literal["forward", "mailbox"]
 type OutletKind = Literal["ours", "customer"]
 
-INLET_LABELS: dict[InletKind, str] = {"forward": "전달 웹훅", "mailbox": "연결 메일함"}
-OUTLET_LABELS: dict[OutletKind, str] = {"ours": "우리 발송 주소", "customer": "고객사 메일 계정"}
+INLET_LABELS: dict[InletKind, str] = {"forward": "자동 전달", "mailbox": "연결 메일함"}
+OUTLET_LABELS: dict[OutletKind, str] = {"ours": "서비스 발송 주소", "customer": "연결한 메일 계정"}
 
 
 class BadSignature(Exception):

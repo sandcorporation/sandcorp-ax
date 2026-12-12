@@ -129,7 +129,7 @@ def test_new_case_gets_one_card_in_work_channel(a: Seat) -> None:
         "확인 필요",
         "받은 시각 04-14 09:00",
     ]
-    assert _buttons(card) == ["확인", "보류", "웹에서 열기"]
+    assert _buttons(card) == ["확인", "넘길 일로 보류", "웹에서 열기"]
     url = card.blocks[1]["elements"][2]["url"]  # type: ignore[index]
     assert url == f"https://ax.example.test/t/alpha/w/orders/?m={first.pk}"  # 주문 건은 주문 확인함
     _work(2)  # 다시 돌아도 카드는 그대로
@@ -178,8 +178,8 @@ def test_blank_field_card_offers_fill_on_web(a: Seat) -> None:
     (card,) = _posted()
     lines = _lines(card)
     assert lines[0] == "*거래처 미정*"
-    assert lines[-2] == "확인 필요 · 빈 칸 1"
-    assert _buttons(card) == ["웹에서 채우기", "보류", "웹에서 열기"]
+    assert lines[-2] == "확인 필요 · 빈 칸 1(거래처)"
+    assert _buttons(card) == ["웹에서 채우기", "넘길 일로 보류", "웹에서 열기"]
 
 
 def test_card_waits_for_ai_candidates(a: Seat) -> None:
@@ -214,7 +214,7 @@ def test_web_hold_skip_restore_redraw_card(a: Seat) -> None:
     _act(a, first, "restore", at=6)
     _work(7)
     assert _lines(_card(a, first))[-2] == "확인 필요"  # 되살림은 4의 꼴로
-    assert _buttons(_card(a, first)) == ["확인", "보류", "웹에서 열기"]
+    assert _buttons(_card(a, first)) == ["확인", "넘길 일로 보류", "웹에서 열기"]
     assert len(_posted()) == 2  # 새 카드 없이 같은 카드를 고쳤다
 
 
@@ -237,7 +237,7 @@ def test_not_an_order_card_shows_kind_and_web_ok_label(
     _work()
     card = _card(a, m)
     assert _lines(card)[:3] == ["*선우길*", "주문", label]
-    assert _buttons(card) == [first, "보류", "웹에서 열기"]
+    assert _buttons(card) == [first, "넘길 일로 보류", "웹에서 열기"]
 
 
 def test_update_before_post_is_drawn_by_post(a: Seat) -> None:
@@ -334,7 +334,7 @@ def test_excel_mismatch_card(a: Seat) -> None:
     first, _ = _paste(a)
     _work()
     _confirm(a, first)
-    _write_result(a, first, Job.Status.MISMATCH, {"missing": True})
+    _write_result(a, first, Job.Status.MISMATCH, {"missing": ["S99"]})
     _work(4)
     (line,) = _lines(_posted()[2])
     assert line.endswith(" · 엑셀에서 줄을 찾지 못해 쓰지 않았습니다.")

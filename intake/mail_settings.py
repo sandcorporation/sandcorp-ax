@@ -56,8 +56,8 @@ REPLY_TO_HINT = "고객이 답장하면 문의 주소로 와서 새 건으로 �
 ROUTE_HINTS = {
     "forward": "문의 메일함의 자동 전달로 받습니다",
     "mailbox": "연결한 메일함의 폴더에서 바로 가져옵니다",
-    "ours": f"우리 발송 주소에서 나갑니다 · {REPLY_TO_HINT}",
-    "customer": f"연결한 고객사 메일 계정에서 나갑니다 · {REPLY_TO_HINT}",
+    "ours": f"서비스 발송 주소에서 나갑니다 · {REPLY_TO_HINT}",
+    "customer": f"연결한 메일 계정에서 나갑니다 · {REPLY_TO_HINT}",
 }
 MAILBOX_ROUTES = frozenset({"mailbox", "customer"})
 """메일 연결(키트 `mailbox`)로만 쓰는 길 — 받기 `mailbox`·보내기 `customer`."""
@@ -96,7 +96,7 @@ def inlet_view(saved: FlowSettings, c: Connection | None) -> InletView:
             BROKEN_HINT if found else FOLDER_HINT,
         )  # fmt: skip
     if c.provider != "microsoft":
-        return InletView(scope, False, Folders(), "연결을 먼저 고르세요", FOLDER_HINT)
+        return InletView(scope, False, Folders(), GMAIL_SEND_ONLY, FOLDER_HINT)
     if not c.can_read:
         return InletView(scope, True, Folders(), "", FOLDER_HINT)
     return InletView(scope, False, mailbox_link.folders(c.id), "연결을 먼저 고르세요", FOLDER_HINT)
@@ -137,7 +137,7 @@ class MailPanel:
     folder_id: str = ""
     inquiry_only: bool = True
     connections: list[Connection] = field(default_factory=list)
-    stale_forward: int = 0  # 옛 받는 주소로 온 메일 수(7일)
+    stale_forward: int = 0  # 무효가 된 받는 주소로 온 메일 수(7일)
     forwarded_at: datetime | None = None  # 지금 받는 주소로 전달이 마지막으로 온 때(`last_forward`)
     errors: dict[str, str] = field(default_factory=dict)
     notice: object = None  # 공급자에서 돌아온 결과(`mailbox_page.Notice`)
@@ -271,7 +271,7 @@ class MailPanel:
         return [
             ("보낸 이 이름", current_tenant().name, False, ""),
             ("보낸 계정", self.sent_account, True, ""),
-            ("Reply-To", self.settings.inquiry_address or "—", True, REPLY_TO_HINT),
+            ("답장 받는 주소", self.settings.inquiry_address or "—", True, REPLY_TO_HINT),
             ("하루 상한", f"{DAILY_LIMIT}통", False, ""),
             ("본문 보관", f"{KEEP_DAYS}일", False, ""),
         ]
@@ -279,7 +279,7 @@ class MailPanel:
 
 def last_forward(flow_key: str, address: InboundAddress | None) -> datetime | None:
     """지금 받는 주소로 전달이 걸렸다는 증거 — 그 주소를 발급한 뒤 받은 전달 확인 메일·건이 된
-    전달 메일·걸러낸 메일(옛 받는 주소로 온 것 빼고) 가운데 마지막 때. 없으면 None(#190)."""
+    전달 메일·걸러낸 메일(무효가 된 받는 주소로 온 것 빼고) 가운데 마지막 때. 없으면 None(#190)."""
     if address is None:
         return None
     since = address.issued_at
@@ -302,7 +302,7 @@ def last_forward(flow_key: str, address: InboundAddress | None) -> datetime | No
 
 
 def not_forwarded(flow_key: str, settings: FlowSettings) -> bool:
-    """전달 웹훅으로 받는데 지금 받는 주소로 아직 아무것도 오지 않았나 — 켜기 알림에 함께 말한다."""
+    """자동 전달로 받는데 지금 받는 주소로 아직 아무것도 오지 않았나 — 켜기 알림에 함께 말한다."""
     if settings.mail_route == "mailbox":
         return False
     return last_forward(flow_key, inbound.active(flow_key)) is None

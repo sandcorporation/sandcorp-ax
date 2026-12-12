@@ -44,6 +44,9 @@ TONES = {
     State.DRAFT: "neutral",
     State.APPLIED: "success",
 }
+TODAY = (
+    "오늘 반영됨"  # 이 화면의 반영됨은 오늘 끝난 것만 — 「거래처 N」 탭 수(끝나지 않은 것)와 다르다
+)
 # 확인한 주문의 장부 쓰기 상태 → 묶인 주문 글
 SENT = {
     Write.Status.WAITING: "나감",
@@ -51,6 +54,11 @@ SENT = {
     Write.Status.FAILED: "실패",
     Write.Status.MISMATCH: "불일치",
     Write.Status.MANUAL: "직접 넣음",
+    Write.Status.SENDING: "보내는 중",
+    Write.Status.SENT: "보냄",
+    Write.Status.BOUNCED: "반송",
+    Write.Status.COMPLAINED: "수신 거부",
+    Write.Status.UNKNOWN: "알 수 없음",
 }
 
 
@@ -283,6 +291,10 @@ def rows() -> list[Row]:
     return out
 
 
+def _count(found: Sequence[Row], state: State) -> int:
+    return sum(1 for r in found if r.state is state)
+
+
 def _page(request: HttpRequest, opened: Opened, status: int = 200) -> HttpResponse:
     found = rows()
     if opened.form and not opened.error and not opened.code and opened.act in ("write", "later"):
@@ -292,10 +304,11 @@ def _page(request: HttpRequest, opened: Opened, status: int = 200) -> HttpRespon
     context = shell.context(request, "writes") | {
         "rows": found,
         "stats": [
-            (state.label, tone, sum(1 for r in found if r.state is state))
+            (TODAY if state is State.APPLIED else state.label, tone, _count(found, state))
             for state, tone in TONES.items()
         ],
         "opened": opened,
+        "unmapped": customers.unmapped_fields(),
         "back": request.GET.get("back", ""),
         "sheet": mapped["tab"] if mapped else "거래처",
         "writes_tabs": shell.writes_tabs(request, shell.flow_of(request), extra=True),
