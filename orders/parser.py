@@ -1357,9 +1357,14 @@ _SPOTS = tuple(
 )
 
 
+# 호·층 앞의 쉼표는 천 단위가 아니라 늘어놓기다 — 「301,302호」는 두 곳이다(#348)
+_LISTED = re.compile(r"(?<!\d)(\d+(?:,\d+)+)\s?([층호])")
+
+
 def _repeats(ref: Reference, text: str) -> bool:
     """「10포씩 / 2층 3층」「10포 5일, 12일」 — 적힌 수가 전부인지 알 수 없다(#330·#345)."""
     masked = _mask_item_numbers(ref, PHONE.sub(lambda m: "#" * len(m[0]), text))
+    masked = _LISTED.sub(lambda m: " ".join(n + m[2] for n in m[1].split(",")), masked)
     if _EVERY.search(masked):
         return bool(_COUNTED.search(masked) or _WHEN.search(masked))
     return any(len({"".join(m[0].split()) for m in p.finditer(masked)}) > 1 for p in _SPOTS)
