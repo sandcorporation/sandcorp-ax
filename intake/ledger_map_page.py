@@ -94,6 +94,11 @@ class Section:
         return hashlib.sha256(text.encode()).hexdigest()[:16]
 
     @property
+    def to_map(self) -> bool:
+        """확인한 맞춤이 없거나 머리 줄이 바뀌어 다시 확인해야 한다."""
+        return self.binding is None or not self.binding.version or self.moved
+
+    @property
     def fields(self) -> tuple[ModelField, ...]:
         return FIELDS.get(self.kind, ())
 
@@ -749,9 +754,19 @@ def ledger_upload(request: HttpRequest, slug: str) -> HttpResponse:
     line = f"{sent.name} 읽음 · 탭 {len(done.tabs)}"
     if done.skipped:
         line += f" · 도우미가 읽은 탭은 그대로: {', '.join(done.skipped)}"
-    shell.notify(request, " · ".join([line, *done.copies.results]))
+    shown = sections()
+    todo: dict[str, int] = {}  # 이번에 담은 탭 가운데 맞출 구역 — 화면 차례의 번호
+    for i, s in enumerate(shown):
+        if s.header.tab in done.tabs and s.to_map:
+            todo.setdefault(s.header.tab, i)
+    said = [line, *done.copies.results]
+    link = None
+    if todo:
+        said.append(f"새로 맞출 구역: {', '.join(todo)}")
+        tab, i = next(iter(todo.items()))
+        link = (f"{tab} 맞추기", f"#lm-{i}-h")  # 새 구역은 화면 밖에 생긴다
+    shell.notify(request, " · ".join(said), link=link)
     if done.copies.errors:
-        shown = sections()
         _restore(request, shown, bool(_reading()))
         return _render(request, shown, errors=done.copies.errors, error_title=NOT_COPIED)
     return _back()

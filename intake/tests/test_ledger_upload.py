@@ -114,6 +114,29 @@ def test_csv_tabs_accumulate_in_both_encodings_and_keep_only_the_last_file() -> 
         assert StoredFile.objects.filter(status="ready").count() == 2
 
 
+def test_the_notice_names_the_sections_an_upload_left_to_map() -> None:
+    admin = seat("alpha", role="admin")
+    send(admin, "거래처.csv", "업체코드,상호\n1001,문구점\n".encode())
+    send(admin, "단가표.csv", "품번,품명\n2001,볼펜\n".encode())
+    notice = admin.client.get(admin.url(URL)).context["toast"]
+    assert notice["text"] == "단가표.csv 읽음 · 탭 1 · 새로 맞출 구역: 단가표"
+    assert list(notice["link"]) == ["단가표 맞추기", "#lm-1-h"]
+
+    send(admin, "장부.xlsx", xlsx(FARM))
+    notice = admin.client.get(admin.url(URL)).context["toast"]
+    assert notice["text"].endswith("새로 맞출 구역: 거래처, 품목")
+    assert notice["link"][0] == "거래처 맞추기"
+
+
+def test_an_upload_with_nothing_left_to_map_says_only_what_it_read() -> None:
+    admin = seat("alpha", role="admin")
+    bind_all(admin.tenant, "customers")
+    send(admin, "customers.csv", "업체코드,상호\n1001,문구점\n".encode())
+    notice = admin.client.get(admin.url(URL)).context["toast"]
+    assert "새로 맞출" not in notice["text"]
+    assert notice["link"] is None
+
+
 def test_new_workbook_replaces_the_old_one_and_drops_its_missing_tabs() -> None:
     admin = seat("alpha", role="admin")
     send(admin, "단가.csv", "품번,단가\n1,2\n".encode())
