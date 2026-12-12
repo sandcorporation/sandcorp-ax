@@ -421,7 +421,6 @@ _ONES = "다섯|여섯|일곱|여덟|아홉|하나|한|두|둘|세|셋|석|네|�
 _UNITS = "포대|포|묶음|개|단|롤|병|봉지|봉|박스|상자|통"
 # 숫자 하나(자릿수 쉼표·소수 포함). 수량 찾기와 줄 나누기가 같은 것을 한 수로 본다(#293·#313).
 _NUMBER = r"\d+(?:,\d{3}(?!\d))*(?:\.\d+)?"
-_DIMENSION = ("mm", "cm", "um")  # 길이 치수 — 단가표가 그 단위로 팔지 않으면 규격이다
 # 숫자에 붙여 쓴 한글은 이 낱말일 때만 단위다(#307·#314).
 # 부탁·조사·때·돈 말은 끝이 없어 거르는 목록으로는 다 못 막는다.
 _WRITTEN = sorted(
@@ -438,6 +437,9 @@ _TAIL = re.compile(
     r"짜리|입니다|이에요|예요|이고|인데|하고|이상|이하|추가)*"
 )
 _ASKS = re.compile(r"부탁|보내|주세|주셔|주문|주라|줄래|줘|필요|갖다|가져|해")
+_DIMENSION = ("mm", "cm", "um")  # 길이 치수 — 단가표가 그 단위로 팔지 않으면 규격이다
+
+
 @lru_cache(maxsize=64)
 def _qty_pattern(tenant_units: frozenset[str]) -> re.Pattern[str]:
     """수량 정규식. 단가표 단위는 대소문자 없이, 영문으로 끝나면 뒤에 영문이 없어야 한다
@@ -503,6 +505,11 @@ def _written_unit(after: str) -> str:
             if _TAIL.fullmatch(rest[: ask.start()] if ask else rest):
                 return unit
     return ""
+
+
+def _part_of_word(before: str) -> bool:
+    """영문자에 붙은 숫자(A4·M10)인가(#315). 홀로 선 x 는 곱하기(「볼펜x3」)."""
+    return bool(re.search(r"[A-Za-z]$", before)) and not re.search(r"(?<![\dA-Za-z])[xX]$", before)
 
 
 def _mask_item_numbers(ref: Reference | None, text: str) -> str:
@@ -581,6 +588,8 @@ def find_qtys(text: str, ref: Reference | None = None) -> list[Qty]:
     for m in _qty_pattern(frozenset(units)).finditer(masked):
         written = ""
         if m[1] is not None:
+            if _part_of_word(masked[: m.start(1)]):
+                continue
             value, unit_raw = number(m[1].replace(",", "")), m[2]
             if not unit_raw:
                 written = _written_unit(masked[m.end(1) :])

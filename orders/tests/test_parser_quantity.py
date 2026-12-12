@@ -40,6 +40,11 @@ CASES = [
     ("office", "볼펜 2다스", [("B1", 2, "다스")]),
     ("office", "볼펜 2다스만 보내주세요", [("B1", 2, "다스")]),
     ("office", "볼펜 2톤주세요", [("B1", 2, "톤")]),
+    # 영문자에 붙은 숫자는 수량이 아니다(#315)
+    ("office", "복사지 A4 보내주세요", [("P1", None, None)]),
+    ("office", "복사지 A4 3박스", [("P1", 3, "박스")]),
+    ("office", "복사지 B5 3박스", [("P1", 3, "박스")]),
+    ("office", "볼펜x3", [("B1", 3, "EA")]),
     # 그대로여야 하는 것
     ("agri", "들찬 복합비료 21-17-17 3포", [("F1", 3, "포")]),
     ("office", "생수 500ml 20병", [("W1", 20, "병")]),
@@ -55,6 +60,11 @@ def test_quantity_and_unit(who: str, text: str, expected: list[tuple[object, ...
         for line in P.build_lines(ref, text)
     ]
     assert found == expected
+
+
+@pytest.mark.parametrize("text", ["A4", "B5 용지", "M10 볼트"])
+def test_digit_after_latin_letter_is_not_a_quantity(text: str) -> None:
+    assert P.find_qtys(text) == []
 
 
 @pytest.mark.parametrize("ask", ["해주세요", " 주세요", "줘", " 부탁드려요"])
