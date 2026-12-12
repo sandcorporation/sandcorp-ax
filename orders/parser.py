@@ -166,7 +166,8 @@ class CustomerPick:
 
 @dataclass
 class Line:
-    raw: str = ""
+    raw: str = ""  # 이 품목을 읽은 글 조각(쉼표·점에서 끊긴다) — 화면의 원문·밑줄 근거
+    line_text: str = ""  # 그 조각이 든 글 줄 전체 — 확인하면 「받은 품목 글」(#358)
     item: str = ""  # 원문 조각 가운데 품목 이름으로 읽은 낱말(거래처·시간 말은 뺀 것)
     code: str | None = None
     item_cands: list[str] = field(default_factory=list)
@@ -1300,10 +1301,11 @@ def _lead(head: str) -> int:
     return words[cut].start() if 0 < cut < len(words) else 0
 
 
-def make_line(ref: Reference, raw: str, item_text: str, q: Qty | None) -> Line:
+def make_line(ref: Reference, raw: str, item_text: str, q: Qty | None, line_text: str = "") -> Line:
     item = resolve_item(ref, item_text)
     line = Line(
         raw=raw.strip(),
+        line_text=line_text,
         item=item_text.strip(),
         code=item.code,
         item_cands=item.cands,
@@ -1375,17 +1377,27 @@ _NEXT_PLACE = re.compile(rf"{_BETWEEN}(?:[A-Za-z]+-?)?(\d+)(?:{_BETWEEN}{_SEGMEN
 
 def _without_quantities(ref: Reference, text: str, qtys: list[Qty]) -> str:
     """품목 뒤에 단위 없이 적은 수량은 곳 토막이 아니다(#352). 같은 줄에서 같은 자릿수나 이웃한
-    수의 곳 번호로 이어지면 곳이다(「301, 302호」「9, 10층」)."""
+    수의 곳 번호로 이어지면 곳이다(「301, 302호」「9, 10층」「10,301, 302호」)."""
     done = 0
     for q in qtys:
         head = max(done, text.rfind("\n", 0, q.index) + 1)
         done = q.end
         if q.unit is not None or not find_aliases(ref, text[head : q.index]):
             continue
-        eol = text.find("\n", q.end)
-        if found := _NEXT_PLACE.match(text, q.end, len(text) if eol < 0 else eol):
-            a, b = re.sub(r"\D", "", text[q.index : q.end]), found[1]
-            if a and (len(a) == len(b) or abs(int(a) - int(b)) == 1):
+        number = text[q.index : q.end]
+        tails = re.findall(r",(\d{3})", number)
+        eol = text.find("\n", q.end)  # 쉼표 든 수의 끝 토막은 다음 줄의 호와도 이어 본다
+        if found := _NEXT_PLACE.match(text, q.end, len(text) if tails or eol < 0 else eol):
+            b = found[1]
+            if tails:
+                # 끝 토막은 쉼표로 붙인 첫 호일 수 있다(「10,301, 302호」, #355). 1,500 은 수량
+                a = tails[-1]
+                near = abs(int(a) - int(b)) == 1
+                place = a[0] != "0" and (near or (len(b) > 2 and not a.endswith("00")))
+            else:
+                a = re.sub(r"\D", "", number)
+                place = bool(a) and (len(a) == len(b) or abs(int(a) - int(b)) == 1)
+            if place:
                 continue
         text = text[: q.index] + "#" * (q.end - q.index) + text[q.end :]
     return text
@@ -1474,6 +1486,9 @@ def _dropped(ref: Reference, text: str) -> bool:
     )
 
 
+ITEM_TEXT_MAX = 500  # 주문 줄 `item_raw` 의 길이
+
+
 def build_lines(ref: Reference, text: str) -> list[Line]:
     lines = []
     # 점으로 적은 전화번호가 문장 나누기에 쪼개지지 않게 먼저 붙임표로 바꾼다.
@@ -1491,10 +1506,14 @@ def build_lines(ref: Reference, text: str) -> list[Line]:
         start = sep.end() if sep else end
     for lo, hi in spans:
         seg = body[lo:hi]
+        eol = src.find("\n", hi)
+        whole = src[src.rfind("\n", 0, lo) + 1 : eol if eol >= 0 else len(src)].strip()
+        if len(whole) > ITEM_TEXT_MAX:  # 앞에서 자르면 품목이 빠질 수 있어 조각만 남긴다
+            whole = ""
         qs = find_qtys(seg, ref)
         if not qs:
             if _other_item(ref, seg, []):
-                lines.append(make_line(ref, src[lo:hi], seg, None))
+                lines.append(make_line(ref, src[lo:hi], seg, None, whole))
             continue
         raw = src[lo + _lead(seg[: qs[0].index]) : hi].strip()
         prev, first, borrowed = 0, len(lines), False
@@ -1509,14 +1528,14 @@ def build_lines(ref: Reference, text: str) -> list[Line]:
                     item_text, borrowed = after, True
                 else:  # 흐린 말(「비료」)로 걸린 조각도 거래처·시간 말은 뺀다(#267)
                     item_text = _item_words(item_text)
-            lines.append(make_line(ref, raw, item_text, None if unsure else q))
+            lines.append(make_line(ref, raw, item_text, None if unsure else q, whole))
             prev = q.end
         # 마지막 수량 뒤에 남은 품목은 수량 빈 줄로 막는다(#321). 「10포 상토」처럼 뒤에서 가져온
         # 이름과, 이미 쓴 품목을 다시 말한 꼴은 빼고.
         tail = seg[qs[-1].end :]
         if not borrowed and _other_item(ref, tail, lines[first:]):
             words = _item_words(_ASKED.sub("", tail).strip())
-            lines.append(make_line(ref, raw, words, None))
+            lines.append(make_line(ref, raw, words, None, whole))
     return lines
 
 
@@ -1774,7 +1793,7 @@ def confirm(ref: Reference, draft: Draft, state: State, *, by: str = "한") -> C
                 source=source,
                 customer_name=cust.name,
                 customer_code=cust.code,
-                item_raw=line.raw,
+                item_raw=line.line_text or line.raw,
                 code=line.code,
                 qty=_n(_num(line.qty)),
                 unit=line.unit or "",

@@ -119,3 +119,14 @@ def test_동명_거래처는_카드_제목에_구분_값까지_보인다() -> No
 
     assert title("A") == "김철수 · 010-0000-0001"
     assert title("C") == "박말순"
+
+
+def test_품목_줄은_그_글_줄_전체를_들고_다닌다() -> None:
+    text = "본관, 상토 10포, 비료 5포 3층으로\n고토 2포"
+    lines = P.build_lines(ref(), text)
+    assert [line.line_text for line in lines] == [text.split("\n")[0]] * 2 + ["고토 2포"]
+
+
+def test_아주_긴_글_줄은_품목_조각만_남긴다() -> None:
+    (line,) = P.build_lines(ref(), "안녕하세요 " * 100 + ", 상토 10포")
+    assert line.line_text == "" and line.raw == "상토 10포"

@@ -258,6 +258,32 @@ def test_without_an_order_mapping_the_common_model_columns_are_used() -> None:
     assert [r[-1] for r in rows[1:]] == ["새 줄"]
 
 
+@pytest.mark.parametrize(
+    ("line", "qty"),
+    [
+        ("원예용 상토 13포 B101,B102호로", "13"),
+        ("석회고토 21포 본관, 별관 3층으로", "21"),
+        ("원예용 상토 10포 보내주세요", "10"),
+    ],
+)
+def test_the_whole_written_line_reaches_excel(line: str, qty: str) -> None:
+    who = seat("alpha")
+    with with_tenant(who.tenant):
+        reference.replace(json.loads(DATA.read_text()))
+    message = _paste(who, f"[박말순] [오전 9:00] {line}")
+    _confirm(
+        who, message, timedelta(seconds=20), **{"qty-0": qty, "unit-0": "포"}
+    )  # 두 곳이면 수량은 사람이 적는다
+
+    head, row = _download(who)  # 손으로 옮기는 엑셀
+    assert dict(zip(head, row, strict=True))["받은 품목 글"] == line
+    with with_tenant(who.tenant):  # 도우미가 쓰는 일감
+        job = Write.objects.select_related("job").get(message=message).job
+    assert job is not None
+    [written] = job.payload["lines"]
+    assert written["cells"]["item_raw"] == line
+
+
 def test_order_tab_without_an_id_column_gets_one_after_the_mapped_columns() -> None:
     """둘째 사용 예(사무용품): 주문 탭에 코드 열이 없고 코드가 숫자다."""
     admin = _filed(OFFICE_BOOK, OFFICE_MAP)
