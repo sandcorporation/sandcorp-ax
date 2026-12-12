@@ -604,6 +604,14 @@ def _version_line() -> str:
     return line
 
 
+def _recheck() -> list[str]:
+    """도우미가 못 쓰는 시트 이름 — 확인한 맞춤과, 맞춤이 없어 쓰기 일감이 기다리는 시트."""
+    if not Helper.objects.exists():
+        return []
+    broken = {*mapping.unusable_kinds(), *jobs.held_sheets()}
+    return [label for kind, label in KINDS.items() if kind in broken]
+
+
 def _render(
     request: HttpRequest,
     shown: list[Section],
@@ -619,9 +627,7 @@ def _render(
         | {
             "sections": shown,
             "saved": saved(),
-            "recheck": [KINDS[k] for k in mapping.unusable_kinds()]
-            if Helper.objects.exists()
-            else [],
+            "recheck": _recheck(),
             "errors": errors or [],
             "row_focus": any(r.focus for s in shown for r in s.rows),
             "roles": ColumnMap.Role.choices,

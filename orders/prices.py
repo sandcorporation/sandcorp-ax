@@ -13,8 +13,8 @@ from datetime import date
 
 from django.db import transaction
 
-from connector import jobs, snapshots, writes
-from connector.models import Job
+from connector import jobs, mapping, snapshots, writes
+from connector.models import Helper, Job
 from orders import flow, parser, reference, services
 from orders.models import OrderLine
 
@@ -24,6 +24,12 @@ _PENDING = (Job.Status.OPEN, Job.Status.LEASED, Job.Status.WRITING)
 
 class NotPriceable(ValueError):
     """단가 빈 줄 목록에 없는 id 이거나 엑셀에 같은 id 두 줄."""
+
+
+def no_price_column() -> bool:
+    """도우미가 쓸 「주문」 맞춤에 단가 열이 없다 — 넣어도 엑셀에 들어가지 않는다(#326)."""
+    fields = mapping.confirmed_fields(services.SHEET)
+    return fields is not None and "price" not in fields and Helper.objects.exists()
 
 
 @dataclass(frozen=True)
@@ -119,6 +125,8 @@ def items() -> list[Item]:
 
 @transaction.atomic
 def set_price(line_id: str, price: int) -> None:
+    if no_price_column():
+        raise NotPriceable(line_id)
     rows, sheet = services.ledger()
     row = next((r for r in rows if r.id == line_id and parser.needs_price(r)), None)
     if row is None:

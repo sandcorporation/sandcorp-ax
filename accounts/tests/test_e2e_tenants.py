@@ -100,3 +100,24 @@ def test_keyboard_change_address_and_suspend_at_390px(
     page.keyboard.press("Enter")
     expect(row).to_contain_text("사용 중")
     _no_side_scroll(page)
+
+
+def test_a_bad_address_name_takes_focus_below_the_list(
+    page: Page, live_server: LiveServer, ops_cookie: str
+) -> None:
+    for n in range(8):  # 목록이 길어 새 테넌트 칸이 화면 밖이다
+        members.create_tenant(
+            slug=f"farm{n}", name=f"농원{n}", admin_email=f"a{n}@example.test", by=None
+        )
+    _open(page, live_server, ops_cookie)
+    form = page.get_by_role("form", name="새 테넌트")
+    form.get_by_role("textbox", name="고객사 이름").fill("가람")
+    slug = form.get_by_role("textbox", name="주소 이름")
+    slug.fill("Garam 1")
+    form.get_by_role("checkbox", name="첫 관리자는 나").check()
+    slug.press("Enter")
+
+    expect(form.get_by_role("alert")).to_have_text("영문 소문자·숫자·하이픈(-)만 씁니다.")
+    expect(slug).to_be_focused()
+    expect(slug).to_be_in_viewport()
+    expect(slug).to_have_accessible_description("영문 소문자·숫자·하이픈(-)만 씁니다.")

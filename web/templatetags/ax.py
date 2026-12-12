@@ -64,6 +64,9 @@ def sc(bound: Any) -> SafeString:
     attrs = {"class": css}
     if bound.errors:
         attrs |= {"aria-invalid": "true", "aria-describedby": f"{bound.auto_id}-e"}
+        # 첫 오류 칸으로 초점(base.html `data-focus`) — 긴 화면에서도 오류가 보인다(#323)
+        if next(n for n in bound.form.fields if n in bound.form.errors) == bound.name:
+            attrs["data-focus"] = ""
     return mark_safe(str(bound.as_widget(attrs=attrs)))
 
 

@@ -433,10 +433,20 @@ class OrderFlow(flows.Flow):
         return write_lines(list(OrderLine.objects.filter(ref__in=list(ids)).order_by("ref")))
 
     def export(self, ids: Sequence[str]) -> bytes:
-        from orders import export, prices  # 두 모듈이 이 모듈을 부른다
+        from orders import export  # export·prices 가 이 모듈을 부른다
+
+        return export.build(ids, self._closable_prices())
+
+    def unpriced(self, ids: Sequence[str]) -> int:
+        from orders import export
+
+        return export.unpriced(ids, self._closable_prices())
+
+    def _closable_prices(self) -> dict[str, int]:
+        from orders import prices
 
         closable = [j for j in prices.pending_jobs() if j.status != Job.Status.WRITING]
-        return export.build(ids, prices.sending(closable))
+        return prices.sending(closable)
 
     def loose_writes(self) -> list[flows.LooseWrite]:
         from orders import prices

@@ -17,7 +17,8 @@ from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.errors import Conflict
 
 from connector import jobs, replies, snapshots
-from connector.models import Job, Snapshot, Write
+from connector.common_model import KINDS
+from connector.models import Helper, Job, Snapshot, Write
 from intake import flows
 from intake.card_hooks import card_changed
 from intake.config_flow import ConfigFlow
@@ -262,13 +263,18 @@ def _unwritten_prices(write: Write, missing: set[str]) -> str:
     return f" 못 쓴 단가: {', '.join(found)}." if found else ""
 
 
-def reason(write: Write) -> str:
+def reason(write: Write, held: set[str] | None = None) -> str:
     """쓰기 상태 줄·카드의 이유 한 줄."""
     result = write.job.result if write.job and isinstance(write.job.result, dict) else {}
     if write.status == W.FAILED:
         return str(result.get("error") or "도우미가 쓰지 못했습니다.")
     if write.status == W.WAITING:
-        return _WAIT.get(str(result.get("wait") or ""), "")
+        if waits := _WAIT.get(str(result.get("wait") or ""), ""):
+            return waits
+        sheet = write.job.payload.get("sheet") if write.job else None
+        if sheet in (jobs.held_sheets() if held is None else held) and Helper.objects.exists():
+            return f"「{KINDS[sheet]}」 탭 맞춤이 필요합니다"
+        return ""
     if write.status == W.MISMATCH:
         if result.get("duplicate"):
             return "엑셀에 겹친 줄이 있어 쓰지 않았습니다."

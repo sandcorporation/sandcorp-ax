@@ -60,6 +60,32 @@ def test_excel_row_shows_values_and_takes_a_price(two_tenants: tuple[Seat, Seat]
     assert "단가가 빈 주문이 없습니다." in a.client.get(a.url("prices/")).content.decode()
 
 
+def test_price_is_refused_when_the_helper_has_no_price_column(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    a, _ = two_tenants
+    unpriced = SheetMap(
+        tab=ORDERS.tab,
+        id_col="A",
+        columns={k: v for k, v in ORDERS.columns.items() if k != "price"},
+    )
+    bind(a.tenant, {"orders": unpriced})
+    _load(a)
+    excel = _excel()
+    helper = Helper(LocalServer(a.tenant), excel, {"orders": unpriced})
+    with use_clock(FixedClock(T0)):
+        helper.send_snapshots()
+        helper.tick()
+
+    r = a.client.post(a.url("prices/"), {"id": "XL1", "price": "12000"})
+    assert r.status_code == 409
+    page = r.content.decode()
+    assert "「주문」 탭에 단가 열을 맞춰야" in page
+    assert "settings/ledger-map/" in page and "단가 넣기</button>" not in page
+    with with_tenant(a.tenant):
+        assert not Job.objects.filter(kind=Job.Kind.WRITE).exists()
+
+
 def test_unwritten_order_gets_price_into_its_pending_write(two_tenants: tuple[Seat, Seat]) -> None:
     a, _ = two_tenants
     _load_orders(a)
