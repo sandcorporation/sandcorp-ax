@@ -1352,29 +1352,83 @@ _DAYS = tuple(
 # 곳(층·호)은 나눔표로 이어진 토막마다 한 곳이다(#350). 나눔표는 글자·숫자가 아닌 것 전부와 이음말,
 # 숫자 뒤의 띄어쓰기. 토막은 숫자(앞에 글자가 붙은 것 포함)나 「지하」.
 _SEGMENT = r"(?:지하[^\S\n]?\d+|(?:[A-Za-z]+-?|[^\W\d_ㆍᆞ]*)\d+|지하)"  # ㆍ 는 낱말 글자다
-_BETWEEN = r"(?:\s*(?:(?:[^\w\s#]|[ㆍᆞ])+|이?랑|이?나|하고|및|과|와|또는|또|그리고)\s*|(?<=\d)\s+)"
+_JOINERS = r"(?:(?:[^\w\s#]|[ㆍᆞ])+|이?랑|이?나|하고|및|과|와|또는|또|그리고)"
+_BETWEEN = rf"(?:\s*{_JOINERS}\s*|(?<=\d)\s+)"
 # 층·호는 토막 뒤에서 확인한다 — 조건으로 두면 긴 숫자 나열을 자리마다 다시 훑는다
 _PLACES = re.compile(rf"({_SEGMENT}(?:{_BETWEEN}{_SEGMENT})*)(\s?[층호])?")
 _WORD_BEFORE = re.compile(r"([^\W_]+)[^\S\n]*\Z")
+# 층·호 앞에 쉼표·이음말로 이은 이름 둘(「본관, 별관 3층」). 조사는 두 글자 뒤에서만 — 「사과」를 가르지 않게
+_NAME_PAIR = re.compile(
+    r"(?:([^\W_]+)\s*(?:[,·・ㆍ/&、，]|및|또는)\s*|([^\W\d_]{2,}?)(?:이?랑|하고|과|와)\s+)"
+    r"([^\W_]+)[^\S\n]*\Z"
+)
+# 두 층·호 사이에 낱말이 있고 문장 끝·부탁 말이 없으면 늘어놓은 두 곳이다(#352)
+_WORD = re.compile(r"[^\W\d_]{2}|[A-Za-z]")
+_STOP = re.compile(
+    r"[.!?]|(?:요|다|죠|까|줘)(?![가-힣])|(?<![가-힣])(?:부탁|보내|주세|배송|배달|감사)"
+)
+# 그 자체가 곳인 낱말 — 이름이 아니다(「본관, 3층 302호」)
+_A_PLACE = re.compile(rf"(?:[A-Za-z]*\d+|지하)[층호]{_TAIL.pattern}")
+# 수 뒤에 같은 줄로 이어진 곳 번호
+_NEXT_PLACE = re.compile(rf"{_BETWEEN}(?:[A-Za-z]+-?)?(\d+)(?:{_BETWEEN}{_SEGMENT})*\s?[층호]")
+
+
+def _without_quantities(ref: Reference, text: str, qtys: list[Qty]) -> str:
+    """품목 뒤에 단위 없이 적은 수량은 곳 토막이 아니다(#352). 같은 줄에서 같은 자릿수나 이웃한
+    수의 곳 번호로 이어지면 곳이다(「301, 302호」「9, 10층」)."""
+    done = 0
+    for q in qtys:
+        head = max(done, text.rfind("\n", 0, q.index) + 1)
+        done = q.end
+        if q.unit is not None or not find_aliases(ref, text[head : q.index]):
+            continue
+        eol = text.find("\n", q.end)
+        if found := _NEXT_PLACE.match(text, q.end, len(text) if eol < 0 else eol):
+            a, b = re.sub(r"\D", "", text[q.index : q.end]), found[1]
+            if a and (len(a) == len(b) or abs(int(a) - int(b)) == 1):
+                continue
+        text = text[: q.index] + "#" * (q.end - q.index) + text[q.end :]
+    return text
 
 
 def _two_places(ref: Reference, text: str) -> bool:
-    """「301,302호」「본관 3층, 별관 3층」 — 곳 이름(바로 앞 낱말까지)이 다른 곳이 둘 이상인가."""
+    """「301,302호」「본관 3층, 별관 3층」「3층 회의실, 3층 휴게실」 — 곳이 둘 이상인가."""
     units = "|".join(map(re.escape, {*_WRITTEN, *_LATIN, *_UNITS.split("|"), *ref.units}))
     times = "|".join(w for w in _NOT_COUNT if w not in ("층", "호"))
     amount = re.compile(rf"(?i)\d+\s?(?:{units}|{times})?{_TAIL.pattern}")  # 곳 이름이 아닌 앞 낱말
+
+    qtys = find_qtys(text, ref)
+
+    def name(pair: re.Match[str], group: int) -> bool:
+        word, start = pair[group], pair.start(group)
+        if any(start < q.end and q.index < pair.end(group) for q in qtys):  # 「열 포」의 「포」
+            return False
+        other = amount.fullmatch(word) or _SPEECH.fullmatch(word) or _STOP.search(word)
+        return not (other or _A_PLACE.fullmatch(word) or find_aliases(ref, word))
+
+    places = _without_quantities(ref, text, qtys)
     found: dict[str, set[str]] = {"층": set(), "호": set()}
-    for m in _PLACES.finditer(text):
+    last: dict[str, int] = {}  # 층·호마다 앞 것이 끝난 자리
+    for m in _PLACES.finditer(places):
         if not m[2]:
             continue
-        before = _WORD_BEFORE.search(text, 0, m.start())
+        unit, start = m[2][-1], m.start()
+        if unit in last:
+            between = text[last[unit] : start]
+            counted = any(last[unit] <= q.index < start for q in qtys)
+            if _WORD.search(between) and not _STOP.search(between) and not counted:
+                return True
+        last[unit] = m.end()
+        near = max(0, start - 30)
+        pair = _NAME_PAIR.search(places, near, start)
+        if pair and name(pair, 1 if pair[1] else 2) and name(pair, 3):
+            return True
+        before = _WORD_BEFORE.search(places, near, start)
         word = before[1] if before else ""
         if amount.fullmatch(word) or find_aliases(ref, word):
             word = ""
-        found[m[2][-1]].update(
-            "".join((word + s).split()).upper() for s in re.findall(_SEGMENT, m[1])
-        )
-    return any(len(places) > 1 for places in found.values())
+        found[unit].update("".join((word + s).split()).upper() for s in re.findall(_SEGMENT, m[1]))
+    return any(len(spots) > 1 for spots in found.values())
 
 
 def _repeats(ref: Reference, text: str) -> bool:
