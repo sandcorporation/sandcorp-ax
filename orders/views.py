@@ -15,7 +15,7 @@ from sandcorp_kit.core.clock import now
 from accounts.access import member_page
 from connector import snapshots
 from connector.models import Snapshot
-from intake import flows, korean, shell
+from intake import card_hooks, flows, korean, shell
 from intake import views as intake_views
 from intake.models import Message, Printout
 from orders import customers, dispatch, ledger_writes
@@ -58,6 +58,14 @@ def customer(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
             return refuse(customers.Form({"code": result.reason}, posted=posted), 409)
         status = 403 if result.refusal == Refusal.FORBIDDEN else 409
         return refuse(customers.Form(head=result.reason, posted=posted), status)
+
+    # 화면의 주문 칸도 함께 왔다(ax.js) — 거래처를 맞추기 전에 남긴다(#378)
+    if "kind" in request.POST:
+        with transaction.atomic():
+            locked = Message.objects.select_for_update().get(pk=message.pk)
+            if locked.state in Message.OPEN:
+                flow.rework(locked, request.POST, "keep")
+                card_hooks.card_changed(locked)
 
     step = request.POST.get("step", "")
     unmapped = customers.unmapped_fields()  # 화면에 칸이 없는 것은 초안 값을 그대로 둔다

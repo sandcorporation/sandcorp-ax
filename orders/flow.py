@@ -357,12 +357,13 @@ class OrderFlow(flows.Flow):
         return f"{sender} · {body}" if sender else body
 
     def rework(self, message: Message, post: QueryDict, action: str) -> bool:
-        """「줄 더하기」: 지금 고친 값(뺀 줄 포함)을 남기고 빈 줄 하나를 더한다."""
-        if action != "add_line":
+        """지금 고친 값(뺀 줄 포함)을 초안에 남긴다. 「줄 더하기」(`add_line`)면
+        빈 줄 하나를 더하고, 거래처 단추(`keep`)는 남기기만 한다."""
+        if action not in ("add_line", "keep"):
             return False
         change = edits(post)
         draft = services.apply_edits(services.current_draft(message), change)
-        if len(draft.lines) < MAX_LINES:
+        if action == "add_line" and len(draft.lines) < MAX_LINES:
             draft.lines.append(parser.Line())
         hints = message.ai.get("lines") if isinstance(message.ai, dict) else None
         if (
