@@ -18,7 +18,7 @@ defer 스크립트(ax.js)는 이동마다 다시 확인해 늦게 돌아 그 사
 이미 초점이 옮겨졌으면 건드리지 않는다.{% endcomment %}<script>
 (() => {
   // action 없는 폼은 지금 주소를 조각(#main)까지 보내, 다시 그린 화면에서 브라우저가 그 조각으로 초점을 옮겨
-  // 결과·오류를 덮는다(#361). 칸 이름 action 이 form.action 을 가려 속성으로 적는다.
+  // 결과·오류를 덮는다(이슈 361). 칸 이름 action 이 form.action 을 가려 속성으로 적는다.
   for (const form of document.querySelectorAll("form:not([action])")) form.setAttribute("action", location.href.split("#")[0]);
   if (document.activeElement && document.activeElement !== document.body) return;
   const spot = document.querySelector("[data-focus]");
