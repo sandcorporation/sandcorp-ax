@@ -106,7 +106,7 @@ textarea.sc-input{min-height:4.5rem;resize:vertical;line-height:1.5}
 .ax-ok-hint:empty{display:none}
 .ax-kbd{display:none}
 @media (pointer:fine){form:has(input:focus) .ax-kbd{display:inline}}
-/* 단추 흐름 밖의 배지 — 초점에 따라 켜지고 꺼져도 단추 줄이 밀리지 않는다(#299). */
+/* 단추 흐름 밖의 배지 — 초점에 따라 켜지고 꺼져도 단추 줄이 밀리지 않는다(이슈 299). */
 .ax-actions .sc-btn:has(.ax-kbd){position:relative}
 .ax-kbd{position:absolute;top:-0.5rem;right:-0.25rem;pointer-events:none;background:var(--color-canvas);color:var(--color-ink);font-family:var(--font-mono);font-size:0.6875rem;font-weight:500;padding:0 5px;border:1px solid currentColor;border-radius:var(--radius);line-height:1.5;opacity:0.75}
 
@@ -155,7 +155,7 @@ textarea.sc-input{min-height:4.5rem;resize:vertical;line-height:1.5}
 .ax-solo .sc-panel{width:100%;max-width:480px}
 .ax-empty{padding:var(--space-7) var(--space-4);text-align:center;border-top:1px solid var(--color-line-strong);border-bottom:1px solid var(--color-line)}
 .ax-empty p{margin-top:6px;color:var(--color-muted)}
-/* 알림은 위에 붙는다 — 바닥의 단추 줄·아래 탭과 겹치지 않는다(#300). */
+/* 알림은 위에 붙는다 — 바닥의 단추 줄·아래 탭과 겹치지 않는다(이슈 300). */
 .ax-toast{position:sticky;top:var(--space-2);bottom:auto;margin:0;flex-wrap:nowrap;justify-content:flex-start;border:1px solid var(--color-line-strong);border-radius:var(--radius)}
 .ax-toast .sc-savebar-text{flex:1;min-width:0}
 
@@ -422,7 +422,7 @@ a.sc-chip.ax-seg-opt{text-decoration:none}
 .ax-rows li.ax-rule--danger::after{background:var(--color-danger)}
 .ax-detail .ax-actions{position:sticky;bottom:0;z-index:2;margin-top:auto;padding-bottom:var(--space-3);background:var(--color-canvas)}
 .ax-actions .ax-push{border-color:var(--color-danger)}
-/* 초점으로 스크롤되는 자리가 붙박이 알림·단추 줄·아래 탭 뒤에 깔리지 않게(#301). 화면마다 두지 않는다. */
+/* 초점으로 스크롤되는 자리가 붙박이 알림·단추 줄·아래 탭 뒤에 깔리지 않게(이슈 301). 화면마다 두지 않는다. */
 :root{--stick-actions:0px;--stick-tabs:0px}
 :root:has(.ax-detail .ax-actions){--stick-actions:7rem}
 html{scroll-padding-bottom:calc(var(--stick-actions) + var(--stick-tabs))}
