@@ -1400,14 +1400,24 @@ def _without_quantities(ref: Reference, text: str, qtys: list[Qty]) -> str:
     return text
 
 
+def _has_unit(ref: Reference, q: Qty, rest: str) -> bool:
+    """「1,250자루」「1,250kg」「1,250포 반」 — 해석기가 아는 단위를 적었다(#364). 「10,301 그리고」처럼
+    단위 칸에 든 뒤 낱말은 아니다. 영문 한 글자는 곳 이름(「M동」)일 수 있어 뒤 말까지 본다."""
+    if q.unit is None:
+        return False
+    unit = _HALF.sub("", q.unit)
+    latin = unit.casefold() in _LATIN and _follows(ref, rest)
+    return q.listed or unit in _WRITTEN or latin
+
+
 def _joined(ref: Reference, text: str) -> bool:
     """「10,301」 — 수량 10 과 301호를 쉼표로 붙여 적은 것일 수 있다. 뒤따르는 글의 꼴은 끝이
     없어 수만 본다(#360): 단위 없는 쉼표 수는 끝 토막이 둥글어야(000·050·500) 수량이다."""
     for q in find_qtys(text, ref):
         tails = re.findall(r",(\d{3})", text[q.index : q.end])
-        bare = q.unit is None or not q.listed  # 「10,301 그리고」처럼 뒤 낱말이 단위 칸에 든다
-        if bare and tails and tails[-1][0] != "0" and not tails[-1].endswith("00"):
-            return True
+        if tails and tails[-1][0] != "0" and not tails[-1].endswith("00"):
+            if not _has_unit(ref, q, text[q.end :]):
+                return True
     return False
 
 

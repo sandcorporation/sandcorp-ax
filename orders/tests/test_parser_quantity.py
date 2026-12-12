@@ -257,6 +257,21 @@ CASES = [
     ("agri", "상토 10,301", ANY, BLOCKED),
     ("agri", "상토 1,500, 302호로", [("S1", 1500, "포")], OK),
     ("agri", "상토 10,301포", [("S1", 10301, "포")], OK),
+    # 해석기가 아는 단위를 적은 쉼표 수는 단위 없는 수가 아니다(#364)
+    ("office", "볼펜 1,250자루", [("B1", 1250, "자루")], BLOCKED),
+    ("office", "볼펜 1,250자루\n복사지 10박스", [("B1", 1250, "자루"), ("P1", 10, "박스")], BLOCKED),
+    ("office", "복사지 1,250권", [("P1", 1250, "권")], BLOCKED),
+    ("agri", "상토 1,250kg", [("S1", 1250, "kg")], BLOCKED),
+    ("agri", "상토 1,250 KG", [("S1", 1250, "KG")], BLOCKED),
+    ("office", "볼펜 1,250다스", [("B1", 1250, "다스")], BLOCKED),
+    ("office", "볼펜 1,250세트", [("B1", 1250, "세트")], BLOCKED),
+    ("office", "볼펜 1,250pcs", [("B1", 1250, "pcs")], BLOCKED),
+    ("office", "볼펜 1,250개", [("B1", 1250, "개")], BLOCKED),
+    ("office", "볼펜 1,200자루", [("B1", 1200, "자루")], BLOCKED),
+    ("office", "생수 1,250병", [("W1", 1250, "병")], OK),
+    ("agri", "상토 1,250포 반", [("S1", 1250, "포 반")], BLOCKED),
+    ("agri", "상토 10,301 그리고 302호", [("S1", None, None)], BLOCKED),
+    ("agri", "상토 10,301 M동 302호", [("S1", None, None)], BLOCKED),
     ("office", "볼펜 1,000 302호", [("B1", 1000, "EA")], OK),
     ("agri", "상토 1,500 302호", [("S1", 1500, "포")], OK),
     ("agri", "상토 1,000, 302호로", [("S1", 1000, "포")], OK),
@@ -354,3 +369,20 @@ def test_half_is_added_not_multiplied_so_it_is_not_remembered(remembered: str) -
         for memory in (state.unit_memory, old):
             (line,) = parse(text, memory).lines
             assert P.unit_issue(ref, line, line.code), (text, line.qty, line.unit)
+
+
+def test_a_remembered_unit_fills_a_comma_quantity() -> None:
+    ref = P.reference_from_dict(
+        {"products": PRICE_LISTS["office"], "customers": [{"code": "C1", "name": "가나상회"}]}
+    )
+
+    def parse(memory: dict[str, P.UnitMemo]) -> P.Draft:
+        return P.parse(
+            ref, "볼펜 1,250자루", sender="가나상회", at="2026-04-25 09:00", unit_memory=memory
+        )
+
+    first = parse({})
+    first.lines[0].qty, first.lines[0].unit = 1250, "EA"  # 사람이 「자루 = EA」로 정한다
+    learned = P.confirm(ref, first, P.State(ledger=[])).state.unit_memory
+    line = parse(learned).lines[0]
+    assert (line.qty, line.unit) == (1250, "EA")
