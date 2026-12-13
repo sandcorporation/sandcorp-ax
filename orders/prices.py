@@ -7,12 +7,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import date
 
 from django.db import transaction
 
-from connector import jobs, snapshots
-from connector.models import Job
+from connector import jobs, mapping, snapshots, writes
+from connector.models import Helper, Job
 from orders import flow, parser, reference, services
 from orders.models import OrderLine
 
@@ -24,6 +26,12 @@ class NotPriceable(ValueError):
     """단가 빈 줄 목록에 없는 id 이거나 엑셀에 같은 id 두 줄."""
 
 
+def no_price_column() -> bool:
+    """도우미가 쓸 「주문」 맞춤에 단가 열이 없다 — 넣어도 엑셀에 들어가지 않는다(#326)."""
+    fields = mapping.confirmed_fields(services.SHEET)
+    return fields is not None and "price" not in fields and Helper.objects.exists()
+
+
 @dataclass(frozen=True)
 class Item:
     id: str
@@ -32,20 +40,32 @@ class Item:
     qty: str
     sending: int | None  # 엑셀로 보내는 중인 단가
     origin: str
+    list_price: int | None  # 단가표의 참고 단가
+    typed: int | None  # 전에 넣었지만 엑셀에는 없는 단가 — 다시 물을 때 채워 둔다(#332)
 
 
-def origin(row: parser.Row) -> str:
-    when = f"{parser.md(row.at[:10])} {row.at[11:16]}".strip() if row.at else ""
-    when = when or (parser.md(row.received_at) if row.received_at else "")
-    by = f"입력 {row.by}" if row.by else ""
-    return " · ".join(x for x in (when, row.source, by) if x)
-
-
-def sending() -> dict[str, int]:
-    """엑셀에 아직 안 쓴 단가 일감: 줄 id → 단가."""
-    out: dict[str, int] = {}
+def pending_jobs() -> list[Job]:
+    """엑셀에 아직 안 쓴 단가 일감, 만든 차례."""
     pending = Job.objects.filter(kind=Job.Kind.WRITE, status__in=_PENDING)
-    for job in pending.filter(payload__purpose=PURPOSE).order_by("created_at"):
+    return list(pending.filter(payload__purpose=PURPOSE).order_by("created_at"))
+
+
+def closed_by_hand(day: date) -> list[Job]:
+    """그날 사람이 「직접 넣음」으로 닫은 단가 일감."""
+    closed = Job.objects.filter(
+        kind=Job.Kind.WRITE,
+        status=Job.Status.CLOSED,
+        payload__purpose=PURPOSE,
+        result__manual=True,
+        done_at__date=day,
+    )
+    return list(closed.order_by("done_at"))
+
+
+def sending(jobs_: Sequence[Job] | None = None) -> dict[str, int]:
+    """단가 일감이 싣고 있는 줄 id → 단가. `jobs_` 가 없으면 아직 안 쓴 것 모두."""
+    out: dict[str, int] = {}
+    for job in pending_jobs() if jobs_ is None else jobs_:
         for line in job.payload.get("lines", []):
             out[line["id"]] = int(line["cells"]["price"])
     return out
@@ -84,7 +104,14 @@ def unwritten() -> list[Unwritten]:
 def items() -> list[Item]:
     ref = reference.current()
     sent = sending()
-    rows = [r for r in services.ledger_rows() if parser.needs_price(r) or r.id in sent]
+    typed = writes.hand_priced(services.SHEET)  # 손으로 넣은 단가 — 다음 사본까지 다시 묻지 않는다
+    rows = [
+        r
+        for r in services.ledger_rows()
+        if r.id in sent or (parser.needs_price(r) and r.id not in typed)
+    ]
+    refs = [r.id for r in rows]
+    typed_before = dict(OrderLine.objects.filter(ref__in=refs).values_list("ref", "price"))
     return [
         Item(
             id=r.id,
@@ -92,7 +119,9 @@ def items() -> list[Item]:
             item=parser.row_item_label(ref, r),
             qty=f"{parser.number(r.qty)}{r.unit or ''}",
             sending=sent.get(r.id),
-            origin=origin(r),
+            origin=parser.row_origin(r),
+            list_price=product.price if (product := ref.product(r.code)) else None,
+            typed=None if r.id in sent else typed_before.get(r.id),
         )
         for r in rows
     ]
@@ -100,6 +129,8 @@ def items() -> list[Item]:
 
 @transaction.atomic
 def set_price(line_id: str, price: int) -> None:
+    if no_price_column():
+        raise NotPriceable(line_id)
     rows, sheet = services.ledger()
     row = next((r for r in rows if r.id == line_id and parser.needs_price(r)), None)
     if row is None:
@@ -131,12 +162,23 @@ def _what(row: parser.Row) -> str:
     return f"{customer} · {item} {parser.number(row.qty)}{row.unit or ''}"
 
 
+def _drops_price(job: Job) -> bool:
+    """일감이 실은 옛 맞춤엔 단가 열이 없고 지금 맞춤엔 있다."""
+    carried = job.payload.get("map")
+    current = mapping.helper_sheets().get(services.SHEET)
+    if not carried or not current:
+        return False
+    return "price" not in carried["columns"] and "price" in current["columns"]
+
+
 def _refresh_open_writes(line: OrderLine) -> bool:
     """아직 집히지 않은 쓰기 일감이 이 줄을 싣고 있으면 새 단가로 싣는다. 실었으면 True."""
     carried = False
     for job in Job.objects.select_for_update().filter(kind=Job.Kind.WRITE, status=Job.Status.OPEN):
         lines = job.payload.get("lines", [])
         if job.payload.get("purpose") == PURPOSE or not any(x["id"] == line.ref for x in lines):
+            continue
+        if _drops_price(job):  # 합치면 단가만 빠진 채 완료된다 — 뒤에 단가 일감을 따로(#332)
             continue
         (fresh,) = flow.write_lines([line])  # 「있는 줄만」 규칙도 flow 한 곳에서
         job.payload["lines"] = [

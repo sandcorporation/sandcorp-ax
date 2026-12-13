@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Iterable, Mapping
-from datetime import datetime
+from datetime import datetime, timedelta
 from statistics import median
 from typing import Any, cast
 
@@ -21,6 +23,54 @@ from intake.models import Handoff, LedgerEntry, Message, Paste
 
 class AlreadyDecided(Exception):
     pass
+
+
+RESENT_WITHIN = timedelta(minutes=1)
+"""같은 사람이 같은 값을 이 안에 다시 보내면 두 번 누른 것으로 본다(#395)."""
+
+
+def sent_mark(message_id: str, post: QueryDict) -> str:
+    """그 건에 보낸 폼 값의 지문 — 원장 줄 `data["sent"]` 에 남긴다."""
+    values = sorted((k, v) for k, v in post.lists() if k != "csrfmiddlewaretoken")
+    text = json.dumps([message_id, values], ensure_ascii=False)
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def sent_before(action: str, by: AbstractBaseUser, mark: str) -> LedgerEntry | None:
+    """방금 이 사람이 같은 폼으로 남긴 원장 줄."""
+    return LedgerEntry.objects.filter(
+        action=action, actor_id=by.pk, at__gte=now() - RESENT_WITHIN, data__sent=mark
+    ).first()
+
+
+def mark_sent(action: str, by: AbstractBaseUser, extra: dict[str, str], **where: Any) -> None:
+    """방금 남긴 원장 줄(`where` 의 것 중 마지막)에 보낸 폼의 지문을 적는다."""
+    entry = (
+        LedgerEntry.objects.filter(action=action, actor_id=by.pk, **where)
+        .order_by("-at", "-pk")
+        .first()
+    )
+    if entry is not None:
+        entry.data = {**entry.data, **extra}
+        entry.save(update_fields=["data"])
+
+
+_DECISIONS = {
+    "confirm": (Message.State.CONFIRMED, LedgerEntry.Action.CONFIRMED),
+    "hold": (Message.State.HELD, LedgerEntry.Action.HELD),
+    "skip": (Message.State.SKIPPED, LedgerEntry.Action.SKIPPED),
+}
+
+
+def resent(message_id: str, action: str, post: QueryDict, by: AbstractBaseUser) -> bool:
+    """방금 이 사람이 같은 값으로 정한 건인가 — 그러면 첫 요청의 결과를 알린다(#395)."""
+    if action not in _DECISIONS:
+        return False
+    state, done = _DECISIONS[action]
+    return (
+        Message.objects.filter(pk=message_id, state=state).exists()
+        and sent_before(done, by, sent_mark(message_id, post)) is not None
+    )
 
 
 @transaction.atomic
@@ -54,6 +104,28 @@ def receive_paste(
     return paste
 
 
+def check_card(message: Message, post: QueryDict) -> None:
+    """카드 폼이 초안을 바꾸기 전에 지나는 한 자리(건을 잠근 채 부른다). 정한 건이면
+    `AlreadyDecided`, 폼이 본 초안이 지금과 다르면 `flows.Stale`. 판을 싣지 않는 폼(Slack 확인은
+    지금 초안에서 만든다)은 견주지 않는다."""
+    if message.state not in Message.OPEN:
+        raise AlreadyDecided(message.state)
+    seen = post.get("draft-version")
+    if seen and seen != flows.version(message):
+        raise flows.Stale
+
+
+@transaction.atomic
+def rework(message_id: str, post: QueryDict, action: str) -> bool:
+    """확인 말고 초안만 고치는 카드 폼(줄 더하기·거래처 단추). 흐름이 맡지 않으면 False."""
+    message = Message.objects.select_for_update().get(pk=message_id)
+    check_card(message, post)
+    if not flows.of(message).rework(message, post, action):
+        return False
+    card_changed(message)
+    return True
+
+
 @transaction.atomic
 def confirm(
     message_id: str, post: QueryDict, by: AbstractBaseUser, *, via: str = "web"
@@ -63,8 +135,7 @@ def confirm(
     엑셀 쓰기 일감·카드 갱신까지 함께 하려면 `intake.confirming.confirm` 을 쓴다.
     """
     message = Message.objects.select_for_update().select_related("paste").get(pk=message_id)
-    if message.state not in Message.OPEN:
-        raise AlreadyDecided(message.state)
+    check_card(message, post)
     result = flows.of(message).confirm(message, post, by)
     message.state, message.decided_at, message.decided_by_id = (
         Message.State.CONFIRMED,
@@ -89,6 +160,7 @@ def confirm(
             "done": result.done,
             "handoffs": [{"to": h.to, "reason": h.reason} for h in result.handoffs],
             "via": via,
+            "sent": sent_mark(message_id, post),
         },
     )
     return result
@@ -101,6 +173,7 @@ def _step(
     from_: tuple[str, ...],
     to: str,
     action: str,
+    post: QueryDict | None = None,
 ) -> None:
     if to == Message.State.SKIPPED:  # 버리기도 확인과 같은 차례(흐름의 제안 → 건)로 잠근다
         peek = Message.objects.select_related("paste").get(pk=message_id)
@@ -113,7 +186,11 @@ def _step(
     message.decided_at, message.decided_by_id = (now(), by.pk) if decided else (None, None)
     message.save(update_fields=["state", "decided_at", "decided_by"])
     LedgerEntry.objects.create(
-        action=action, actor_id=by.pk, paste_id=message.paste_id, message=message
+        action=action,
+        actor_id=by.pk,
+        paste_id=message.paste_id,
+        message=message,
+        data={} if post is None else {"sent": sent_mark(message_id, post)},
     )
     if decided:
         _close_held(message, by)
@@ -130,14 +207,16 @@ def _close_held(message: Message, by: AbstractBaseUser) -> None:
 
 
 @transaction.atomic
-def skip(message_id: str, by: AbstractBaseUser) -> None:
-    """버림 — 확인할 건에서 빠지고 묶음의 「버림 n」에서 되살릴 수 있다."""
+def skip(message_id: str, by: AbstractBaseUser, post: QueryDict | None = None) -> None:
+    """버림 — 확인할 건에서 빠지고 묶음의 「버림 n」에서 되살릴 수 있다. 버리는 건의 고친 값은
+    남기지 않으므로 폼의 판도 견주지 않는다."""
     _step(
         message_id,
         by,
         from_=Message.OPEN,
         to=Message.State.SKIPPED,
         action=LedgerEntry.Action.SKIPPED,
+        post=post,
     )
 
 
@@ -154,14 +233,21 @@ def drop(message_id: str, by: AbstractBaseUser) -> None:
 
 
 @transaction.atomic
-def hold(message_id: str, by: AbstractBaseUser) -> None:
-    """보류 — 확인할 건에 남아 나중에 확인한다."""
+def hold(message_id: str, by: AbstractBaseUser, post: QueryDict | None = None) -> None:
+    """보류 — 확인할 건에 남아 나중에 확인한다. 카드 폼이 오면 확인과 같은 규칙으로 판을 견주고
+    고친 값을 초안에 남긴다(#394)."""
+    if post is not None and "draft-version" in post:
+        state = Message.objects.select_for_update().get(pk=message_id).state
+        if state != Message.State.PENDING:  # `check_card` 는 보류한 건의 카드를 받는다
+            raise AlreadyDecided(state)
+        rework(message_id, post, "keep")
     _step(
         message_id,
         by,
         from_=(Message.State.PENDING,),
         to=Message.State.HELD,
         action=LedgerEntry.Action.HELD,
+        post=post,
     )
     message = Message.objects.select_related("paste").get(pk=message_id)
     flow = flows.of(message)

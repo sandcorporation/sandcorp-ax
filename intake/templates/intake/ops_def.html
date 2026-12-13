@@ -6,7 +6,7 @@
 <div class="ax-cols">
 <section class="sc-panel" aria-labelledby="df-h">
 <div class="sc-panel-section"><h2 class="sc-panel-title" id="df-h">{% if editing %}{{ editing.name }} 정의 고치기{% else %}새 업무{% endif %}</h2></div>
-<form method="post" novalidate>
+<form method="post" autocomplete="off" novalidate>
 {% csrf_token %}
 <button type="submit" name="action" value="save" class="sc-visually-hidden" tabindex="-1" aria-hidden="true">저장</button>
 {% if errors %}<div class="sc-panel-section"><div role="alert" class="sc-alert sc-alert--error ax-alert" tabindex="-1" autofocus>{% include "web/_icon.html" with name="warn" %}<div><strong>고칠 칸 {{ errors|length }}개</strong><ul class="ax-errs">{% for label, href in error_links %}<li><a class="ax-link" href="#{{ href }}">{{ label }}</a></li>{% endfor %}</ul></div></div></div>{% endif %}

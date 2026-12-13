@@ -74,7 +74,7 @@ def do_claim(data: dict[str, Any]) -> dict[str, Any]:
 
 
 def do_map() -> dict[str, Any]:
-    return {"version": mapping.version(), "sheets": mapping.sheets()}
+    return {"version": mapping.version(), "sheets": mapping.helper_sheets()}
 
 
 def do_begin(job_id: str, data: dict[str, Any]) -> dict[str, Any]:

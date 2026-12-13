@@ -13,9 +13,13 @@ from typing import Any
 
 from django.contrib.auth.base_user import AbstractBaseUser
 from django.http import HttpRequest, QueryDict
+from django.utils import timezone
+from sandcorp_kit.core.clock import now
 
 from axhelper.loop import norm
 from connector import snapshots, writes
+from connector.cells import uncomma
+from connector.models import Job
 from intake import flows, shell
 from intake.models import Message
 from orders import ai, customers, dispatch, ledger_writes, parser, reference, services
@@ -39,11 +43,16 @@ class Answer:
     round: str
 
 
+QTY_LIMIT = 999_999_999  # `OrderLine.qty`(12,3)에 담기는 크기
+
+
 def _number(raw: str) -> parser.Number | None:
-    try:
-        return parser.number(raw) if raw.strip() else None
-    except ValueError:
+    """수량 칸 글 → 수. 비었거나 수가 아니거나 장부에 담기지 않으면 빈 수량(#397)."""
+    text = raw.strip()
+    if not text:
         return None
+    value = parser.number(uncomma(text))  # 못 읽는 글은 NaN
+    return value if abs(value) < QTY_LIMIT else None  # NaN 은 어떤 비교도 거짓이다
 
 
 MAX_LINES = 20
@@ -53,6 +62,8 @@ def edits(post: QueryDict) -> services.Edits:
     """확인할 건에서 사람이 고른·고친 값. 「이 줄 빼기」를 고른 줄은 뺀다."""
     kind = post.get("kind", "other")
     count = min(int(post.get("lines", "0") or 0), MAX_LINES)
+    # 폼의 i 번째 줄이 저장한 초안의 몇 번째 줄인가 — 막힌 화면은 뺀 줄 없이 다시 그려 어긋난다
+    at = [int(v) if (v := str(post.get(f"at-{i}", ""))).isdecimal() else i for i in range(count)]
     return services.Edits(
         kind=kind if kind in parser.KIND_LABEL else "other",  # type: ignore[arg-type]
         customer=post.get("customer_other") or post.get("customer") or None,
@@ -61,7 +72,7 @@ def edits(post: QueryDict) -> services.Edits:
                 code=post.get(f"code-{i}") or None,
                 qty=_number(str(post.get(f"qty-{i}", ""))),
                 unit=str(post.get(f"unit-{i}", "")).strip() or None,
-                at=i,
+                at=at[i],
             )
             for i in range(count)
             if not post.get(f"drop-{i}")
@@ -69,9 +80,29 @@ def edits(post: QueryDict) -> services.Edits:
         delivery_date=str(post.get("delivery_date", "")),
         note=str(post.get("note", "")).strip(),
         selected_links=post.getlist("link"),
-        dup_ok={i: post.getlist(f"dup-{i}") for i in range(count)},
+        dup_ok={at[i]: post.getlist(f"dup-{i}") for i in range(count)},
         lines_posted=count > 0,
+        dropped=tuple(at[i] for i in range(count) if post.get(f"drop-{i}")),
     )
+
+
+def card_edits(message: Message, post: QueryDict) -> services.Edits:
+    """카드 폼의 `edits` — 모든 카드 단추가 거래처 칸을 여기서 읽는다(#398).
+
+    거래처 칸이 안 왔거나(거래처를 기다리는 화면은 칸이 없다), 화면을 연 뒤 거래처만 맞춰졌고
+    (`draft-customer`) 사람이 그 칸을 건드리지 않았으면 지금 거래처에 나머지를 얹는다(#385).
+    그 밖의 빈 칸은 사람이 비운 것이다."""
+    change = edits(post)
+    seen = post.get("draft-customer")
+    now = message.customer_code
+    sent = "customer" in post or "customer_other" in post
+    if sent and (seen is None or seen == now or (change.customer or "") != seen):
+        return change
+    change = replace(change, customer=now or None)
+    if seen is None or seen == now:
+        return change
+    shown = {x["id"] for x in message.draft.get("links", [])}  # 옛 거래처의 주문은 잇지 않는다
+    return replace(change, selected_links=[x for x in change.selected_links if x in shown])
 
 
 def _md(ymd: str) -> str:
@@ -80,7 +111,8 @@ def _md(ymd: str) -> str:
 
 def cells(line: OrderLine) -> dict[str, Any]:
     """엑셀 주문장부 한 줄의 칸들(서버 칸 이름 → 값). 도우미 설정이 칸 이름을 열에 잇는다."""
-    qty = line.qty.normalize() if isinstance(line.qty, Decimal) else line.qty
+    # `str(normalize())` 는 끝이 0 인 수를 지수 꼴(20 → 2E+1)로 적는다.
+    qty = format(line.qty.normalize(), "f") if isinstance(line.qty, Decimal) else str(line.qty)
     return {
         "id": line.ref,
         "received_at": line.received_on.isoformat(),
@@ -91,7 +123,7 @@ def cells(line: OrderLine) -> dict[str, Any]:
         "customer_name": line.customer_name,
         "item_raw": line.item_raw,
         "code": line.code,
-        "qty": str(qty),
+        "qty": qty,
         "unit": line.unit,
         "price": line.price,
         "delivery_date": line.delivery_on.isoformat() if line.delivery_on else "",
@@ -106,7 +138,10 @@ def write_cells(line: OrderLine, sheet: dict[str, Any] | None) -> dict[str, Any]
     full = cells(line)
     if sheet is None:
         return full
-    return {k: v for k, v in full.items() if k != "id" and norm(v) != norm(sheet.get(k))}
+    changed = {k: v for k, v in full.items() if k != "id" and norm(v) != norm(sheet.get(k))}
+    if not full["delivery_date"]:
+        changed.pop("delivery_date", None)  # 앱은 날짜를 지우지 않는다(#376)
+    return changed
 
 
 def write_lines(lines: Sequence[OrderLine]) -> list[dict[str, Any]]:
@@ -209,7 +244,7 @@ def _link_picker(index: LinkIndex, draft: parser.Draft, options: list[str]) -> L
     for code in codes:
         found, link_note = index.probe(draft, code, kind)
         links += [(code, link) for link in found]
-        if code in pool and found and link_note:
+        if code in pool and link_note and (found or link_note == parser.LINK_MANUAL):
             note = link_note
     empty = "이 거래처의 장부 주문이 없음" if kind == "inquiry" else "연결할 미출고 주문이 없음"
     selected = draft.selected_links if shown else []
@@ -241,6 +276,7 @@ class OrderFlow(flows.Flow):
     sheets = ("customers", "products", services.SHEET)
     write_sheet = services.SHEET
     write_label = "주문장부"
+    exports = True
 
     def drafts(self, text: str, today: str) -> list[tuple[str, dict[str, Any]]]:
         return [(d.original, parser.draft_to_dict(d)) for d in services.parse(text, today)]
@@ -249,7 +285,7 @@ class OrderFlow(flows.Flow):
         return {"ref": reference.current()}
 
     def cards(self, messages: Sequence[Message], failed: flows.Card | None) -> list[flows.Card]:
-        ref, rows = reference.current(), services.ledger_rows()
+        ref, rows = reference.current(), services.draft_ledger()
         by_id = {r.id: r for r in rows}
         index = LinkIndex(ref, rows)
         picks = dispatch.picks()
@@ -289,18 +325,24 @@ class OrderFlow(flows.Flow):
         return out
 
     def failed_card(self, message: Message, post: QueryDict, error: flows.Missing) -> flows.Card:
-        draft = services.apply_edits(services.current_draft(message), edits(post))
-        return flows.Card(
+        change = card_edits(message, post)
+        draft = services.apply_edits(services.current_draft(message), change)
+        card = flows.Card(
             message,
             draft,
             errors=[m["msg"] for m in error.missing if not m["field"].endswith(".dup")],
             dups=[m["msg"] for m in error.missing if m["field"].endswith(".dup")],
             missing={m["field"] for m in error.missing},
         )
+        if change.lines_posted:
+            card.extra["at"] = {i: line.at for i, line in enumerate(change.lines)}
+        return card
 
     def confirm(self, message: Message, post: QueryDict, by: AbstractBaseUser) -> flows.Confirmed:
         try:
-            return services.confirm(message, edits(post), by, pending=_pending(message))
+            return services.confirm(
+                message, card_edits(message, post), by, pending=_pending(message)
+            )
         except parser.MissingFields as e:
             raise flows.Missing([{"field": m["field"], "msg": m["msg"]} for m in e.missing]) from e
 
@@ -331,7 +373,7 @@ class OrderFlow(flows.Flow):
             services.current_draft(message), edits(self.confirm_form(message))
         )
         ref, draft = services.with_pending(reference.current(), draft, _pending(message))
-        found = parser.validate(ref, draft, services.ledger_rows())
+        found = parser.validate(ref, draft, services.draft_ledger())
         return [{"field": m["field"], "msg": m["msg"]} for m in found]
 
     def headline(self, message: Message) -> str:
@@ -342,12 +384,13 @@ class OrderFlow(flows.Flow):
         return f"{sender} · {body}" if sender else body
 
     def rework(self, message: Message, post: QueryDict, action: str) -> bool:
-        """「줄 더하기」: 지금 고친 값(뺀 줄 포함)을 남기고 빈 줄 하나를 더한다."""
-        if action != "add_line":
+        """지금 고친 값(뺀 줄 포함)을 초안에 남긴다. 「줄 더하기」(`add_line`)면
+        빈 줄 하나를 더하고, 거래처 단추(`keep`)는 남기기만 한다."""
+        if action not in ("add_line", "keep"):
             return False
-        change = edits(post)
+        change = card_edits(message, post)
         draft = services.apply_edits(services.current_draft(message), change)
-        if len(draft.lines) < MAX_LINES:
+        if action == "add_line" and len(draft.lines) < MAX_LINES:
             draft.lines.append(parser.Line())
         hints = message.ai.get("lines") if isinstance(message.ai, dict) else None
         if (
@@ -365,6 +408,14 @@ class OrderFlow(flows.Flow):
         message.draft = parser.draft_to_dict(draft)
         flows.save_draft(message, ["ai"])
         return True
+
+    def versioned(self, draft: Mapping[str, Any]) -> Any:
+        """사람이 고치는 칸만. 거래처와 거기서 나오는 것(후보·지난 주문)은 뺀다(#385)."""
+        lines = [
+            [line.get(k) for k in ("code", "qty", "unit", "dup_ok")]
+            for line in draft.get("lines", [])
+        ]
+        return [draft.get("kind"), lines, draft.get("delivery_date"), draft.get("note")]
 
     def customer_code(self, draft: Mapping[str, Any]) -> str:
         picked = draft.get("customer") or {}
@@ -426,6 +477,40 @@ class OrderFlow(flows.Flow):
 
     def write_rows(self, ids: Sequence[str]) -> list[dict[str, Any]]:
         return write_lines(list(OrderLine.objects.filter(ref__in=list(ids)).order_by("ref")))
+
+    def export(self, ids: Sequence[str]) -> bytes:
+        from orders import export  # export·prices 가 이 모듈을 부른다
+
+        return export.build(ids, self._closable_prices())
+
+    def unpriced(self, ids: Sequence[str]) -> int:
+        from orders import export
+
+        return export.unpriced(ids, self._closable_prices())
+
+    def _closable_prices(self) -> dict[str, int]:
+        from orders import prices
+
+        closable = [j for j in prices.pending_jobs() if j.status != Job.Status.WRITING]
+        return prices.sending(closable)
+
+    def loose_writes(self) -> list[flows.LooseWrite]:
+        from orders import prices
+
+        out = []
+        today = timezone.localdate(now())
+        for job in [*prices.pending_jobs(), *prices.closed_by_hand(today)]:
+            what = job.payload.get("what") or {}
+            label = " · ".join(
+                f"{what.get(x['id']) or '엑셀 줄'} 단가 {int(x['cells']['price']):,}"
+                for x in job.payload.get("lines", [])
+            )
+            writing, closed = job.status == Job.Status.WRITING, job.status == Job.Status.CLOSED
+            out.append(flows.LooseWrite(job.pk, label, writing, closed))
+        return out
+
+    def row_problem(self, sheet: str, key: str, values: Mapping[str, Any]) -> str:
+        return reference.row_problem(sheet, key, values)
 
     def on_snapshot(self, sheet: str, rows: list[dict[str, Any]]) -> None:
         if sheet in ("customers", "products"):

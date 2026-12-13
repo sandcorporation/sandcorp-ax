@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 from typing import TypedDict
 
 from django.contrib.auth.models import User
+from django.db import transaction
+from django.db.models import QuerySet
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect, JsonResponse
 from django.shortcuts import render
 from django.urls import reverse
@@ -20,7 +22,7 @@ from sandcorp_kit.perm.check import current_principal
 
 from accounts.access import member_page
 from axhelper.excel import col_index
-from connector import headers, mapping
+from connector import files, headers, jobs, mapping
 from connector.common_model import (
     EXTRA_NAME_LIMIT,
     EXTRA_PREFIX,
@@ -28,7 +30,7 @@ from connector.common_model import (
     KINDS,
     ModelField,
 )
-from connector.models import ColumnMap, Helper, Job, SheetBinding, SheetHeader
+from connector.models import ColumnMap, Helper, Job, SheetBinding, SheetHeader, Snapshot
 from intake import map_ai, shell
 
 MAX_HEADER_ROW = 10
@@ -36,6 +38,7 @@ PENDING = (Job.Status.OPEN, Job.Status.LEASED, Job.Status.WRITING)
 EXTRA = "extra"  # 모형 칸 고르기의 「추가 칸」 값. 담을 때는 `extra:<이름>`
 EXTRA_KIND = "customers"  # 추가 칸을 둘 수 있는 종류
 ROLE_TOPICS = {ColumnMap.Role.TWIN: "동명 구분은", ColumnMap.Role.OWNER: "넘길 담당자는"}
+NOT_COPIED = "사본을 만들지 못했습니다"
 
 
 def source_name(source: str) -> str:
@@ -81,12 +84,20 @@ class Section:
     id_col: str = ""
     rows: list[Row] = field(default_factory=list)
     rereading: bool = False
+    copy: Snapshot | None = None
+    moved: bool = False  # 파일의 머리 줄이 확인한 것과 달라 사본을 바꾸지 않는다
+    base: str = ""  # 고르던 값을 얹기 전 선택 상자의 값(JSON) — 폼에 실려 바꾼 칸을 가린다
 
     @property
     def sig(self) -> str:
         """화면에 보인 머리 줄의 지문 — 확인하는 사이에 다시 읽혔는지 본다."""
         text = json.dumps([self.header.header_row, self.header.values], ensure_ascii=False)
         return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+    @property
+    def to_map(self) -> bool:
+        """확인한 맞춤이 없거나 머리 줄이 바뀌어 다시 확인해야 한다."""
+        return self.binding is None or not self.binding.version or self.moved
 
     @property
     def fields(self) -> tuple[ModelField, ...]:
@@ -115,12 +126,47 @@ def _rows(header: SheetHeader, binding: SheetBinding | None) -> list[Row]:
     return rows
 
 
+def _values(s: Section) -> dict[str, str]:
+    """선택 상자에 보이는 값(빈 칸은 뺀다). 키는 폼 이름에서 시트 번호를 뺀 것."""
+    found = {"kind": s.kind, "id": s.id_col}
+    for r in s.rows:
+        found[f"col_{r.column}"], found[f"role_{r.column}"] = r.field, r.role
+    return {k: v for k, v in found.items() if v}
+
+
+def _named(values: Mapping[str, str], i: int) -> dict[str, str]:
+    """`_values` 의 키에 시트 번호를 넣은 폼 이름(`col_B` → `col_0_B`)."""
+    out = {}
+    for key, value in values.items():
+        head, _, column = key.partition("_")
+        out[f"{head}_{i}_{column}" if column else f"{head}_{i}"] = value
+    return out
+
+
+def _cells(data: Mapping[str, str], i: int) -> set[str]:
+    """그 시트의 선택 상자 이름."""
+    heads = (f"col_{i}_", f"role_{i}_")
+    return {k for k in data if k in (f"kind_{i}", f"id_{i}") or k.startswith(heads)}
+
+
+def _copies() -> dict[str, Snapshot]:
+    return {s.sheet: s for s in Snapshot.objects.select_related("uploaded_by")}
+
+
+def _waiting() -> QuerySet[Job]:
+    """대기 중인 머리 줄 읽기 일감. 도우미가 없으면 읽을 쪽이 없으니 대기도 없다(#386)."""
+    if not Helper.objects.exists():
+        return Job.objects.none()
+    return Job.objects.filter(kind=Job.Kind.HEADER, status__in=PENDING)
+
+
 def sections() -> list[Section]:
     """읽은 머리 줄마다. DB 업무의 맞춤만 있는 탭은 이 화면에서 다루지 않는다."""
     bindings = list(SheetBinding.objects.order_by("-version", "kind"))
-    pending = list(Job.objects.filter(kind=Job.Kind.HEADER, status__in=PENDING))
+    pending = list(_waiting())
+    copies = _copies()
     out = []
-    for header in SheetHeader.objects.order_by("tab"):
+    for header in SheetHeader.objects.select_related("file").order_by("tab"):
         here = [b for b in bindings if b.tab == header.tab]
         common = [b for b in here if b.kind in KINDS]
         if here and not common:
@@ -130,8 +176,13 @@ def sections() -> list[Section]:
             section = Section(header, binding, row_number=str(header.header_row))
             if binding:
                 section.kind, section.id_col = binding.kind, binding.id_col
+                section.copy = copies.get(binding.kind)
+                section.moved = bool(
+                    header.file_id and binding.version and mapping.header_moved(binding, header)
+                )
             section.rows = _rows(header, binding)
             section.rereading = any(j.payload.get("tab") == header.tab for j in pending)
+            section.base = json.dumps(_values(section), ensure_ascii=False)
             out.append(section)
     order = list(KINDS)
     out.sort(key=lambda s: order.index(s.kind) if s.kind in order else len(order))
@@ -154,6 +205,7 @@ class Saved:
 
     binding: SheetBinding
     rows: list[SavedRow]
+    copy: Snapshot | None = None
 
     @property
     def kind_label(self) -> str:
@@ -168,6 +220,7 @@ def saved() -> list[Saved]:
     read = SheetHeader.objects.values_list("tab", flat=True)
     found = SheetBinding.objects.filter(kind__in=KINDS, version__gt=0).exclude(tab__in=read)
     order = list(KINDS)
+    copies = _copies()
     out = []
     for binding in sorted(found, key=lambda b: order.index(b.kind)):
         labels = {f.name: f.label for f in FIELDS[binding.kind]}
@@ -185,7 +238,7 @@ def saved() -> list[Saved]:
             )
             for m in sorted(maps, key=lambda m: (len(m.column), m.column))
         ]
-        out.append(Saved(binding, rows))
+        out.append(Saved(binding, rows, copies.get(binding.kind)))
     return out
 
 
@@ -199,18 +252,22 @@ def _posted(data: Mapping[str, str]) -> list[tuple[str, int]]:
     return out
 
 
+def _match(left: list[Section], tab: str, was: str) -> Section | None:
+    """보낸 시트(탭, 맞춰져 있던 종류)에 해당하는 화면의 시트."""
+    same = [s for s in left if s.header.tab == tab]
+    if not same:
+        return None
+    return next((s for s in same if (s.binding.kind if s.binding else "") == was), same[0])
+
+
 def _apply(data: Mapping[str, str], shown: list[Section]) -> list[tuple[int, Section]]:
     """보낸 값을 화면의 시트에 얹는다(폼 차례대로). 그 사이 사라진 시트는 빠진다."""
     left = list(shown)
     out = []
     for tab, i in _posted(data):
-        same = [s for s in left if s.header.tab == tab]
-        if not same:
+        section = _match(left, tab, data.get(f"was_{i}", ""))
+        if section is None:
             continue
-        binding_kind = data.get(f"was_{i}", "")
-        section = next(
-            (s for s in same if (s.binding.kind if s.binding else "") == binding_kind), same[0]
-        )
         left.remove(section)
         kind = data.get(f"kind_{i}", "")
         stored = {r.column: (r.field, r.source) for r in section.rows}
@@ -318,7 +375,9 @@ def _check(request: HttpRequest, posted: list[tuple[int, Section]]) -> list[str]
             elif f.required and not used:
                 errors.append(f"{tab}: 필수 앱 칸 「{f.label}」{_particle(f.label)} 비었습니다")
         errors += _check_extras(s)
-        if s.id_col not in {r.column for r in s.rows}:
+        # 파일의 주문 탭은 id 열이 없어도 된다(그 줄은 중복·지난 주문 판정에만 쓴다).
+        optional = s.kind == "orders" and s.header.file_id is not None and not s.id_col
+        if s.id_col not in {r.column for r in s.rows} and not optional:
             errors.append(f"{tab}: 코드 열이 비었습니다")
     if not errors and not taken:
         errors.append("맞출 시트의 종류를 고르세요")
@@ -332,6 +391,8 @@ def _choices(sections_: list[Section]) -> list[mapping.Choice]:
             kind=s.kind,
             header_row=s.header.header_row,
             id_col=s.id_col,
+            # CSV 는 탭 이름이 파일 이름이라 도우미가 쓰는 탭이 아니다
+            from_csv=s.header.file is not None and bool(s.header.file.tab),
             columns=tuple(
                 mapping.Column(
                     r.column,
@@ -356,12 +417,17 @@ def _confirm(request: HttpRequest) -> HttpResponse:
     choices = _choices([s for _, s in posted])
     assert isinstance(request.user, User)  # member_page 가 로그인을 지킨다
     before = mapping.version()
-    version = mapping.confirm(choices, {s.header.tab for _, s in posted}, request.user)
+    with transaction.atomic():
+        version = mapping.confirm(choices, {s.header.tab for _, s in posted}, request.user)
+        jobs.restamp()
     request.session.pop(_draft_key(), None)
-    if version == before:
-        shell.notify(request, f"판 {version} 그대로 확인됨 · 역할 저장됨")
-    else:
-        shell.notify(request, f"판 {version} 확인됨")
+    said = (
+        f"판 {version} 그대로 확인됨 · 역할 저장됨" if version == before else f"판 {version} 확인됨"
+    )
+    copies = files.copy_mapped()
+    shell.notify(request, " · ".join([said, *copies.results]))
+    if copies.errors:
+        return _render(request, sections(), errors=copies.errors, error_title=NOT_COPIED)
     return _back()
 
 
@@ -384,22 +450,30 @@ def _draft_key() -> str:
     return f"ledger_map_draft:{current_tenant().slug}"
 
 
+def _heads(shown: list[Section]) -> dict[str, list[str]]:
+    return {s.header.tab: [str(v) for v in s.header.values] for s in shown}
+
+
 def _keep(
     request: HttpRequest,
     errors: list[str] | None = None,
     wrong_rows: tuple[int, ...] = (),
     *,
-    same_heads: bool = False,
+    heads: dict[str, list[str]],
 ) -> None:
-    """고르던 값을 둔다. 잘못 고친 머리 줄 번호(`wrong_rows` 의 시트)는 두지 않는다. `same_heads` 는
-    이미 둔 값의 머리 글을 그대로 쓴다(읽기가 끝난 뒤라 지금 화면의 머리 글은 이미 새것이다)."""
+    """고르던 값을 둔다. 화면이 냈을 때(`base_`)부터 비어 있던 선택 상자는 두지 않는다 — 빈 값이
+    뒤에 온 AI 제안을 덮는다(#344). 일부러 비운 칸은 둔다. 잘못 고친 머리 줄 번호(`wrong_rows` 의
+    시트)는 두지 않는다. `heads` 는 보낸 화면이 보였던 머리 글."""
     skip = {"csrfmiddlewaretoken", "action", *(f"row_{i}" for i in wrong_rows)}
-    data = {k: str(v) for k, v in request.POST.items() if k not in skip}
-    before: Draft | None = request.session.get(_draft_key())
-    if same_heads and before is not None:
-        heads = before.get("heads", {})
-    else:
-        heads = {s.header.tab: [str(v) for v in s.header.values] for s in sections()}
+    data = {
+        k: str(v) for k, v in request.POST.items() if k not in skip and not k.startswith("base_")
+    }
+    for _, i in _posted(data):
+        base = _named(json.loads(request.POST.get(f"base_{i}") or "{}"), i)
+        for key in _cells(data, i) | set(base):
+            value = data.pop(key, "")  # 잠긴 선택 상자는 보내지 않는다 — 빈 값이다
+            if value or key in base:  # `base` 에는 값이 있던 칸만 있다
+                data[key] = value
     request.session[_draft_key()] = Draft(
         version=mapping.version(), data=data, errors=errors or [], heads=heads
     )
@@ -427,15 +501,17 @@ def _drop_moved_columns(
 
 
 def _restore(request: HttpRequest, shown: list[Section], reading: bool) -> list[str]:
-    """두어 둔 값을 새로 읽은 화면에 얹고 그때의 오류를 돌려준다. 읽기가 끝났으면 버린다."""
+    """두어 둔 값을 새로 읽은 화면에 얹고 그때의 오류를 한 번 돌려준다. 값은 확인하거나 맞춤 판이
+    바뀔 때까지 둔다(#341)."""
     draft: Draft | None = request.session.get(_draft_key())
     if draft is None:
         return []
-    if not reading or draft["version"] != mapping.version():
-        del request.session[_draft_key()]
     if draft["version"] != mapping.version():
+        del request.session[_draft_key()]
         return []
     data = dict(draft["data"])
+    full: dict[str, str] = {}  # 화면에 얹을 폼 — 새로 읽은 값에 둔 칸을 덮는다
+    left = list(shown)
     for tab, i in _posted(data):
         # 번호를 고치지 않은 시트는 새로 읽은 번호를 따른다.
         if data.get(f"row_{i}") == data.get(f"read_{i}"):
@@ -446,29 +522,57 @@ def _restore(request: HttpRequest, shown: list[Section], reading: bool) -> list[
             draft.get("heads", {}).get(tab),
             next((s.header for s in shown if s.header.tab == tab), None),
         )
-    _apply(data, shown)
-    if reading and draft["errors"]:
-        request.session[_draft_key()] = Draft(
-            version=draft["version"], data=draft["data"], errors=[], heads=draft.get("heads", {})
-        )
+        kept = {k: data[k] for k in _cells(data, i)}
+        section = _match(left, tab, data.get(f"was_{i}", ""))
+        if section is None or not (kept or f"row_{i}" in data):
+            full[f"tab_{i}"] = ""  # 둔 것이 없는 시트는 새로 읽은 그대로
+            continue
+        left.remove(section)
+        full |= {k: data[k] for k in (f"tab_{i}", f"was_{i}", f"row_{i}") if k in data}
+        # 종류가 달라졌으면 새로 읽은 값은 섞지 않는다.
+        if data.get(f"kind_{i}", section.kind) == section.kind:
+            full |= _named(_values(section), i)
+        full |= kept
+    _apply(full, shown)
+    # 읽기가 끝났으면 밀린 열의 값은 뺀 채 지금 보인 머리 글로 둔다.
+    request.session[_draft_key()] = Draft(
+        version=draft["version"],
+        data=draft["data"] if reading else data,
+        errors=[],
+        heads=draft.get("heads", {}) if reading else _heads(shown),
+    )
     return draft["errors"]
 
 
 def _ask(tab: str | None = None, header_row: int | None = None) -> None:
-    """같은 일감이 이미 대기 중이면 더 만들지 않는다."""
+    """도우미가 없거나 같은 일감이 이미 대기 중이면 만들지 않는다."""
     payload = {} if tab is None else {"tab": tab, "header_row": header_row}
-    waiting = Job.objects.filter(kind=Job.Kind.HEADER, status__in=PENDING)
-    if not any(j.payload == payload for j in waiting):
+    if Helper.objects.exists() and not any(j.payload == payload for j in _waiting()):
         headers.request(tab, header_row)
 
 
 def _reread(request: HttpRequest) -> HttpResponse:
-    """번호를 고친 시트가 있으면 그 시트만, 없으면 모든 탭을 다시 읽게 한다. 새로고침이 일감을
-    또 만들지 않게 화면 요청은 값을 두고 GET 으로 돌린다."""
-    posted = _apply(request.POST, sections())
+    """번호를 고친 시트가 있으면 그 시트만, 없으면 모든 탭을 다시 읽는다. 파일로 읽은 탭은 저장한
+    파일에서 바로, 도우미 탭은 일감으로. 새로고침이 일감을 또 만들지 않게 화면 요청은 값을 두고
+    GET 으로 돌린다."""
+    shown = sections()
+    heads = _heads(shown)
+    posted = _apply(request.POST, shown)
     changed: list[str] = []
-    errors = []
+    errors: list[str] = []
     wrong: list[int] = []
+
+    def read(header: SheetHeader, number: int, i: int | None = None) -> None:
+        if header.file is None:
+            _ask(header.tab, number)
+            return
+        try:
+            files.reread(header, number)
+        except files.FileRejected as e:
+            errors.append(str(e))
+            if i is not None:
+                wrong.append(i)
+
     for i, s in posted:
         if s.row_number == str(s.header.header_row):
             continue
@@ -477,25 +581,36 @@ def _reread(request: HttpRequest) -> HttpResponse:
             errors.append(f"{s.header.tab}: 머리 줄 번호는 1~{MAX_HEADER_ROW}입니다")
             wrong.append(i)
             continue
-        _ask(s.header.tab, number)
+        read(s.header, number, i)
         changed.append(s.header.tab)
     if not changed and not errors:
+        for header in SheetHeader.objects.filter(file__isnull=False):
+            read(header, header.header_row)
         _ask()
     if "application/json" in request.headers.get("Accept", ""):
-        _keep(request, wrong_rows=tuple(wrong))
+        _keep(request, wrong_rows=tuple(wrong), heads=heads)
         return JsonResponse({"tabs": changed, "status": _reading(), "errors": errors})
-    _keep(request, errors, tuple(wrong))
+    _keep(request, errors, tuple(wrong), heads=heads)
     return _back()
 
 
 def _keep_and_show(request: HttpRequest) -> HttpResponse:
-    """읽기가 끝난 것을 안 스크립트가 고르던 값을 둔 채 화면을 새로 받는다."""
-    _keep(request, same_heads=True)
+    """고르던 값을 둔 채 화면을 새로 받는다 — 새로고침 단추와, 읽기가 끝난 것을 안 스크립트."""
+    before: Draft | None = request.session.get(_draft_key())
+    old = before.get("heads", {}) if before else {}
+    shown = sections()
+    heads = _heads(shown)
+    current = {(s.header.tab, s.sig) for s in shown}
+    for tab, i in _posted(request.POST):
+        # 지문이 다르면 화면을 낸 뒤 새로 읽힌 것 — 두던 때의 머리 글이 화면의 것이다.
+        if (tab, request.POST.get(f"sig_{i}")) not in current:
+            heads[tab] = old.get(tab, [])
+    _keep(request, heads=heads)
     return _back()
 
 
 def _pending() -> bool:
-    return Job.objects.filter(kind=Job.Kind.HEADER, status__in=PENDING).exists()
+    return _waiting().exists()
 
 
 def _state() -> JsonResponse:
@@ -510,9 +625,7 @@ def _state() -> JsonResponse:
 
 def _helper_off() -> str:
     helper = Helper.objects.first()
-    if helper is None:
-        return "도우미 없음"
-    if shell.helper_state().on:
+    if helper is None or shell.helper_state().on:
         return ""
     seen = timezone.localtime(helper.seen_at)
     today = seen.date() == timezone.localdate()
@@ -554,6 +667,14 @@ def _version_line() -> str:
     return line
 
 
+def _recheck() -> list[str]:
+    """도우미가 못 쓰는 시트 이름 — 확인한 맞춤과, 맞춤이 없어 쓰기 일감이 기다리는 시트."""
+    if not Helper.objects.exists():
+        return []
+    broken = {*mapping.unusable_kinds(), *jobs.held_sheets()}
+    return [label for kind, label in KINDS.items() if kind in broken]
+
+
 def _render(
     request: HttpRequest,
     shown: list[Section],
@@ -562,6 +683,7 @@ def _render(
     error_title: str = "확인하지 못했습니다",
     reading: str | None = None,
 ) -> HttpResponse:
+    helper = Helper.objects.exists()
     return render(
         request,
         "intake/ledger_map.html",
@@ -569,6 +691,9 @@ def _render(
         | {
             "sections": shown,
             "saved": saved(),
+            "helper": helper,
+            "rereadable": helper or any(s.header.file for s in shown),
+            "recheck": _recheck(),
             "errors": errors or [],
             "row_focus": any(r.focus for s in shown for r in s.rows),
             "roles": ColumnMap.Role.choices,
@@ -610,3 +735,43 @@ def ledger_map(request: HttpRequest, slug: str) -> HttpResponse:
     return _render(
         request, shown, errors=errors, error_title="머리 줄을 읽지 못했습니다", reading=reading
     )
+
+
+@member_page("flow.manage")
+def ledger_upload(request: HttpRequest, slug: str) -> HttpResponse:
+    """장부 파일(.xlsx·CSV)을 올려 머리 줄을 읽는다."""
+    if request.method != "POST":
+        return _back()
+    assert isinstance(request.user, User)  # member_page 가 로그인을 지킨다
+    sent = request.FILES.get("file")
+    shown = sections()
+    heads = _heads(shown)  # 같은 이름의 탭이 바뀌기 전 머리 글
+    try:
+        if sent is None:
+            raise files.FileRejected("파일을 고르세요")
+        # 한도를 넘는 파일은 한도 + 1바이트만 읽어도 거절된다.
+        data = sent.read(files.MAX_BYTES + 1)
+        done = files.upload(current_principal(request), request.user, str(sent.name), data)
+    except files.FileRejected as e:
+        _apply(request.POST, shown)  # 고르던 값을 둔 화면
+        return _render(request, shown, errors=[str(e)], error_title="올리지 못했습니다")
+    _keep(request, heads=heads)  # 확인하지 않은 고른 값(#333)
+    line = f"{sent.name} 읽음 · 탭 {len(done.tabs)}"
+    if done.skipped:
+        line += f" · 도우미가 읽은 탭은 그대로: {', '.join(done.skipped)}"
+    shown = sections()
+    todo: dict[str, int] = {}  # 이번에 담은 탭 가운데 맞출 구역 — 화면 차례의 번호
+    for i, s in enumerate(shown):
+        if s.header.tab in done.tabs and s.to_map:
+            todo.setdefault(s.header.tab, i)
+    said = [line, *done.copies.results]
+    link = None
+    if todo:
+        said.append(f"새로 맞출 구역: {', '.join(todo)}")
+        tab, i = next(iter(todo.items()))
+        link = (f"{tab} 맞추기", f"#lm-{i}-h")  # 새 구역은 화면 밖에 생긴다
+    shell.notify(request, " · ".join(said), link=link)
+    if done.copies.errors:
+        _restore(request, shown, bool(_reading()))
+        return _render(request, shown, errors=done.copies.errors, error_title=NOT_COPIED)
+    return _back()

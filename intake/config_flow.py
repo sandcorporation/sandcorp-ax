@@ -186,6 +186,19 @@ class ConfigFlow(flows.Flow):
         writes = [message.pk] if self.write_sheet or self.replies else []
         return flows.Confirmed(data=values, writes=writes)
 
+    def rework(self, message: Message, post: QueryDict, action: str) -> bool:
+        """보류: 고친 칸을 남긴다(#394). 손대지 않은 AI 후보는 초안에 넣지 않는다."""
+        if action != "keep":
+            return False
+        ai = message.ai if isinstance(message.ai, Mapping) else {}
+        posted = {f.name: str(post[f.name]).strip() for f in self.fields if f.name in post}
+        kept = {k: v for k, v in posted.items() if message.draft.get(k) or v != ai.get(k)}
+        message.draft = {**message.draft, **kept}
+        if kind := self.kind_field:
+            message.draft["kind"] = message.draft.get(kind.name, "")
+        flows.save_draft(message, update_fields=[])
+        return True
+
     def missing(self, message: Message) -> list[dict[str, str]]:
         form = self.confirm_form(message)
         return self._bad({f.name: str(form.get(f.name, "")).strip() for f in self.fields})

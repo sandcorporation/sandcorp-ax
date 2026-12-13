@@ -114,7 +114,8 @@ def writes_tabs(request: HttpRequest, flow: flows.Flow, *, extra: bool = False) 
 
 
 def _open_writes(flow: flows.Flow) -> int:
-    return Write.objects.filter(status__in=writes.OPEN, message__paste__flow=flow.key).count()
+    open_ = Write.objects.filter(status__in=writes.OPEN, message__paste__flow=flow.key)
+    return open_.count() + sum(1 for x in flow.loose_writes() if not x.closed)
 
 
 def _writes_count(request: HttpRequest, flow: flows.Flow) -> int:

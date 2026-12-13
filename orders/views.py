@@ -14,9 +14,11 @@ from sandcorp_kit.core.clock import now
 
 from accounts.access import member_page
 from connector import snapshots
+from connector.models import Snapshot
 from intake import flows, korean, shell
+from intake import services as intake_services
 from intake import views as intake_views
-from intake.models import Message, Printout
+from intake.models import LedgerEntry, Message, Printout
 from orders import customers, dispatch, ledger_writes
 from orders import prices as order_prices
 from orders.models import Customer
@@ -30,34 +32,27 @@ MATCH_STEPS = {"same": "candidate", "other": "other", "sameas": "same_code"}
 @member_page("intake.confirm")
 def customer(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
     """확인 카드의 거래처 부분: 같음·다른 거래처·새 거래처, 등록 초안의 단추들."""
+    try:
+        return _customer_step(request, message_id)
+    except flows.Stale:  # 단계까지 함께 되돌린 뒤다
+        return intake_views.stale(request, message_id)
+
+
+def _customer_step(request: HttpRequest, message_id: str) -> HttpResponse:
     message = get_object_or_404(Message.objects.select_related("paste"), pk=message_id)
     flow = flows.of(message)
     request.ax_flow = flow  # type: ignore[attr-defined]
     inbox = shell.flow_url("inbox", flow)
     back = f"{inbox}?m={message.pk}"
     proposal = customers.of(message.pk)
-    if request.method != "POST" or proposal is None:
+    if request.method != "POST":
         return HttpResponseRedirect(back, status=303)
     assert request.user.is_authenticated
     by = request.user
     scopes = [s for s in (CONFIRM_SCOPE, WRITE_SCOPE) if shell.can(request, s)]
 
-    def refuse(form: customers.Form, status: int) -> HttpResponse:
-        request.ax_customer = form  # type: ignore[attr-defined]
-        return intake_views.page_at(request, message_id, status)
-
-    def done(text: str, url: str = back, focus: bool | str = True) -> HttpResponse:
-        shell.notify(request, text, focus=focus)
-        return HttpResponseRedirect(url, status=303)
-
-    def rejected(result: Rejected, posted: dict[str, str]) -> HttpResponse:
-        if result.refusal == Refusal.ALREADY:  # 먼저 누른 사람이 있다 — 거래처 칸이 없을 수 있다
-            return done(result.reason)
-        if result.refusal == Refusal.DUPLICATE_CODE:
-            return refuse(customers.Form({"code": result.reason}, posted=posted), 409)
-        status = 403 if result.refusal == Refusal.FORBIDDEN else 409
-        return refuse(customers.Form(head=result.reason, posted=posted), status)
-
+    late = ""  # 건이 그 사이 정해져 주문 칸을 못 남긴 까닭
+    mark = intake_services.sent_mark(message.pk, request.POST)
     step = request.POST.get("step", "")
     unmapped = customers.unmapped_fields()  # 화면에 칸이 없는 것은 초안 값을 그대로 둔다
     values = {
@@ -65,39 +60,122 @@ def customer(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
         for name in customers.FIELDS
         if name not in unmapped
     }
+
+    def keep() -> None:
+        """화면의 주문 칸도 함께 왔다(ax.js) — 거래처를 맞추기 전에 남긴다(#378).
+        제안을 잠근 채 부른다. 폼이 본 초안이 지금과 다르면 `flows.Stale`."""
+        nonlocal late
+        if "kind" not in request.POST:
+            return
+        try:
+            intake_services.rework(message.pk, request.POST, "keep")
+        except intake_services.AlreadyDecided as e:  # 정한 건은 거래처만 맞춘다
+            late = intake_views.LATE[e.args[0]]
+
+    def done(text: str, url: str = back, focus: bool | str = True) -> HttpResponse:
+        if late:  # 고친 값이 안 들어갔다 — 알리고 그 건을 보여 준다
+            return intake_views.decided(request, message, f"{text.rstrip('.')} · {late}")
+        shell.notify(request, text, focus=focus)
+        return HttpResponseRedirect(url, status=303)
+
+    def accepted() -> None:
+        """받아들인 전이 바로 뒤(`keep=`): 주문 칸을 남기고, 같은 폼이 한 번 더 오면 알아보게
+        적는다(#395)."""
+        keep()
+        assert proposal is not None
+        intake_services.mark_sent(
+            LedgerEntry.Action.PROPOSAL_MOVED,
+            by,
+            {"sent": mark, "late": late},
+            data__proposal=proposal.pk,
+        )
+
+    def succeeded() -> HttpResponse:
+        """누른 단추가 받아들여졌을 때의 알림 — 두 번 보낸 둘째도 같은 것을 받는다."""
+        if step in MATCH_STEPS:
+            found = Customer.objects.get(code=request.POST.get(MATCH_STEPS[step], ""))
+            return done(f"맞춤 끝 · {found.name}({found.code})")
+        if step == "new":  # 폼이 접힌 화면 아래에 있다
+            return done("등록 초안을 만들었습니다.", focus="customer")
+        if step == "discard":
+            return done("새 거래처와 묶인 주문을 버렸습니다.", inbox)
+        code = values["code"]
+        if step == "write":
+            return done(f"코드 {code}{korean.eul(code)} 장부에 쓰는 중입니다.")
+        return done(f"코드 {code}{korean.i(code)} 장부에 보이면 맞춥니다.")
+
+    def turned_down(form: customers.Form, status: int | None = None) -> HttpResponse:
+        """거절되는 길은 모두 여기를 지난다(#391·#392): 주문 칸은 [확인] 처럼 폼이 본 초안이
+        지금과 같으면 남기고, 아니면 못 남겼다고 알린다. `status` 가 있으면 폼을 다시 그린다.
+        방금 받아들인 것과 같은 폼이면 거절 대신 그 결과를 알린다(#395)."""
+        nonlocal late
+        try:
+            with transaction.atomic():
+                customers.lock(message.pk)  # 판단과 같은 차례(제안 → 건)
+                first = intake_services.sent_before(LedgerEntry.Action.PROPOSAL_MOVED, by, mark)
+                if first is None:
+                    keep()
+        except flows.Stale:
+            return done(f"{form.alert} · {intake_views.STALE}")
+        if first is not None:
+            late = first.data["late"]
+            return succeeded()
+        if late or status is None:
+            return done(form.alert)
+        request.ax_customer = form  # type: ignore[attr-defined]
+        return intake_views.page_at(request, message_id, status)
+
+    def rejected(result: Rejected, posted: dict[str, str]) -> HttpResponse:
+        if result.refusal == Refusal.ALREADY:  # 먼저 누른 사람이 있다 — 거래처 칸이 없을 수 있다
+            return turned_down(customers.Form(head=result.reason))
+        if result.refusal == Refusal.DUPLICATE_CODE:
+            return turned_down(customers.Form({"code": result.reason}, posted=posted), 409)
+        status = 403 if result.refusal == Refusal.FORBIDDEN else 409
+        return turned_down(customers.Form(head=result.reason, posted=posted), status)
+
+    if proposal is None:  # 연 뒤에 거래처 칸이 없어졌다
+        return turned_down(customers.Form(head="거래처 판단이 이미 끝났습니다"))
     if step in MATCH_STEPS:
         field = MATCH_STEPS[step]
         found = Customer.objects.filter(code=request.POST.get(field, "")).first()
         if found is None:
-            return refuse(customers.Form({field: "거래처를 고르세요"}), 400)
-        if result := customers.match(proposal.pk, found.code, by=by, scopes=scopes):
+            return turned_down(customers.Form({field: "거래처를 고르세요"}), 400)
+        if result := customers.match(proposal.pk, found.code, by=by, scopes=scopes, keep=accepted):
             return rejected(result, {})
-        return done(f"맞춤 끝 · {found.name}({found.code})")
+        return succeeded()
     if step == "new":
-        if result := customers.new(proposal.pk, by=by, scopes=scopes):
+        if result := customers.new(proposal.pk, by=by, scopes=scopes, keep=accepted):
             return rejected(result, {})
-        return done("등록 초안을 만들었습니다.", focus="customer")  # 폼이 접힌 화면 아래에 있다
+        return succeeded()
     if step == "discard":
-        if result := customers.discard(proposal.pk, by=by, scopes=scopes):
+        if result := customers.discard(proposal.pk, by=by, scopes=scopes, keep=accepted):
             return rejected(result, {})
-        return done("새 거래처와 묶인 주문을 버렸습니다.", inbox)
+        return succeeded()
     if step not in ("write", "later"):
         return HttpResponse(status=400)
     if WRITE_SCOPE not in scopes:
-        return refuse(customers.Form(head="거래처 장부 쓰기 권한 없음"), 403)
+        return turned_down(customers.Form(head="거래처 장부 쓰기 권한 없음"), 403)
     if step == "write" and not customers.has_helper():
-        return refuse(customers.Form(head="도우미 없음", posted=values), 409)
+        return turned_down(customers.Form(head="도우미 없음", posted=values), 409)
     # 이미 넘어간 제안은 칸을 보지 않는다 — 전이가 「이미 …」로 답한다.
     if proposal.state in (State.PROPOSED, State.DRAFT) and (
         errors := customers.check_fields(proposal.pk, values)
     ):
-        return refuse(customers.Form(errors, posted=values), 400)
+        return turned_down(customers.Form(errors, posted=values), 400)
     send = ledger_writes.write if step == "write" else ledger_writes.register_later
-    if result := send(proposal.pk, values, by=by, scopes=scopes):
+    if result := send(proposal.pk, values, by=by, scopes=scopes, keep=accepted):
         return rejected(result, values)
-    if step == "write":
-        return done(f"코드 {values['code']}{korean.eul(values['code'])} 장부에 쓰는 중입니다.")
-    return done(f"코드 {values['code']}{korean.i(values['code'])} 장부에 보이면 맞춥니다.")
+    return succeeded()
+
+
+def _price_taken(
+    request: HttpRequest, before: list[order_prices.Item], line_id: str, price: int
+) -> None:
+    """넣은 결과를 알리고, 초점을 단가가 빈 다음 줄(없으면 목록 제목)로 보낸다."""
+    at = next((i for i, x in enumerate(before) if x.id == line_id), len(before))
+    label = "".join(f"{x.customer} · {x.item} " for x in before[at : at + 1])
+    spot = next((f"p-{x.id}" for x in before[at + 1 :] if x.sending is None), "prices")
+    shell.notify(request, f"{label}단가 {price:,}원 넣음", focus=spot)
 
 
 @member_page("intake.paste")
@@ -108,18 +186,24 @@ def prices(request: HttpRequest, slug: str) -> HttpResponse:
         if not raw.strip().isdigit() or int(raw) <= 0:
             error, status = "단가는 0보다 큰 원 단위 숫자로 넣습니다.", 400
         else:
+            before = order_prices.items()
             try:
                 order_prices.set_price(line_id, int(raw))
             except order_prices.NotPriceable:
                 error, status = "그 줄에 단가를 넣을 수 없습니다. 목록을 새로 열어 봅니다.", 409
             else:
+                _price_taken(request, before, line_id, int(raw))
                 return HttpResponseRedirect(
                     reverse("orders:prices", kwargs={"slug": slug}), status=303
                 )
+    no_column = order_prices.no_price_column()
     context = shell.context(request, "review") | {
+        "no_column": no_column,
+        "can_map": no_column and shell.can(request, "flow.manage"),
         "items": order_prices.items(),
         "unwritten": order_prices.unwritten(),
-        "error": error,
+        "copy": Snapshot.objects.select_related("uploaded_by").filter(sheet="products").first(),
+        "error": "" if no_column else error,
     }
     return render(request, "orders/prices.html", context, status=status)
 

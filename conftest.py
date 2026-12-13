@@ -226,8 +226,8 @@ def browser(
                 connections.close_all()
 
 
-def _new_context(browser: Browser, url: str) -> BrowserContext:
-    context = browser.new_context(base_url=url)
+def _new_context(browser: Browser, url: str, *, touch: bool = False) -> BrowserContext:
+    context = browser.new_context(base_url=url, has_touch=touch, is_mobile=touch)
     context.route(lambda u: not u.startswith(url), lambda route: route.abort())
     # 정적 파일(디자인 시스템·글꼴 조각)은 시험마다 새 문맥이라 캐시가 비어 Django 가 수십 번
     # 내준다. 같은 파일을 브라우저 쪽에서 바로 내줘 서버 CPU 를 화면 그리기에만 쓰게 한다.

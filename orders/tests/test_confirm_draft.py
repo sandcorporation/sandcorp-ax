@@ -59,11 +59,11 @@ def _web_form(m: Message) -> dict[str, Any]:
 
 
 def _outcome(seat: Seat) -> tuple[list[tuple[str, dict[str, Any]]], list[list[dict[str, Any]]]]:
-    """원장 줄(행동, 줄 id·via 뺀 data)과 쓰기 일감의 칸(id·입력자 뺀) — 테넌트끼리 견준다."""
+    """원장 줄(행동, 줄 id·via·sent 뺀 data)과 쓰기 일감의 칸(id·입력자 뺀) — 테넌트끼리 견준다."""
     with with_tenant(seat.tenant):
         ledger = []
         for e in LedgerEntry.objects.order_by("at", "pk"):
-            data = {k: v for k, v in e.data.items() if k not in ("via", "added", "writes")}
+            data = {k: v for k, v in e.data.items() if k not in ("via", "sent", "added", "writes")}
             ledger.append((e.action, data))
         cells = [
             [

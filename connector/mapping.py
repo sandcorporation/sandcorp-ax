@@ -62,6 +62,18 @@ def sheets() -> dict[str, MappedSheet]:
     }
 
 
+def helper_sheets() -> dict[str, MappedSheet]:
+    """도우미가 쓸 수 있는 맞춤만 — id 열이 빈 것과 CSV 파일에서 확인한 것은 뺀다."""
+    from_csv = set(SheetBinding.objects.filter(from_csv=True).values_list("kind", flat=True))
+    return {k: v for k, v in sheets().items() if v["id_col"] and k not in from_csv}
+
+
+def unusable_kinds() -> list[str]:
+    """확인한 공용 모형 종류 가운데 도우미가 쓸 수 없는 것 — 도우미 머리 줄로 다시 확인해야 한다."""
+    usable = helper_sheets()
+    return [k for k in KINDS if k in sheets() and k not in usable]
+
+
 def customer_roles() -> dict[str, str]:
     """거래처의 확인된 맞춤에서 역할(`ColumnMap.Role`) → 그 역할을 맡은 추가 칸 이름."""
     found = ColumnMap.objects.filter(
@@ -108,6 +120,18 @@ def header_text(header: SheetHeader, column: str) -> str:
 def headed_columns(header: SheetHeader) -> list[str]:
     """머리 글이 있는 열들, 왼쪽부터."""
     return [column_letter(i) for i, text in enumerate(header.values) if str(text).strip()]
+
+
+def header_moved(binding: SheetBinding, header: SheetHeader) -> bool:
+    """확인한 뒤 머리 줄이 바뀌었나 — 머리 줄 번호와, 읽는 열(코드 열·맞춘 열)의 머리 글로 본다."""
+    if header.header_row != binding.header_row:
+        return True
+    return any(
+        (m.model_field or m.column == binding.id_col)
+        and (m.header or m.source != ColumnMap.Source.MIGRATED)  # 「이전」은 머리 글이 없다
+        and m.header != header_text(header, m.column)
+        for m in ColumnMap.objects.filter(kind=binding.kind, confirmed_at__isnull=False)
+    )
 
 
 @transaction.atomic
@@ -229,6 +253,7 @@ class Choice:
     header_row: int
     id_col: str
     columns: tuple[Column, ...]
+    from_csv: bool = False
 
 
 def _reads_the_same(choice: Choice) -> bool:
@@ -237,10 +262,11 @@ def _reads_the_same(choice: Choice) -> bool:
     if binding is None:
         return False
     mapped = ColumnMap.objects.filter(kind=choice.kind, confirmed_at__isnull=False)
-    return (binding.tab, binding.header_row, binding.id_col) == (
+    return (binding.tab, binding.header_row, binding.id_col, binding.from_csv) == (
         choice.tab,
         choice.header_row,
         choice.id_col,
+        choice.from_csv,
     ) and set(mapped.exclude(model_field="").values_list("column", "model_field")) == {
         (c.column, c.model_field) for c in choice.columns if c.model_field
     }
@@ -293,6 +319,7 @@ def confirm(choices: list[Choice], shown: set[str], user: User) -> int:
             "tab": choice.tab,
             "id_col": choice.id_col,
             "header_row": choice.header_row,
+            "from_csv": choice.from_csv,
         }
         if dropped or not _reads_the_same(choice):
             defaults["version"] = next_version

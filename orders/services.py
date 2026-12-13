@@ -70,7 +70,7 @@ def _sheet_row(key: str, v: dict[str, Any]) -> parser.Row | None:
             qty=parser.number(qty) if qty else 0,
             unit=_text(v.get("unit")),
             price=parser.number(price) if price else None,
-            delivery_date=_text(v.get("delivery_date"))[:10],
+            delivery_date=_sheet_date(v.get("delivery_date")),
             status=_text(v.get("status")) or "정상",
             check=_text(v.get("check")),
             note=_text(v.get("note")),
@@ -82,13 +82,25 @@ def _sheet_row(key: str, v: dict[str, Any]) -> parser.Row | None:
         return None
 
 
-def ledger(twins: bool = False) -> tuple[list[parser.Row], set[str]]:
+def _overlaid(old: parser.Row, line: OrderLine) -> parser.Row:
+    """사본 줄에 앱 확인분을 겹친다. 회차·기사·출고는 사본 것을 둔다. 단가도 사본 것이다 —
+    엑셀에 아직 없는 단가는 단가 일감이 따로 챙긴다(#332)."""
+    new = _line_row(line)
+    new.seq, new.driver, new.shipped, new.price = old.seq, old.driver, old.shipped, old.price
+    new.delivery_date = new.delivery_date or old.delivery_date  # 글 배송일(#376)
+    new.unsynced = True
+    return new
+
+
+def ledger(twins: bool = False, loose: bool = False) -> tuple[list[parser.Row], set[str]]:
     """해석기 장부와 엑셀 사본에서 온 줄 id.
 
-    장부 = 엑셀 주문장부 사본(id 가 있는 줄) + 아직 사본에 없는 확인 주문 줄(「직접 넣음」으로
-    닫힌 쓰기의 줄은 빼고 — 손으로 넣은 엑셀 줄이 그 주문이다). 출력 여부와
-    「출력 뒤 변경」 표시는 엑셀이 아니라 출력 틀(`intake.printing`)에 남긴 값을 겹친다.
+    장부 = 엑셀 주문장부 사본(id 가 있는 줄) + 아직 사본에 없는 확인 주문 줄(도우미가 있을 때
+    「직접 넣음」으로 닫은 줄은 빼고 — 손으로 넣은 엑셀 줄이 그 주문이다). 사본에 있어도 앱에서
+    고친 것이 아직 반영되지 않은 줄은 앱 값이다(`unsynced`) — 후보·확인·배차표가 같은 값을 본다.
+    출력 여부와 「출력 뒤 변경」 표시는 엑셀이 아니라 출력 틀(`intake.printing`)에 남긴 값을 겹친다.
     엑셀에 같은 id 두 줄이면 첫 줄만 싣고, `twins` 면(배차표) 둘째 줄부터도 사본 차례에 싣는다.
+    `loose` 면(중복·지난 주문 판정) 파일 사본의 id 없는 줄도 `anon` 줄로 싣는다.
     """
     rows: dict[str, parser.Row] = {}
     order: list[parser.Row] = []
@@ -101,12 +113,18 @@ def ledger(twins: bool = False) -> tuple[list[parser.Row], set[str]]:
     twice = snapshots.mismatches(SHEET)
     for row in order:
         row.mismatch = row.id in twice
-    manual = writes.manual_lines()
-    for line in OrderLine.objects.exclude(ref__in=manual):
+    pending = OrderLine.objects.filter(ref__in=writes.pending_lines(SHEET) & sheet)
+    lines = {x.ref: x for x in pending}
+    for i, row in enumerate(order):
+        if row.id in lines and not row.mismatch:
+            order[i] = rows[row.id] = _overlaid(row, lines[row.id])
+    for line in OrderLine.objects.exclude(ref__in=writes.helped_manual_lines()):
         row = rows.setdefault(line.ref, _line_row(line))
         # 엑셀에 쓴 줄: 주문장부에 누가·언제·출처 열이 없으면 사본엔 빈 값 — 확인 기록으로 채운다.
         row.at, row.by, row.source = row.at or line.at, row.by or line.by, row.source or line.source
     every = order + [r for key, r in rows.items() if key not in sheet]
+    if loose:
+        every += _anon_rows()
     printed = printing.printed(rows)
     changes = printing.changes(rows)
     for row in every:
@@ -115,24 +133,19 @@ def ledger(twins: bool = False) -> tuple[list[parser.Row], set[str]]:
     return every, sheet
 
 
-def unsynced(rows: list[parser.Row], sheet: set[str]) -> set[str]:
-    """엑셀 사본에 있는 줄 중 앱에서 고쳤는데 아직 엑셀에 반영되지 않은 줄을 앱 값으로 바꾼다.
-
-    회차·기사·출고·출력 표시는 사본 줄 것을 둔다. 바꾼 줄 id 들을 돌려준다(겹친 줄은 건너뛴다).
-    """
-    pending = writes.pending_lines(SHEET) & sheet
-    lines = {x.ref: x for x in OrderLine.objects.filter(ref__in=pending)}
-    out: set[str] = set()
-    for i, row in enumerate(rows):
-        line = lines.get(row.id)
-        if line is None or row.mismatch:
-            continue
-        new = _line_row(line)
-        new.seq, new.driver, new.shipped = row.seq, row.driver, row.shipped
-        new.printed, new.alert = row.printed, row.alert
-        rows[i] = new
-        out.add(row.id)
+def _anon_rows() -> list[parser.Row]:
+    out = []
+    for pk, values in snapshots.unkeyed_file_rows(SHEET):
+        row = _sheet_row(f"~{pk}", values)  # 임시 id — 새 사본이면 바뀌어 중복을 다시 묻는다
+        if row is not None:
+            row.anon = True
+            out.append(row)
     return out
+
+
+def draft_ledger() -> list[parser.Row]:
+    """초안을 만들고 확인할 때의 장부 — id 없는 파일 줄까지."""
+    return ledger(loose=True)[0]
 
 
 def ledger_rows() -> list[parser.Row]:
@@ -145,7 +158,7 @@ def unit_memory() -> dict[str, parser.UnitMemo]:
 
 def parse(text: str, today: str) -> list[parser.Draft]:
     """붙여넣은 글을 메시지별로 나눠 문맥 테넌트의 기준 자료로 초안을 만든다."""
-    ref, rows, memory = reference.current(), ledger_rows(), unit_memory()
+    ref, rows, memory = reference.current(), draft_ledger(), unit_memory()
     return [
         parser.parse(ref, part, today=today, ledger=rows, unit_memory=memory)
         for part in parser.split_paste(text, ref)
@@ -179,6 +192,7 @@ class Edits:
     selected_links: list[str]
     dup_ok: dict[int, list[str]]
     lines_posted: bool = True  # 줄 칸을 보냈나(뺀 줄 빼고 남은 것이 `lines`)
+    dropped: tuple[int, ...] = ()  # 「줄 빼기」를 고른 줄 번호
 
 
 def current_draft(
@@ -188,7 +202,7 @@ def current_draft(
 ) -> parser.Draft:
     """저장한 초안에 지금의 장부를 다시 맞춘다. 건 여럿이면 ref·rows 를 한 번만 읽어 넘긴다."""
     ref = ref or reference.current()
-    rows = ledger_rows() if rows is None else rows
+    rows = draft_ledger() if rows is None else rows
     draft = parser.draft_from_dict(message.draft)
     if draft.ref_past:
         draft.past_orders = parser.past_orders(ref, draft, rows)
@@ -196,8 +210,9 @@ def current_draft(
 
 
 def apply_edits(draft: parser.Draft, edits: Edits) -> parser.Draft:
-    ref, rows = reference.current(), ledger_rows()
+    ref, rows = reference.current(), draft_ledger()
     known = {r.id for r in rows}  # 폼이 보낸 줄 id 는 이 테넌트 장부에 있는 것만
+    linkable = {r.id for r in rows if not r.anon and r.status != parser.CANCELLED}
     if edits.kind != draft.kind:
         parser.set_kind(ref, draft, edits.kind, rows)
     if edits.customer != draft.customer.code:
@@ -212,16 +227,31 @@ def apply_edits(draft: parser.Draft, edits: Edits) -> parser.Draft:
         line.qty, line.unit = edit.qty, edit.unit or None
         line.dup_ok = [x for x in edits.dup_ok.get(edit.at, []) if x in known]
         kept.append(line)
+    dropped = [draft.lines[at] for at in edits.dropped if at < len(draft.lines)]
     if edits.lines_posted:
         draft.lines = kept
+    # 채운 날과 값이 같아도 변경에 실려 온 날짜는 사람이 넣은 것이다(화면이 채운 날은 비운다)
+    if edits.kind == "change" or edits.delivery_date != draft.delivery_date:
+        draft.date_flag = ""
     draft.delivery_date = edits.delivery_date
     draft.note = edits.note
-    draft.selected_links = [x for x in edits.selected_links if x in known]
+    parser.keep_dropped(draft, dropped)
+    draft.selected_links = [x for x in edits.selected_links if x in linkable]
     return draft
 
 
 def _to_date(ymd: str) -> date | None:
-    return date.fromisoformat(ymd) if ymd else None
+    """날짜로 읽히지 않는 글(「4/15」「내일」)이면 비운다. 엑셀 칸의 글은 남는다(#376)."""
+    try:
+        return date.fromisoformat(ymd) if ymd else None
+    except ValueError:
+        return None
+
+
+def _sheet_date(value: object) -> str:
+    """날짜는 때를 떼고, 글은 자르지 않고 그대로."""
+    text = _text(value)
+    return text[:10] if _to_date(text[:10]) else text
 
 
 def _save(row: parser.Row, message: Message) -> OrderLine:
@@ -268,7 +298,7 @@ def confirm(
 
     `pending` 은 거래처 대기인 새 거래처 이름 — 줄은 거래처 코드 없이 저장한다.
     """
-    ref, rows = reference.current(), ledger_rows()
+    ref, rows = reference.current(), draft_ledger()
     draft = apply_edits(current_draft(message), edits)
     message.draft = parser.draft_to_dict(draft)
     ref, draft = with_pending(ref, draft, pending)

@@ -17,7 +17,7 @@ from sandcorp_kit.core.errors import InvalidArgs
 from sandcorp_kit.jobs import registry, runner
 from sandcorp_kit.jobs.models import JobRun
 
-from accounts.testing import Seat
+from accounts.testing import Seat, seat
 from axhelper.excel import FakeExcel, SheetMap
 from axhelper.loop import Helper as HelperLoop
 from connector import api, jobs
@@ -115,9 +115,10 @@ def test_orders_are_written_only_after_one_customer_row_is_in_the_copy(
     assert job.payload["map"]["tab"] == "거래처"
     assert _now_at(a) == ("writing", "") and _proposal(a).job_id == job.pk
     assert _writes(a, first) == 0
-    # 다시 누르면 일감은 늘지 않고 앞의 결과를 알림으로 받는다.
-    assert _step(a, first, "write", **NEW_ROW).status_code == 303
-    assert "이미 쓰는 중" in _page(a, first)
+    # 남이 늦게 누르면 일감은 늘지 않고 앞의 결과를 알림으로 받는다(같은 사람은 #395).
+    other = seat(a.tenant.slug, email="second@example.test")
+    assert _step(other, first, "write", **NEW_ROW).status_code == 303
+    assert "이미 쓰는 중" in _page(other, first)
     assert len(_customer_jobs(a)) == 1
 
     _report(a, "done")

@@ -2,6 +2,7 @@
 
 import json
 import re
+from html.parser import HTMLParser
 from pathlib import Path
 
 import pytest
@@ -12,7 +13,7 @@ from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat, assert_isolated, seat
 from connector.models import Helper, Snapshot, SnapshotRow, Write
-from intake import card_hooks
+from intake import card_hooks, flows
 from intake.models import FlowSettings, Message
 from orders import reference
 from orders.models import OrderLine
@@ -129,9 +130,117 @@ def test_same_phone_is_offered_and_same_picks_that_customer(
     assert _step(a, m, "same", candidate="C007").status_code == 303
     assert _proposal(a).state == "matched"
     assert _fresh(a, m).draft["customer"]["code"] == "C007"
-    # 두 번 누르면 늦은 쪽은 앞의 결과를 알림으로 받는다.
-    assert _step(a, m, "same", candidate="C007").status_code == 303
-    assert "이미 맞춤 끝" in _page(a, m)
+    # 남이 늦게 누르면 앞의 결과를 알림으로 받는다(같은 사람의 두 번 누르기는 #395).
+    other = seat(a.tenant.slug, email="second@example.test")
+    assert _step(other, m, "same", candidate="C007").status_code == 303
+    assert "이미 맞춤 끝" in _page(other, m)
+
+
+PHONED = HEAD + "[길동농장] [오전 9:00] 상토 10포 010-0000-1007"
+
+
+class _DraftForm(HTMLParser):
+    """화면의 초안 폼이 보낼 값(브라우저의 FormData)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.data: dict[str, str] = {}
+        self.inside, self.select, self.first = False, "", False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        a = dict(attrs)
+        if tag == "form":
+            self.inside = a.get("aria-label") == "초안"
+        if not self.inside:
+            return
+        name, value = a.get("name") or "", a.get("value") or ""
+        checkable = a.get("type") in ("checkbox", "radio")
+        if tag == "input" and name and (not checkable or "checked" in a):
+            self.data[name] = value
+        elif tag == "select":
+            self.select, self.first = name, True
+        elif tag == "option" and self.select:
+            if self.first or "selected" in a:
+                self.data[self.select] = value
+            self.first = False
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "form":
+            self.inside = False
+        elif tag == "select":
+            self.select = ""
+
+
+def _screen(page: str) -> dict[str, str]:
+    form = _DraftForm()
+    form.feed(page)
+    return form.data
+
+
+def _card(who: Seat, m: Message, *drop: int) -> dict[str, str]:
+    """거래처 단추를 누를 때 함께 가는 주문 칸(ax.js) — 지금 연 화면의 값."""
+    return _screen(_page(who, m)) | {f"drop-{i}": "1" for i in drop}
+
+
+def _kept(who: Seat, m: Message) -> tuple[str, str, int]:
+    d = _fresh(who, m).draft
+    return d["customer"]["code"], d["note"], len(d["lines"])
+
+
+def test_sending_same_twice_keeps_the_customer_and_the_dropped_line(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    a, _ = two_tenants
+    _load(a)
+    (m,) = _paste(a, PHONED + "\n석회고토 3포")
+    form = _card(a, m, 0)
+    assert _step(a, m, "same", candidate="C007", **form).status_code == 303
+    once = _kept(a, m)
+    assert once[0] == "C007" and once[2] == 1
+    assert _step(a, m, "same", candidate="C007", **form).status_code == 303
+    assert _kept(a, m) == once
+
+
+def test_same_from_another_tab_after_matching_leaves_the_draft_alone(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    a, _ = two_tenants
+    _load(a)
+    _paste(a, PHONED)
+    first, second = _paste(a, HEAD + "[길동농장] [오전 9:05] 상토 5포 010-0000-1007")
+    stale = _card(a, second)  # 맞추기 전에 열어 둔 탭
+    assert _step(a, first, "same", candidate="C007", **_card(a, first)).status_code == 303
+    matched = _fresh(a, second).draft
+    assert matched["customer"]["code"] == "C007"
+    assert _step(a, second, "same", candidate="C007", **stale).status_code == 303
+    assert "이미 맞춤 끝" in _page(a, second)
+    assert _fresh(a, second).draft == matched
+
+
+def test_a_wrong_input_sent_twice_drops_the_line_once(two_tenants: tuple[Seat, Seat]) -> None:
+    a, _ = two_tenants
+    _load(a)
+    (m,) = _paste(a, PHONED + "\n석회고토 3포")
+    form = _card(a, m, 0)
+    assert _step(a, m, "other", other="", **form).status_code == 400
+    once = _fresh(a, m).draft
+    assert len(once["lines"]) == 1  # 거래처만 고르면 되니 주문 칸은 남는다
+    assert _step(a, m, "other", other="", **form).status_code == 303  # 옛 화면
+    assert _fresh(a, m).draft == once
+
+
+def test_an_empty_customer_on_the_card_does_not_clear_the_picked_one(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    a, _ = two_tenants
+    _load(a)
+    (m,) = _paste(a, PHONED)
+    with with_tenant(a.tenant):
+        row = Message.objects.get(pk=m.pk)
+        row.draft = {**row.draft, "customer": {**row.draft["customer"], "code": "C007"}}
+        flows.save_draft(row, [])
+    assert _step(a, m, "new", **_card(a, m)).status_code == 303
+    assert _fresh(a, m).draft["customer"]["code"] == "C007"
 
 
 def test_confirmed_orders_wait_for_the_customer_then_write(

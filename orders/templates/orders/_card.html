@@ -3,7 +3,7 @@
 <label class="sc-field-label" for="{{ m.id }}-kind">처리</label>
 <select id="{{ m.id }}-kind" name="kind" class="sc-select">{% for k, label in kinds.items %}<option value="{{ k }}"{% if k == d.kind %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
 </div>
-{% if card.extra.customer and d.kind == "order" %}<input type="hidden" name="customer" value="">
+{% if card.extra.customer and d.kind == "order" %}
 {% elif not card.extra.customer_options %}<div class="sc-field">
 <label class="sc-field-label" for="{{ m.id }}-customer">거래처 <span class="ax-req" aria-hidden="true">*</span></label>
 <select id="{{ m.id }}-customer" name="customer" class="sc-select"{% if "customer" in card.missing %} aria-invalid="true"{% endif %}{% if d.customer.reason %} aria-describedby="{{ m.id }}-customer-why"{% endif %}>
@@ -35,8 +35,8 @@
 {% with picker=card.extra.picker %}
 <fieldset id="{{ m.id }}-links" class="ax-box" data-kinds="change cancel inquiry" data-links="{{ picker.pool|join:' ' }}"{% if not picker.shown %} hidden disabled{% endif %}{% if "links" in card.missing %} aria-invalid="true"{% endif %}>
 <legend class="sc-field-label">기존 주문<span data-link-count>{% if picker.count %} · 후보 {{ picker.count }}건{% endif %}</span></legend>
-{% if picker.note and picker.count %}<p class="ax-hint">{{ picker.note }}</p>{% endif %}
-{% for code, link, on in picker.rows %}<label class="ax-opt" for="{{ m.id }}-link-{{ forloop.counter0 }}" data-customer="{{ code }}"{% if not on %} hidden{% endif %}><input type="checkbox" id="{{ m.id }}-link-{{ forloop.counter0 }}" name="link" value="{{ link.id }}"{% if on and link.id in picker.selected %} checked{% endif %}{% if not on %} disabled{% endif %}><span style="min-width: 0"><span class="ax-opt-l">{{ link.summary }}</span><span class="ax-opt-n">입력 {{ link.by }}</span></span></label>
+{% if picker.note %}<p class="ax-hint">{{ picker.note }}</p>{% endif %}
+{% for code, link, on in picker.rows %}<label class="ax-opt" for="{{ m.id }}-link-{{ forloop.counter0 }}" data-customer="{{ code }}"{% if not on %} hidden{% endif %}><input type="checkbox" id="{{ m.id }}-link-{{ forloop.counter0 }}" name="link" value="{{ link.id }}"{% if on and link.id in picker.selected %} checked{% endif %}{% if not on %} disabled{% endif %}><span style="min-width: 0"><span class="ax-opt-l">{{ link.summary }}</span>{% if link.by %}<span class="ax-opt-n">입력 {{ link.by }}</span>{% endif %}</span></label>
 {% endfor %}<p class="ax-hint" data-link-empty{% if picker.count %} hidden{% endif %}>{{ picker.empty }} <button type="button" class="sc-btn sc-btn--secondary sc-btn--sm" data-set-kind="order" data-kinds="change cancel"{% if d.kind != "change" and d.kind != "cancel" %} hidden disabled{% endif %}>새 주문으로 바꾸기</button></p>
 </fieldset>
 {% endwith %}
@@ -61,7 +61,7 @@
 {% if ai_line.code %}<optgroup label="AI 후보">{% for c in ai_line.code %}<option value="{{ c }}">{{ ref|product_label:c }}</option>{% endfor %}</optgroup>{% endif %}
 {% if line.item_cands %}<optgroup label="후보">{% for c in line.item_cands %}<option value="{{ c }}">{{ ref|product_label:c }}</option>{% endfor %}</optgroup>{% endif %}
 {% if d.past_orders %}<optgroup label="지난 주문">{% for o in d.past_orders %}<option value="{{ o.code }}">{{ o.summary }}</option>{% endfor %}</optgroup>{% endif %}
-<optgroup label="전체">{% for p in ref.products %}<option value="{{ p.code }}"{% if p.code == line.code %} selected{% endif %}>{{ p.code }} {{ p.name }} {{ p.spec }}/{{ p.unit }}</option>{% endfor %}</optgroup>
+<optgroup label="전체">{% for p in ref.products %}<option value="{{ p.code }}" data-price="{{ p.price|default_if_none:'' }}"{% if p.code == line.code %} selected{% endif %}>{{ p.code }} {{ p.name }} {{ p.spec }}/{{ p.unit }}</option>{% endfor %}</optgroup>
 </select></div>
 <div class="sc-field"><label class="sc-field-label" for="{{ m.id }}-qty-{{ i }}">수량 <span class="ax-req" aria-hidden="true">*</span></label>
 <input id="{{ m.id }}-qty-{{ i }}" name="qty-{{ i }}" class="sc-input ax-mono" inputmode="decimal" value="{{ line.qty|default_if_none:'' }}"{% if "qty" in miss %} aria-invalid="true"{% endif %}{% if ai_line.qty %} list="{{ m.id }}-qty-ai-{{ i }}" placeholder="{{ ai_line.qty }}"{% endif %}>
@@ -75,13 +75,14 @@
 {% if line.conversion %}<span class="ax-tone-accent">환산 {{ line.conversion }}</span>{% endif %}
 {% if line.unit_flag %}<span class="sc-tone-warning">{{ line.unit_flag }}</span>{% endif %}
 {% if line.qty_reason %}<span class="ax-muted">{{ line.qty_reason }}</span>{% endif %}
-<span class="{% if line.price is None %}sc-tone-warning{% else %}ax-muted{% endif %}">단가(참고) <span class="ax-mono">{% if line.price is None %}없음{% else %}{{ line.price }}{% endif %}</span></span>
+{% with price=ref|list_price:line.code %}<span class="{% if price is None %}sc-tone-warning{% else %}ax-muted{% endif %}">단가(참고) <span class="ax-mono" data-list-price>{% if price is None %}없음{% else %}{{ price }}{% endif %}</span></span>{% endwith %}
 {% if line.item_reason %}<span id="{{ m.id }}-why-{{ i }}" class="ax-muted">{{ line.item_reason }}</span>{% endif %}
 </div>
 {% with dups=card.extra.duplicates|get:i %}{% if dups %}
 {% for r in dups %}<label class="ax-check"><input type="checkbox" name="dup-{{ i }}" value="{{ r.id }}"{% if r.id in line.dup_ok %} checked{% endif %}{% if "dup" in miss %} aria-invalid="true"{% endif %}><span><strong title="같은 주문이 장부에 이미 있어도 이 건을 한 줄 더 넣습니다">장부에 같은 주문 · 따로 넣기</strong> — {{ r.summary }} ({{ r.origin }})</span></label>{% endfor %}
 {% endif %}{% endwith %}
 {% if d.lines|length > 1 %}<label class="ax-check"><input type="checkbox" name="drop-{{ i }}" value="1"><span>{{ forloop.counter }}줄 빼기</span></label>{% endif %}
+{% if card.extra.at %}<input type="hidden" name="at-{{ i }}" value="{{ card.extra.at|get:i }}">{% endif %}
 </div>
 {% endwith %}{% endfor %}
 </fieldset>
@@ -90,9 +91,9 @@
 {% if d.kind == "order" or d.kind == "change" %}
 <div class="ax-grid2">
 <div class="sc-field"><label class="sc-field-label" for="{{ m.id }}-date">배송일</label>
-<input id="{{ m.id }}-date" name="delivery_date" type="date" class="sc-input" value="{{ d.delivery_date }}"{% if "deliveryDate" in card.missing %} aria-invalid="true"{% endif %}{% if d.date_flag %} aria-describedby="{{ m.id }}-date-n"{% endif %}>
-{% if d.date_flag %}<span id="{{ m.id }}-date-n" class="sc-field-hint">{{ d.date_flag }}</span>{% endif %}</div>
+<input id="{{ m.id }}-date" name="delivery_date" type="date" class="sc-input" value="{% if d.kind == "order" or not d.date_guessed %}{{ d.delivery_date }}{% endif %}"{% if d.date_guessed %} data-guessed="{{ d.delivery_date }}"{% endif %}{% if "deliveryDate" in card.missing %} aria-invalid="true"{% endif %}{% if d.date_flag %} aria-describedby="{{ m.id }}-date-n"{% endif %}>
+{% if d.date_flag %}<span id="{{ m.id }}-date-n" class="sc-field-hint" data-kinds="order"{% if d.kind != "order" %} hidden{% endif %}>{{ d.date_flag }}</span>{% endif %}</div>
 <div class="sc-field"><label class="sc-field-label" for="{{ m.id }}-note">비고</label>
 <input id="{{ m.id }}-note" name="note" class="sc-input" value="{{ d.note }}"></div>
 </div>
-{% else %}<input type="hidden" name="delivery_date" value="{{ d.delivery_date }}"><input type="hidden" name="note" value="{{ d.note }}">{% endif %}
+{% else %}<input type="hidden" name="delivery_date" value="{% if not d.date_guessed %}{{ d.delivery_date }}{% endif %}"{% if d.date_guessed %} data-guessed="{{ d.delivery_date }}"{% endif %}><input type="hidden" name="note" value="{{ d.note }}">{% endif %}

@@ -8,6 +8,6 @@ class ConnectorConfig(AppConfig):
     def ready(self) -> None:
         from sandcorp_kit.core import outbox
 
-        from connector import jobs, replies  # noqa: F401 — 일감 전이표·주기 작업 등록
+        from connector import files, jobs, replies  # noqa: F401 — 저장 purpose·전이표·주기 작업 등록
 
         outbox.register(replies.TOPIC, replies.ReplyHandler())

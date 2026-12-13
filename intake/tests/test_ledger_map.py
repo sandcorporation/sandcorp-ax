@@ -16,7 +16,7 @@ from sandcorp_kit.core.errors import InvalidArgs
 
 from accounts.testing import Seat, assert_closed, seat
 from axhelper.excel import SheetMap
-from connector import jobs, mapping, snapshots
+from connector import headers, jobs, mapping, snapshots
 from connector.api import do_map
 from connector.models import ColumnMap, Helper, Job, SheetBinding, SheetHeader
 from connector.testing import bind
@@ -24,6 +24,8 @@ from intake.models import LedgerEntry
 
 if TYPE_CHECKING:
     from django.test.client import _MonkeyPatchedWSGIResponse
+
+    from intake.ledger_map_page import Section
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -78,7 +80,11 @@ def form(**changes: str) -> dict[str, str]:
 def post(who: Seat, **changes: str) -> _MonkeyPatchedWSGIResponse:
     page = who.client.get(who.url(URL))
     section = page.context["sections"][0]
-    data = form(was_0=section.binding.kind if section.binding else "", sig_0=section.sig)
+    data = form(
+        was_0=section.binding.kind if section.binding else "",
+        sig_0=section.sig,
+        base_0=section.base,
+    )
     return who.client.post(who.url(URL), data | changes)
 
 
@@ -253,9 +259,25 @@ def test_reread_queues_a_job_and_shows_the_helper_is_off() -> None:
         assert [j.payload for j in Job.objects.all()] == [{}]
 
 
+def test_without_a_helper_no_header_read_is_asked_and_the_upload_leads() -> None:
+    admin = seat("alpha", role="admin")
+    page = admin.client.get(admin.url(URL)).content.decode()
+    assert 'value="reread"' not in page  # 누르면 고른 파일만 잃는다(#386)
+    assert 'sc-btn--accent">올리기</button>' in page
+    assert admin.client.post(admin.url(URL), {"action": "reread"}).status_code == 302
+    with with_tenant(admin.tenant):
+        assert not Job.objects.exists()
+        headers.request()  # 전에 만든 일감 — 읽을 도우미가 없어 끝나지 않는다
+    assert "머리 줄 읽기 대기" not in admin.client.get(admin.url(URL)).content.decode()
+    state = admin.client.get(admin.url(URL), headers={"accept": "application/json"}).json()
+    assert (state["pending"], state["status"]) == (False, "")
+
+
 def test_changed_row_number_rereads_that_tab_only() -> None:
     admin = seat("alpha", role="admin")
     read(admin)
+    with with_tenant(admin.tenant):
+        Helper.objects.create(client_id="helper", seen_at=now())
     response = post(admin, action="reread", row_0="3")
     assert response.status_code == 302
     assert "다시 읽는 중" in admin.client.get(admin.url(URL)).content.decode()
@@ -264,7 +286,7 @@ def test_changed_row_number_rereads_that_tab_only() -> None:
         assert not SheetBinding.objects.filter(version__gt=0).exists()
 
 
-def test_picks_survive_the_redirect_until_the_read_is_shown() -> None:
+def test_picks_survive_refreshes_until_confirmed() -> None:
     admin = seat("alpha", role="admin")
     read(admin)
     post(admin, action="reread", read_0="1", col_0_C="", col_0_D="phone")
@@ -280,7 +302,105 @@ def test_picks_survive_the_redirect_until_the_read_is_shown() -> None:
     with with_tenant(admin.tenant):
         Job.objects.update(status=Job.Status.DONE)
     assert shown() == ("2", picked)  # 고치지 않은 번호는 새로 읽은 것
-    assert shown()[1] == {}  # 결과를 보인 뒤에는 두지 않는다
+    assert shown() == ("2", picked)  # 읽기가 끝난 뒤 새로고침해도 남는다(#341)
+
+    assert post(admin, col_0_C="", col_0_D="phone", row_0="2").status_code == 302  # 확인
+    assert "ledger_map_draft:alpha" not in admin.client.session
+
+
+def screen(who: Seat) -> Section:
+    shown: Section = who.client.get(who.url(URL)).context["sections"][0]
+    return shown
+
+
+def refresh(who: Seat, shown: Section, **changes: str) -> None:
+    """`shown` 화면에서 「새로고침」 — 그 화면의 값에 바꾼 것을 얹어 보낸다."""
+    data = {
+        "action": "keep",
+        "tab_0": shown.header.tab,
+        "was_0": shown.binding.kind if shown.binding else "",
+        "sig_0": shown.sig,
+        "base_0": shown.base,
+        "kind_0": shown.kind,
+        "row_0": shown.row_number,
+        "read_0": shown.row_number,
+        "id_0": shown.id_col,
+    } | {f"col_0_{r.column}": r.field for r in shown.rows}
+    who.client.post(who.url(URL), data | changes)
+
+
+def picked(shown: Section) -> tuple[str, str, dict[str, str]]:
+    return shown.kind, shown.id_col, {r.column: r.field for r in shown.rows if r.field}
+
+
+def arrive(fake: FakeProvider) -> None:
+    with llm_provider.override({"fake": fake}):
+        worker.run_once("test")
+
+
+def test_an_answer_that_arrived_before_the_refresh_is_shown() -> None:
+    """종류만 고르고 새로고침해도, 그새 온 제안의 코드 열·칸이 빈 값에 덮이지 않는다(#344 가)."""
+    admin = seat("alpha", role="admin")
+    read(admin)
+    waiting = screen(admin)
+    arrive(answer(("B", "name"), ("C", "phone")))
+    refresh(admin, waiting, kind_0="customers")
+    assert picked(screen(admin)) == ("customers", "A", {"B": "name", "C": "phone"})
+
+
+def test_an_answer_for_a_new_column_is_shown_after_a_refresh() -> None:
+    """맞춘 장부의 새 열 — 아무것도 고르지 않고 새로고침해도 제안이 보인다(#344 나)."""
+    admin = seat("alpha", role="admin")
+    bind(admin.tenant, {"customers": SheetMap(tab="거래처", id_col="A", columns={"name": "B"})})
+    read(admin)
+    waiting = screen(admin)
+    arrive(answer(("B", "name"), ("C", "phone")))
+    refresh(admin, waiting)
+    assert picked(screen(admin)) == ("customers", "A", {"B": "name", "C": "phone"})
+
+
+def test_a_suggestion_the_admin_cleared_stays_cleared() -> None:
+    admin = seat("alpha", role="admin")
+    read(admin)
+    suggest(admin, answer(("B", "name"), ("C", "phone")))
+    refresh(admin, screen(admin), col_0_C="")
+    for _ in range(2):  # 되살아난 화면에서 다시 눌러도 남는다
+        shown = screen(admin)
+        assert picked(shown) == ("customers", "A", {"B": "name"})
+        refresh(admin, shown)
+
+
+def test_keep_from_a_screen_older_than_the_read_does_not_move_picks() -> None:
+    admin = seat("alpha", role="admin")
+    read(admin)
+    post(admin, action="reread", read_0="1", col_0_C="", col_0_D="phone")
+    sig = admin.client.get(admin.url(URL)).context["sections"][0].sig
+    read(admin, values=["거래처코드", "구분", "상호", "전화번호", "메모"])  # 열이 하나 밀렸다
+    with with_tenant(admin.tenant):
+        Job.objects.update(status=Job.Status.DONE)
+    kept = form(was_0="", sig_0=sig, col_0_C="", col_0_D="phone", action="keep")
+    admin.client.post(admin.url(URL), kept)  # 옛 화면을 본 스크립트가 보낸다
+    section = admin.client.get(admin.url(URL)).context["sections"][0]
+    assert {r.column: r.field for r in section.rows if r.field} == {}
+
+
+def test_kept_picks_are_dropped_when_the_mapping_version_changes() -> None:
+    admin = seat("alpha", role="admin")
+    read(admin)
+    post(admin, action="keep", col_0_C="", col_0_D="phone")
+    bind(admin.tenant, {"customers": SheetMap(tab="거래처", id_col="A", columns={"name": "B"})})
+    section = admin.client.get(admin.url(URL)).context["sections"][0]
+    assert {r.column: r.field for r in section.rows if r.field} == {"B": "name"}
+    assert "ledger_map_draft:alpha" not in admin.client.session
+
+
+def test_a_refresh_before_the_ai_answer_does_not_blank_it() -> None:
+    admin = seat("alpha", role="admin")
+    read(admin)
+    post(admin, action="keep", kind_0="", id_0="", col_0_B="", col_0_C="")
+    suggest(admin, answer(("B", "name")))
+    section = admin.client.get(admin.url(URL)).context["sections"][0]
+    assert {r.column: r.field for r in section.rows if r.field} == {"B": "name"}
 
 
 def test_an_old_session_draft_without_heads_still_shows_the_page() -> None:
@@ -373,7 +493,10 @@ def test_confirmed_map_is_shown_before_any_header_is_read() -> None:
     assert "머리 줄을 읽기 전이라 바꿀 수 없습니다" in page  # 읽기 전용인 까닭(#254-7)
     assert "B열 B열" not in page  # 머리 글이 없는 열은 열 글자만(#227-11)
     assert "읽은 머리 줄이 없습니다." not in page
-    assert 'value="reread"' in page and 'value="confirm"' not in page
+    assert 'value="confirm"' not in page
+    with with_tenant(admin.tenant):
+        Helper.objects.create(client_id="helper", seen_at=now())
+    assert 'value="reread"' in admin.client.get(admin.url(URL)).content.decode()
 
     read(admin)
     page = admin.client.get(admin.url(URL)).content.decode()

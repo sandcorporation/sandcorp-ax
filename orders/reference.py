@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
-from django.db import transaction
+from django.db import models, transaction
 
 from connector import mapping
+from connector.common_model import FIELDS
 from connector.models import ColumnMap
 from orders import parser
 from orders.models import Customer, Product, VagueWord
@@ -79,6 +81,24 @@ def replace(data: dict[str, Any]) -> parser.Reference:
             position=i, pattern=v.pattern, candidates=list(v.candidates), why=v.why
         )
     return ref
+
+
+def row_problem(part: str, key: str, values: Mapping[str, Any]) -> str:
+    """사본 한 줄을 거래처·품목 표에 담지 못하는 까닭(담을 수 있으면 빈 글)."""
+    model: type[models.Model] | None = {"customers": Customer, "products": Product}.get(part)
+    if model is None:
+        return ""
+    labels = {f.name: f.label for f in FIELDS[part]} | {"code": "코드"}
+    for name, value in {**values, "code": key}.items():
+        if name not in labels or name in ("address", "aliases", "price") or value is None:
+            continue  # 주소는 잘라 담고, 다른 이름은 길이 한도가 없다
+        limit = model._meta.get_field(name).max_length or 0  # type: ignore[union-attr]
+        if len(str(value)) > limit:
+            return f"{labels[name]}: {limit}자를 넘는 값"
+    price = values.get("price")
+    if part == "products" and price is not None and not 0 <= price < 2**31:
+        return f"{labels['price']}: 범위를 벗어난 값 「{price}」"
+    return ""
 
 
 @transaction.atomic

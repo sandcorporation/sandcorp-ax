@@ -15,6 +15,7 @@ class ModelField:
     name: str
     label: str
     required: bool = False
+    type: str = ""  # 파일 값을 맞추는 꼴: "number"·"date"·"soft_date"(글도 둔다), 빈 글이면 글
 
 
 KINDS: dict[str, str] = {"customers": "거래처", "products": "품목", "orders": "주문"}
@@ -37,17 +38,17 @@ FIELDS: dict[str, tuple[ModelField, ...]] = {
         ModelField("name", "이름", required=True),
         ModelField("unit", "단위", required=True),
         ModelField("spec", "규격"),
-        ModelField("price", "단가"),
+        ModelField("price", "단가", type="number"),
         ModelField("aliases", "다른 이름"),
     ),
     "orders": (
-        ModelField("received_at", "받은 날", required=True),
+        ModelField("received_at", "받은 날", required=True, type="date"),
         ModelField("customer_code", "거래처 코드", required=True),
         ModelField("code", "품목 코드", required=True),
-        ModelField("qty", "수량", required=True),
+        ModelField("qty", "수량", required=True, type="number"),
         ModelField("unit", "단위"),
-        ModelField("price", "단가"),
-        ModelField("delivery_date", "배송일"),
+        ModelField("price", "단가", type="number"),
+        ModelField("delivery_date", "배송일", type="soft_date"),
         ModelField("customer_name", "거래처 이름"),
         ModelField("item_raw", "받은 품목 글"),
         ModelField("at", "받은 때"),

@@ -88,10 +88,11 @@ def test_거래처를_기다리는_줄은_단가_확인_목록에_없다() -> No
     assert P.needs_price(_row("K", 1, "2026-04-13 09:30"))
 
 
-def test_거래처가_비면_먼저_고를_것을_말한다() -> None:
+def test_거래처가_비면_칸_이름만_말한다() -> None:
+    """선택지는 화면 상태마다 달라 이름을 적지 않는다(#319)."""
     d = parse("복합비료 10포", "모르는이", "2026-04-14 08:15", [])
     (miss,) = [m for m in P.validate(ref(), d) if m["field"] == "customer"]
-    assert "같음·다른 거래처·새 거래처 중 하나를 먼저 고르세요" in miss["msg"]
+    assert miss["msg"] == "거래처"
 
 
 def test_동명_거래처는_카드_제목에_구분_값까지_보인다() -> None:
@@ -118,3 +119,14 @@ def test_동명_거래처는_카드_제목에_구분_값까지_보인다() -> No
 
     assert title("A") == "김철수 · 010-0000-0001"
     assert title("C") == "박말순"
+
+
+def test_품목_줄은_그_글_줄_전체를_들고_다닌다() -> None:
+    text = "본관, 상토 10포, 비료 5포 3층으로\n고토 2포"
+    lines = P.build_lines(ref(), text)
+    assert [line.line_text for line in lines] == [text.split("\n")[0]] * 2 + ["고토 2포"]
+
+
+def test_아주_긴_글_줄은_품목_조각만_남긴다() -> None:
+    (line,) = P.build_lines(ref(), "안녕하세요 " * 100 + ", 상토 10포")
+    assert line.line_text == "" and line.raw == "상토 10포"

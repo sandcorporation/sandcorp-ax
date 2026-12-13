@@ -19,6 +19,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -111,6 +113,16 @@ class Missing(Exception):
         self.missing = missing
 
 
+class Stale(Exception):
+    """카드 폼이 본 초안이 지금 초안과 다르다 — 그 폼은 저장하지 않는다."""
+
+
+def version(message: Message) -> str:
+    """저장한 초안의 판. 카드가 싣고 가면 `services.check_card` 가 견준다."""
+    text = json.dumps(of(message).versioned(message.draft), sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
 @dataclass(frozen=True)
 class AiAsk:
     """AI 단계에 물을 것: 프롬프트 목적, 변수, 물은 칸."""
@@ -127,6 +139,23 @@ NO_SENDER = "보낸 사람 없음"
 NO_CUSTOMER = "고객 메일 없음"  # 직원이 전달한 문의 건에 고객 메일을 아직 안 넣었을 때
 PURGED_NAME = "지운 건"  # 보관 기한이 지나 원문을 비운 건
 UNNAMED = (NO_SENDER, NO_CUSTOMER, PURGED_NAME)  # 「누구 건」 이름이 아닌 것들
+
+
+@dataclass(frozen=True)
+class LooseWrite:
+    """건 없이 엑셀에 갈 일감(단가 등)."""
+
+    id: str  # 일감 id
+    label: str
+    writing: bool = False  # 도우미가 쓰는 중
+    closed: bool = False  # 오늘 사람이 「직접 넣음」으로 닫았다
+
+    @property
+    def state(self) -> str:
+        """쓰기 상태의 갈래(`intake.views.WRITE_STATES`)."""
+        if self.closed:
+            return "manual"
+        return "writing" if self.writing else "waiting"
 
 
 class Flow:
@@ -157,6 +186,22 @@ class Flow:
     write_sheet: str = ""
     write_label: str = ""  # 쓰는 장부 이름(쓰기 상태 화면)
     spec: Mapping[str, Any] = {}  # DB 업무 정의(`ConfigFlow`), 코드 업무는 빈 값
+    exports: bool = False  # 쓰기 대기를 엑셀로 내려받고 여럿을 「직접 넣음」으로 닫는 업무
+
+    def versioned(self, draft: Mapping[str, Any]) -> Any:
+        """초안 판(`version`)이 견주는 부분."""
+        return draft
+
+    def export(self, ids: Sequence[str]) -> bytes:
+        """대기 쓰기의 줄 id 들(과 이 흐름의 `loose_writes`)을 엑셀 장부 꼴의 파일로."""
+        raise NotImplementedError
+
+    def unpriced(self, ids: Sequence[str]) -> int:
+        """`export(ids)` 파일에서 단가가 빈 줄 수."""
+        return 0
+
+    def loose_writes(self) -> list[LooseWrite]:
+        return []
 
     def drafts(self, text: str, today: str) -> list[tuple[str, dict[str, Any]]]:
         """붙여넣은 글 → 건마다 (원문, 초안)."""
@@ -250,6 +295,10 @@ class Flow:
     def write_rows(self, ids: Sequence[str]) -> list[dict[str, Any]]:
         """어댑터가 쓸 줄들: [{"id": 원래 줄을 찾는 id, "cells": {칸: 값}}]."""
         return []
+
+    def row_problem(self, sheet: str, key: str, values: Mapping[str, Any]) -> str:
+        """올린 파일의 줄 하나를 기준 자료로 담지 못하는 까닭(담을 수 있으면 빈 글)."""
+        return ""
 
     def on_snapshot(self, sheet: str, rows: list[dict[str, Any]]) -> None:
         """어댑터가 읽어 온 시트(id 가 겹치지 않는 줄)를 흐름 기준 자료로."""

@@ -16,12 +16,32 @@ from sandcorp_kit.core.models import Tenant
 from connector.models import ColumnMap, SheetBinding, Snapshot, SnapshotRow
 from orders.models import Customer
 
+# 멈춤 방지 10초는 본문에만 — 파일만 돌리면 첫 시험 setup 에 시험 DB 만들기(약 6초)가 붙는다.
+pytestmark = pytest.mark.timeout(10, func_only=True)
+
 BEFORE = [
     ("connector", "0007_header_job"),
     ("orders", "0001_initial"),
     ("intake", "0017_proposal_ledger"),
 ]
+# 앞으로는 잎 판이 아니라 여기까지만 간다 — 판마다 테넌트에 이어진 모형을 모두 다시 그려, 뒤에
+# 판이 쌓일수록 시험 CPU 가 는다.
+MOVED = [("connector", "0009_move_customer_columns"), ("orders", "0003_drop_customer_columns")]
+CODED = [*MOVED, ("intake", "0018_customer_code")]  # 건·넘길 일의 거래처 코드 칸까지
 LONG = "영업 담당자 이름" * 8  # 58자를 넘는 장부 머리
+
+
+class _Executor(MigrationExecutor):
+    """되돌릴 판을 전체 계획의 뒤에 둔다.
+
+    Django 는 첫 되돌릴 판 뒤의 판을 모두(되돌리지 않는 앱·kit 까지) 모형을 그린 채 다시 재생한다.
+    되돌릴 판에는 남는 판이 기대지 않으므로 뒤로 보내도 순서가 맞다.
+    """
+
+    def _migrate_all_backwards(self, plan: Any, full_plan: Any, fake: bool) -> Any:
+        undone = {migration for migration, _ in plan}
+        late = sorted(full_plan, key=lambda step: step[0] in undone)
+        return super()._migrate_all_backwards(plan, late, fake)  # type: ignore[misc]
 
 
 def _migrate(executor: MigrationExecutor, targets: list[tuple[str, str]] | None = None) -> None:
@@ -31,7 +51,7 @@ def _migrate(executor: MigrationExecutor, targets: list[tuple[str, str]] | None 
 
 @pytest.fixture
 def executor(transactional_db: None) -> Generator[MigrationExecutor]:
-    run = MigrationExecutor(connection)
+    run = _Executor(connection)
     yield run
     _migrate(run)  # 마지막 판까지(뒤 시험의 표)
 
@@ -139,7 +159,7 @@ def test_old_columns_move_to_extra(
     executor: MigrationExecutor, seeded: tuple[Tenant, Tenant, Tenant]
 ) -> None:
     ledger, clash, loose = seeded
-    _migrate(executor)
+    _migrate(executor, MOVED)
 
     cut = LONG[:58]
     assert _columns(ledger) == {
@@ -298,7 +318,7 @@ def test_empty_database_rolls_back_and_forward(emptied: MigrationExecutor) -> No
     assert {"kind", "village", "sales"} <= _customer_columns()
     assert not {"extra", "address"} & _customer_columns()
     assert _coded() == [False, False]
-    _migrate(emptied)
+    _migrate(emptied, CODED)
     assert _coded() == [True, True]
     assert {"extra", "address"} <= _customer_columns()
     assert not {"kind", "village", "sales"} & _customer_columns()

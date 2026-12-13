@@ -489,3 +489,19 @@ def test_item_select_shows_its_name_at_390px(
         return e.clientWidth - pad - c.measureText(e.options[e.selectedIndex].text).width }"""
     )
     assert room >= 0, f"글이 {-room:.0f}px 잘린다"
+
+
+def test_card_shows_the_price_list_price_of_the_picked_item(
+    page: Page, live_server: LiveServer, staff: Seat
+) -> None:
+    """단가(참고)는 고른 품목의 단가표 단가다(#298)."""
+    text = "[선우길] [오전 5:50] 들찬 NK 웃거름 18-0-16 삼십포"
+    assert staff.client.post(staff.url(), {"text": text}).status_code == 303
+    _login(page, live_server, staff)
+    page.goto(staff.url())
+    price = page.locator("[data-list-price]")
+    expect(price).to_have_text("21500")
+    page.get_by_role("combobox", name="품목").select_option("F03")
+    expect(price).to_have_text("5500")
+    page.get_by_role("combobox", name="품목").select_option("")
+    expect(price).to_have_text("없음")

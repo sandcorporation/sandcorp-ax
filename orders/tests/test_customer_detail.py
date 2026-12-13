@@ -186,4 +186,4 @@ def test_detail_names_empty_cells_the_item_and_the_copy_read_time(
     assert "<dt>마을</dt><dd>사본에 값 없음</dd>" in body
     orders = body.split("최근 주문")[1].split("최근 건")[0]
     assert "들찬 복합비료 21-17-17 20kg" in orders and "부탁" not in orders
-    assert '사본 읽은 때 <span class="ax-mono">' in body
+    assert '사본 <span data-origin>도우미 · <span class="ax-mono">' in body

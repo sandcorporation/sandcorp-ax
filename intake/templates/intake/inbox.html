@@ -3,7 +3,7 @@
 {% block main %}
 <div class="sc-page-head ax-head"><h1 class="sc-page-head-title">확인할 건</h1><dl class="ax-stats ax-head-stats" role="group" aria-label="현황"><div class="ax-stat"><dt class="ax-stat-label">남음</dt><dd class="ax-stat-value">{{ pending }}</dd></div><div class="ax-stat{% if held %} ax-stat--warn{% endif %}"><dt class="ax-stat-label">보류</dt><dd class="ax-stat-value">{{ held }}</dd></div><div class="ax-stat"><dt class="ax-stat-label">건당</dt><dd class="ax-stat-value">{{ median|seconds }}</dd></div></dl></div>
 {% if notice %}<div role="alert" tabindex="-1" autofocus class="sc-alert sc-alert--error ax-alert">{% include "web/_icon.html" with name="warn" %}<span>{{ notice }}</span></div>{% endif %}
-{% if flow.enabled %}<form method="post" action="{{ inbox_url }}" class="sc-panel ax-paste" aria-labelledby="paste-l">
+{% if flow.enabled %}<form method="post" autocomplete="off" action="{{ inbox_url }}" class="sc-panel ax-paste" aria-labelledby="paste-l">
 {% csrf_token %}
 <div class="sc-field" style="flex: 999 1 320px">
 <label id="paste-l" class="sc-field-label" for="paste">{{ flow_def.source_label }} 붙여넣기</label>
@@ -33,7 +33,7 @@
 <summary class="sc-chip">버림 {{ g.dropped|length }}</summary>
 <ul class="ax-dropbox" aria-label="버린 건">{% for x in g.dropped %}
 <li{% if g.opened == x.message.id %} aria-current="true"{% endif %}><span><span class="ax-mono">{{ x.no }}</span> <span class="ax-struck">{{ x.name }}</span> · {{ x.summary }}</span>
-<form method="post" action="{% url 'intake:decide' slug=tenant.slug message_id=x.message.id %}">{% csrf_token %}<button type="submit" name="action" value="restore" class="sc-btn sc-btn--secondary sc-btn--sm" aria-label="{{ x.no }}번 {{ x.name }} 되살리기"{% if g.opened == x.message.id %} data-focus{% endif %}>되살리기</button></form></li>
+<form method="post" autocomplete="off" action="{% url 'intake:decide' slug=tenant.slug message_id=x.message.id %}">{% csrf_token %}<button type="submit" name="action" value="restore" class="sc-btn sc-btn--secondary sc-btn--sm" aria-label="{{ x.no }}번 {{ x.name }} 되살리기"{% if g.opened == x.message.id %} data-focus{% endif %}>되살리기</button></form></li>
 {% endfor %}</ul>
 </details>{% endif %}
 </div>
@@ -78,8 +78,8 @@
 <blockquote class="ax-raw" style="margin: 0">{{ d.text|without_subject:mail|highlight:raw }}</blockquote>
 </figure>
 {% if card.extra.panel %}<div class="ax-draft">{% include card.extra.panel %}{% endif %}
-<form method="post" class="ax-draft" action="{% url 'intake:decide' slug=tenant.slug message_id=m.id %}" aria-label="초안">
-{% csrf_token %}
+<form method="post" class="ax-draft" action="{% url 'intake:decide' slug=tenant.slug message_id=m.id %}" aria-label="초안" autocomplete="off">
+{% csrf_token %}<input type="hidden" name="draft-version" value="{{ version }}"><input type="hidden" name="draft-customer" value="{{ m.customer_code }}">
 <div class="ax-pane-h" style="margin: 0"><span class="sc-field-label">초안</span><span class="sc-badge sc-badge--neutral">{{ flow_def.label }} 칸</span></div>
 {% if card.errors or card.dups %}<div id="save-e" role="alert" tabindex="-1" autofocus class="sc-alert sc-alert--error ax-alert">{% include "web/_icon.html" with name="warn" %}<span><strong>확인하지 못했습니다.</strong>{% if card.errors %} 빈 칸: {{ card.errors|join:", " }}{% endif %}{% if card.dups %} 장부에 같은 주문: {{ card.dups|join:", " }}{% endif %}</span></div>{% endif %}
 {% include flow_def.card_template %}

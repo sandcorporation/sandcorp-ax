@@ -10,6 +10,17 @@ document.addEventListener("keydown", (event) => {
 
 // 동작 뒤 초점은 web/base.html 끝의 인라인 스크립트가 옮긴다 — 이 파일은 늦게 올 수 있다(이슈 202).
 
+// 거래처 단추는 옆의 주문 칸 값도 함께 보낸다 — 고친 것이 되돌아가지 않게(이슈 378)
+document.addEventListener("formdata", (event) => {
+  const form = event.target;
+  if (!(form instanceof HTMLFormElement) || !form.classList.contains("ax-cust")) return;
+  const draft = form.closest(".ax-draft")?.querySelector("form.ax-draft");
+  if (!draft) return;
+  for (const [name, value] of new FormData(draft)) {
+    if (name !== "csrfmiddlewaretoken") event.formData.append(name, value);
+  }
+});
+
 // 처리를 바꾸면 그 처리에만 쓰는 칸(data-kinds)을 바로 보이거나 숨긴다.
 document.addEventListener("change", (event) => {
   const select = event.target;
@@ -19,6 +30,11 @@ document.addEventListener("change", (event) => {
   }
   const ok = select.form.querySelector("[data-ok-labels]");
   if (ok) ok.querySelector("[data-ok-text]").textContent = JSON.parse(ok.dataset.okLabels)[select.value] || "확인";
+  // 저절로 채운 배송일은 새 주문에만 쓴다 — 다른 처리로 바꾸면 비운다(이슈 372)
+  const date = select.form.querySelector("[data-guessed]");
+  if (!date) return;
+  if (select.value === "order") date.value ||= date.dataset.guessed;
+  else if (date.value === date.dataset.guessed) date.value = "";
 });
 
 // 처리 바꾸기 단추(data-set-kind): 처리 칸을 그 값으로 바꾼다(위 change 처리가 칸·단추 글을 맞춘다).
@@ -29,6 +45,17 @@ document.addEventListener("click", (event) => {
   select.value = button.dataset.setKind;
   select.dispatchEvent(new Event("change", { bubbles: true }));
   select.focus();
+});
+
+// 품목을 바꾸면 그 줄의 단가(참고)를 단가표 값으로 바꾼다.
+document.addEventListener("change", (event) => {
+  const select = event.target;
+  if (!(select instanceof HTMLSelectElement) || !select.name.startsWith("code-")) return;
+  const out = select.closest(".ax-line")?.querySelector("[data-list-price]");
+  if (!out) return;
+  const price = [...select.options].find((o) => o.value === select.value && o.dataset.price)?.dataset.price;
+  out.textContent = price || "없음";
+  out.parentElement.className = price ? "ax-muted" : "sc-tone-warning";
 });
 
 // 거래처를 고르면 「기존 주문」 후보를 그 거래처의 것으로 바로 바꾼다(고르기 전엔 거래처 후보들).
@@ -62,6 +89,14 @@ document.addEventListener("change", (event) => {
 document.addEventListener("change", (event) => {
   const input = event.target;
   if (input instanceof HTMLInputElement && input.hasAttribute("data-submit") && input.form) input.form.requestSubmit();
+});
+
+// 알림 닫기: 초점이 문서 처음으로 떨어지지 않게 본문에 둔다.
+document.addEventListener("click", (event) => {
+  const button = event.target instanceof Element && event.target.closest("[data-close-toast]");
+  if (!button) return;
+  button.closest("[data-toast]").remove();
+  document.querySelector("main").focus({ preventScroll: true });
 });
 
 // 인쇄 단추(data-print): 브라우저 인쇄 창을 연다.
@@ -194,6 +229,7 @@ let ledgerPolling = false;
 async function ledgerRefresh(form) {
   const body = new FormData(form);
   body.set("action", "keep");
+  body.delete("file"); // 고르던 값만 — 아직 안 올린 파일은 보내지 않는다
   const response = await fetch(window.location.href, { method: "POST", body });
   if (!response.ok) return;
   const page = new DOMParser().parseFromString(await response.text(), "text/html");
@@ -266,7 +302,7 @@ function ledgerExtra(select) {
 function ledgerSignature(form) {
   const parts = [];
   for (const el of form.querySelectorAll("select, input")) {
-    if (el.name && !el.name.startsWith("role_") && el.name !== "action") parts.push(el.name + "=" + el.value);
+    if (el.name && el.type !== "file" && !el.name.startsWith("role_") && el.name !== "action") parts.push(el.name + "=" + el.value);
   }
   return parts.join("&");
 }
@@ -354,3 +390,18 @@ for (const back of document.querySelectorAll("[data-back]")) {
   back.hidden = false;
   back.addEventListener("click", () => history.back());
 }
+
+// 보낸 폼은 잠깐 잠근다 — 두 번 누른 둘째는 보내지 않는다. `requestSubmit()` 은 누른 단추가 없다.
+// 요청을 멈춰도 화면에는 사건이 없어 시간으로 푼다(이슈 399). 그 뒤 다시 보낸 것은 서버가 받는다(이슈 395).
+const SENT_LOCK_MS = 3000;
+document.addEventListener("submit", (event) => {
+  const form = event.target;
+  if (event.defaultPrevented || !event.submitter || form.method !== "post") return;
+  const now = performance.now();
+  if (now - form.dataset.sent < SENT_LOCK_MS) event.preventDefault(); // 보낸 적 없으면 NaN 이라 보낸다
+  else form.dataset.sent = now;
+});
+// 뒤로 가기로 되살아난 화면은 다시 보낼 수 있다.
+window.addEventListener("pageshow", () => {
+  for (const form of document.querySelectorAll("form[data-sent]")) delete form.dataset.sent;
+});

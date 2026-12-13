@@ -10,7 +10,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
 
 from django.contrib.auth.base_user import AbstractBaseUser
@@ -205,7 +205,7 @@ def linked(proposal: CustomerProposal) -> list[Message]:
 def release(proposal: CustomerProposal, code: str, name: str) -> None:
     """거래처 코드가 정해졌다: 확인 전 주문은 그 코드를 고른 상태로, 확인해 둔 주문은 줄에 코드를
     채우고 미뤄 둔 장부 쓰기를 만든다. 부른 쪽 트랜잭션에서 돈다."""
-    ref, rows = reference.current(), services.ledger_rows()
+    ref, rows = reference.current(), services.draft_ledger()
     for message in linked(proposal):
         held = _held(message)
         if message.state not in Message.OPEN and not held.exists():
@@ -228,11 +228,21 @@ def _held(message: Message) -> QuerySet[OrderLine]:
     return OrderLine.objects.filter(message=message, customer_code="")
 
 
+def nothing() -> None:
+    """`keep` 을 안 주는 곳(Slack·거래처 쓰기 화면)은 남길 화면 값이 없다."""
+
+
 @transaction.atomic
 def match(
-    proposal_id: str, code: str, *, by: AbstractBaseUser, scopes: Collection[str]
+    proposal_id: str,
+    code: str,
+    *,
+    by: AbstractBaseUser,
+    scopes: Collection[str],
+    keep: Callable[[], None] = nothing,
 ) -> Rejected | None:
-    """같음·다른 거래처: 장부의 그 거래처로 맞춘다."""
+    """같음·다른 거래처: 장부의 그 거래처로 맞춘다. `keep` 은 받아들여진 단계에서만, 제안을
+    잠근 채 부른다(`new`·`discard`·`ledger_writes` 도 같다)."""
     found = Customer.objects.filter(code=code).first()
     proposal, result = proposals.apply(
         proposal_id, Event.MATCH, by=by, scopes=scopes, code=found.code if found else ""
@@ -240,17 +250,25 @@ def match(
     if isinstance(result, Rejected):
         return result
     assert found is not None
+    keep()
     release(proposal, found.code, found.name)
     return None
 
 
 @transaction.atomic
-def new(proposal_id: str, *, by: AbstractBaseUser, scopes: Collection[str]) -> Rejected | None:
+def new(
+    proposal_id: str,
+    *,
+    by: AbstractBaseUser,
+    scopes: Collection[str],
+    keep: Callable[[], None] = nothing,
+) -> Rejected | None:
     """새 거래처: 등록 초안으로. 코드 제안이 없으면 지금 채운다."""
     _serialize()
     proposal, result = proposals.apply(proposal_id, Event.NEW, by=by, scopes=scopes)
     if isinstance(result, Rejected):
         return result
+    keep()
     if "code" not in proposal.draft:
         proposal.draft = {**proposal.draft, "code": proposals.propose_code()}
         proposal.save(update_fields=["draft"])
@@ -260,11 +278,18 @@ def new(proposal_id: str, *, by: AbstractBaseUser, scopes: Collection[str]) -> R
 
 
 @transaction.atomic
-def discard(proposal_id: str, *, by: AbstractBaseUser, scopes: Collection[str]) -> Rejected | None:
+def discard(
+    proposal_id: str,
+    *,
+    by: AbstractBaseUser,
+    scopes: Collection[str],
+    keep: Callable[[], None] = nothing,
+) -> Rejected | None:
     """버리기(되돌릴 수 없음): 묶인 주문도 버린다. 아직 장부에 안 쓴 확인 줄은 지운다."""
     proposal, result = proposals.apply(proposal_id, Event.DISCARD, by=by, scopes=scopes)
     if isinstance(result, Rejected):
         return result
+    keep()
     for message in linked(proposal):
         waited, _ = _held(message).delete()
         if message.state in Message.OPEN or waited:

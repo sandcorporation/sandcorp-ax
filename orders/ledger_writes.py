@@ -9,7 +9,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 
 from django.contrib.auth.base_user import AbstractBaseUser
 from django.db import connection, transaction
@@ -37,6 +37,7 @@ def write(
     *,
     by: AbstractBaseUser,
     scopes: Collection[str],
+    keep: Callable[[], None] = customers.nothing,
 ) -> Rejected | None:
     """「장부에 쓰기」: 거래처 시트에 새 줄을 쓰는 일감 하나. `fields` 는 초안에 덮어쓸 칸이고,
     비우면 초안 그대로 쓴다. 같이 누른 늦은 쪽은 「이미 쓰는 중」을 받는다."""
@@ -47,6 +48,7 @@ def write(
     )
     if isinstance(result, Rejected):
         return result
+    keep()
     proposal.draft = draft
     proposal.save(update_fields=["draft"])
     _send(proposal)
@@ -69,10 +71,13 @@ def register_later(
     *,
     by: AbstractBaseUser,
     scopes: Collection[str],
+    keep: Callable[[], None] = customers.nothing,
 ) -> Rejected | None:
     """등록 뒤 다시 맞추기: 사람이 장부에 넣을 코드를 기다린다."""
     code = fields.get("code", "")
-    return _await_copy(proposal_id, Event.REGISTER_LATER, code, fields, by=by, scopes=scopes)
+    return _await_copy(
+        proposal_id, Event.REGISTER_LATER, code, fields, by=by, scopes=scopes, keep=keep
+    )
 
 
 def manual(
@@ -98,11 +103,13 @@ def _await_copy(
     *,
     by: AbstractBaseUser,
     scopes: Collection[str],
+    keep: Callable[[], None] = customers.nothing,
 ) -> Rejected | None:
     _lock_copy()
     proposal, result = proposals.apply(proposal_id, event, by=by, scopes=scopes, code=code)
     if isinstance(result, Rejected):
         return result
+    keep()
     if fields:
         proposal.draft = {**proposal.draft, **fields}
         proposal.save(update_fields=["draft"])

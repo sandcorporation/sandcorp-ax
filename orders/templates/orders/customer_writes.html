@@ -14,7 +14,7 @@
 {% if r.why %}<span class="ax-wrow-reason" id="why-{{ r.id }}">{{ r.why }}</span>{% endif %}
 {% if r.by_hand %}{% include "orders/_ledger_entry.html" with name=r.name code=r.code draft=r.draft state=r.state.value %}{% endif %}
 {% if r.orders %}<details class="ax-drop"><summary class="ax-link">묶인 주문 {{ r.orders|length }} · {{ r.orders_state }}</summary><ul class="ax-bound">{% for o in r.orders %}<li><a class="ax-link" href="{{ o.url }}">{{ o.label }}</a> <span class="sc-badge sc-badge--neutral">{{ o.state }}</span></li>{% endfor %}</ul></details>{% endif %}
-{% if opened.proposal == r.id and opened.act == "discard" and r.open and not r.writing %}<form method="post" action="{{ request.path }}" role="alertdialog" aria-labelledby="ask-{{ r.id }}" class="sc-alert sc-alert--error ax-ask">
+{% if opened.proposal == r.id and opened.act == "discard" and r.open and not r.writing %}<form method="post" autocomplete="off" action="{{ request.path }}" role="alertdialog" aria-labelledby="ask-{{ r.id }}" class="sc-alert sc-alert--error ax-ask">
 {% csrf_token %}<input type="hidden" name="proposal" value="{{ r.id }}">
 <p id="ask-{{ r.id }}" class="sc-alert-title">버리면 묶인 주문 {{ r.orders|length }}건도 버립니다. 되돌릴 수 없습니다.</p>
 <div class="ax-ask-acts">
@@ -22,7 +22,7 @@
 <a class="sc-btn sc-btn--secondary sc-btn--sm" href="?back={{ r.discard_spot }}" data-esc data-focus>그대로 두기</a>
 </div>
 </form>
-{% elif opened.proposal == r.id and opened.form and r.open %}<form method="post" action="{{ request.path }}" class="ax-ask" aria-label="{{ r.name }} {{ opened.form.label }}">
+{% elif opened.proposal == r.id and opened.form and r.open %}<form method="post" autocomplete="off" action="{{ request.path }}" class="ax-ask" aria-label="{{ r.name }} {{ opened.form.label }}">
 {% csrf_token %}<input type="hidden" name="proposal" value="{{ r.id }}">
 <div class="sc-field"><label class="sc-field-label" for="code-{{ r.id }}">{{ opened.form.field }}</label><input id="code-{{ r.id }}" name="code" class="sc-input ax-mono" maxlength="64" autocomplete="off" data-focus value="{{ opened.code }}"{% if opened.error %} aria-invalid="true" aria-describedby="code-{{ r.id }}-e"{% endif %}>{% if opened.error %}<p class="sc-field-error" id="code-{{ r.id }}-e" role="alert">{{ opened.error }}</p>{% endif %}</div>
 <div class="ax-ask-acts">
@@ -31,7 +31,7 @@
 </div>
 </form>
 {% elif r.open %}<span class="ax-wrow-acts">
-{% for b in r.buttons %}{% if b.act == "resend" %}<form method="post" action="{{ request.path }}" class="ax-inline">{% csrf_token %}<input type="hidden" name="proposal" value="{{ r.id }}"><button type="submit" name="action" value="resend" class="sc-btn sc-btn--secondary sc-btn--sm" aria-label="{{ r.name }} {{ b.label }}">{{ b.label }}</button></form>{% else %}<a class="sc-btn sc-btn--secondary sc-btn--sm" href="?act={{ b.act }}&amp;p={{ r.id }}" aria-label="{{ r.name }} {{ b.label }}"{% if back == b.spot %} data-focus{% endif %}>{{ b.label }}</a>{% endif %}
+{% for b in r.buttons %}{% if b.act == "resend" %}<form method="post" autocomplete="off" action="{{ request.path }}" class="ax-inline">{% csrf_token %}<input type="hidden" name="proposal" value="{{ r.id }}"><button type="submit" name="action" value="resend" class="sc-btn sc-btn--secondary sc-btn--sm" aria-label="{{ r.name }} {{ b.label }}">{{ b.label }}</button></form>{% else %}<a class="sc-btn sc-btn--secondary sc-btn--sm" href="?act={{ b.act }}&amp;p={{ r.id }}" aria-label="{{ r.name }} {{ b.label }}"{% if back == b.spot %} data-focus{% endif %}>{{ b.label }}</a>{% endif %}
 {% endfor %}{% if r.writing %}<button type="button" class="sc-btn sc-btn--secondary sc-btn--sm" disabled aria-label="{{ r.name }} 버리기" aria-describedby="why-{{ r.id }}">버리기</button>{% else %}<a class="sc-btn sc-btn--secondary sc-btn--sm" href="?act=discard&amp;p={{ r.id }}" aria-label="{{ r.name }} 버리기"{% if back == r.discard_spot %} data-focus{% endif %}>버리기</a>{% endif %}
 </span>{% endif %}
 </article>

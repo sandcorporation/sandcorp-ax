@@ -12,7 +12,9 @@ from django.db import transaction
 from django.db.models import Q
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect, JsonResponse
 from django.shortcuts import get_object_or_404, render
+from django.urls import reverse
 from django.utils import timezone
+from django.utils.http import content_disposition_header
 from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import current_tenant
 from sandcorp_kit.documents.errors import RenderFailed
@@ -20,10 +22,10 @@ from sandcorp_kit.perm.check import current_principal
 
 from accounts.access import member_api, member_page
 from connector import replies, writes
+from connector.jobs import held_sheets
 from connector.models import Job, Write
 from intake import (
     ai,
-    card_hooks,
     confirming,
     flows,
     mail_settings,
@@ -227,6 +229,7 @@ def _page(
             "card": card,
             "m": card.message,
             "d": card.draft,
+            "version": flows.version(card.message),
             "alerts": [*flow.alerts(card), *ai_alerts],
             "raw": flow.evidence(card),
             "ok_label": flow.ok_label(card),
@@ -406,6 +409,30 @@ def _reply_step(request: HttpRequest, message: Message, action: str) -> HttpResp
     return HttpResponseRedirect(shell.flow_url("writes", request.ax_flow), status=303)  # type: ignore[attr-defined]
 
 
+STALE = "초안이 그 사이 바뀌어 저장하지 않았습니다"
+# 이미 정한 건에 온 카드·결정 폼에 하는 말(#392). 열쇠는 `AlreadyDecided` 의 건 상태.
+LATE = {
+    Message.State.CONFIRMED: "이미 확인한 건이라 고친 값은 들어가지 않았습니다",
+    Message.State.SKIPPED: "이미 버린 건이라 고친 값은 들어가지 않았습니다",
+    Message.State.HELD: "이미 보류한 건이라 고친 값은 들어가지 않았습니다",
+    Message.State.PENDING: "이미 되살린 건입니다",
+}
+
+
+def decided(request: HttpRequest, message: Message, text: str) -> HttpResponse:
+    """알리고 그 건을 보여 준다(확인한 건은 건 읽기) — 다른 건으로 넘어가지 않는다."""
+    message.refresh_from_db(fields=["state"])
+    shell.notify(request, text, focus=True)
+    return HttpResponseRedirect(shell.case_url(message), status=303)
+
+
+def stale(request: HttpRequest, message_id: str) -> HttpResponse:
+    """옛 화면의 카드 폼: 저장하지 않았다고 알리고 지금 초안을 다시 그린다(`request.ax_flow`)."""
+    shell.notify(request, f"{STALE}.", focus=True)
+    inbox = shell.flow_url("inbox", request.ax_flow)  # type: ignore[attr-defined]
+    return HttpResponseRedirect(f"{inbox}?m={message_id}", status=303)
+
+
 @member_page("intake.confirm")
 def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
     message = get_object_or_404(Message.objects.select_related("paste"), pk=message_id)
@@ -422,20 +449,22 @@ def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
         if action == "manual" and request.POST.get("sure") != "1":
             notice = "확인 단계를 거치지 않아 닫지 않았습니다."
             return _writes_page(request, status=400, notice=notice)
-        if action in STEPS:
+        if action in ("hold", "skip"):
+            step = services.hold if action == "hold" else services.skip
+            step(message.pk, request.user, request.POST)
+        elif action in STEPS:
             STEPS[action](message.pk, request.user)
         elif action and action != "confirm":
-            with transaction.atomic():
-                locked = Message.objects.select_for_update().get(pk=message.pk)
-                if locked.state not in Message.OPEN:
-                    raise services.AlreadyDecided(locked.state)
-                if not flows.of(message).rework(locked, request.POST, action):
-                    return HttpResponse(status=400)
-                card_hooks.card_changed(locked)
+            if not services.rework(message.pk, request.POST, action):
+                return HttpResponse(status=400)
         else:
             confirming.confirm(message.pk, request.POST, request.user, via="web")
-    except services.AlreadyDecided:
-        return HttpResponseRedirect(back, status=303)
+    except services.AlreadyDecided as e:
+        # 두 번 누른 둘째면 아래로 내려가 첫 요청과 같은 알림을 낸다(#395).
+        if not services.resent(message.pk, action or "confirm", request.POST, request.user):
+            return decided(request, message, LATE[e.args[0]])
+    except flows.Stale:
+        return stale(request, message.pk)
     except (writes.StillWriting, writes.NotOpen, writes.Duplicated, replies.Refused) as e:
         if to_writes:
             return _writes_page(request, status=409, notice=str(e))
@@ -609,10 +638,10 @@ def _reply_acts(write: Write, admin: bool) -> frozenset[str]:
     return frozenset()
 
 
-def _reason(write: Write) -> str:
+def _reason(write: Write, held: set[str]) -> str:
     if write.target == Write.Target.MAIL_REPLY:
         return _reply_reason(write)
-    return writes.reason(write)
+    return writes.reason(write, held)
 
 
 def _state(write: Write) -> str:
@@ -653,6 +682,35 @@ def _marked(items: Any) -> set[int]:
     return out
 
 
+def _closable(flow: flows.Flow) -> tuple[list[Write], list[flows.LooseWrite]]:
+    """내려받고 손으로 닫을 수 있는 대기 — (건의 쓰기, 건 없는 일감)."""
+    if not flow.exports:
+        return [], []
+    return writes.waiting(flow.key), _waiting_jobs(flow.loose_writes())
+
+
+def _line_ids(waiting: list[Write]) -> list[str]:
+    return [str(i) for w in waiting for i in w.lines]
+
+
+def _waiting_jobs(loose: list[flows.LooseWrite]) -> list[flows.LooseWrite]:
+    return [x for x in loose if x.state == "waiting"]
+
+
+@dataclass(frozen=True)
+class CloseItem:
+    id: str  # 건 id
+    label: str
+
+
+@dataclass(frozen=True)
+class Closing:
+    """한 번에 「직접 넣음」으로 닫는 확인 칸."""
+
+    writes: list[CloseItem]
+    jobs: list[flows.LooseWrite]
+
+
 def _writes_page(
     request: HttpRequest, status: int = 200, notice: str = "", fix: Fix | None = None
 ) -> HttpResponse:
@@ -672,6 +730,7 @@ def _writes_page(
     changed = _changed(list(items))
     handled = _marked(items) if replying else set()
     rows = []
+    held = held_sheets()
     for w in items:
         state = "changed" if w.pk in changed else _state(w)
         if state not in states:
@@ -694,19 +753,61 @@ def _writes_page(
         summary = flow.summary(card)
         rows.append(
             WriteRow(
-                w, state, label, tone, name, summary, _reason(w), acts, sender, was, sent_at, marked
+                w,
+                state,
+                label,
+                tone,
+                name,
+                summary,
+                _reason(w, held),
+                acts,
+                sender,
+                was,
+                sent_at,
+                marked,
             )
         )
     rows.sort(key=lambda r: order.index(r.state))
+    loose = sorted(flow.loose_writes(), key=lambda x: order.index(x.state))
     stats = [
-        (label, tone, sum(1 for r in rows if r.state == k)) for k, (label, tone) in states.items()
+        (label, tone, sum(r.state == k for r in rows) + sum(x.state == k for x in loose))
+        for k, (label, tone) in states.items()
     ]
+    waiting = writes.waiting(flow.key) if flow.exports else []
+    jobs = _waiting_jobs(loose) if flow.exports else []
+    closing = None
+    if request.GET.get("close"):
+        # `job` 이 있으면 그 줄 하나만 — 건 없는 일감 줄의 닫기 단추
+        only = request.GET.get("job", "")
+        ids = set() if only else {w.pk for w in waiting}
+        close_items = [
+            CloseItem(r.write.message_id, f"{r.name} · {r.summary}")
+            for r in rows
+            if r.write.pk in ids
+        ]
+        picked = [x for x in jobs if not only or x.id == only]
+        if close_items or picked:
+            closing = Closing(close_items, picked)
+    unpriced = flow.unpriced(_line_ids(waiting)) if waiting else 0
+    picked_ids = {x.id for x in closing.writes} if closing else set()
+    closing_writes = [w for w in waiting if w.message_id in picked_ids]
     context = shell.context(request, "writes") | {
+        "unpriced": unpriced,
+        "closing_unpriced": flow.unpriced(_line_ids(closing_writes)) if closing_writes else 0,
+        "review_url": reverse(flow.review.url, kwargs={"slug": current_tenant().slug})
+        if flow.review
+        else "",
+        "review_label": flow.review.label if flow.review else "",
+        "loose": [(x, *states[x.state]) for x in loose],
+        "closable_jobs": {x.id for x in jobs},
+        "closable": bool(waiting or jobs),
+        "closing": closing,
         "rows": rows,
         "stats": stats,
         "ask": fix.message_id if fix else request.GET.get("ask", ""),
         "fix": fix,
         "back": request.GET.get("back", ""),  # 그만두기 뒤 초점이 돌아갈 줄(연 단추)
+        "opened": request.GET.get("job", ""),  # 줄에서 연 확인 칸 — 그만두면 그 단추로
         "sheet": "메일 답장" if replying else flow.write_label or flow.write_sheet,
         "notice": notice,
         "writes_tabs": shell.writes_tabs(request, flow),
@@ -718,6 +819,57 @@ def _writes_page(
 def writes_page(request: HttpRequest, slug: str, flow: str = "") -> HttpResponse:
     _choose(request, flow)
     return _writes_page(request)
+
+
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+@member_page("intake.paste")
+def writes_export(request: HttpRequest, slug: str, flow: str) -> HttpResponse:
+    """쓰기 대기를 엑셀 파일로. 저장하지 않고 상태도 바꾸지 않는다."""
+    chosen = _choose(request, flow)
+    if chosen is None or not chosen.exports:
+        raise Http404
+    waiting, loose = _closable(chosen)
+    if not waiting and not loose:
+        return HttpResponseRedirect(shell.flow_url("writes", chosen), status=303)
+    content = chosen.export(_line_ids(waiting))
+    response = HttpResponse(content, content_type=XLSX)
+    name = f"{chosen.write_label}-{timezone.localdate(now()):%m%d}.xlsx"
+    response["Content-Disposition"] = content_disposition_header(True, name)
+    response["Cache-Control"] = "no-store"
+    return response
+
+
+@member_page("intake.confirm")
+def writes_close(request: HttpRequest, slug: str, flow: str) -> HttpResponse:
+    """고른 대기를 한 번에 「직접 넣음」으로."""
+    chosen = _choose(request, flow)
+    if chosen is None or not chosen.exports:
+        raise Http404
+    back = shell.flow_url("writes", chosen)
+    if request.method != "POST":
+        return HttpResponseRedirect(back)
+    assert request.user.is_authenticated
+    picked, picked_jobs = set(request.POST.getlist("m")), set(request.POST.getlist("j"))
+    if request.POST.get("sure") != "1":
+        notice = "확인 단계를 거치지 않아 닫지 않았습니다."
+        return _writes_page(request, status=400, notice=notice)
+    if not picked and not picked_jobs:
+        return _writes_page(request, status=400, notice="닫을 건을 고르세요.")
+    message_ids = Write.objects.filter(
+        message_id__in=picked,
+        message__paste__flow=chosen.key,
+        target=Write.Target.EXCEL,
+        status=Write.Status.WAITING,
+    ).values_list("message_id", flat=True)
+    loose = [x.id for x in chosen.loose_writes() if x.id in picked_jobs]
+    done = writes.close_by_hand(list(message_ids), loose, request.user)
+    text = f"{done.closed}건 직접 넣음으로 닫음"
+    if done.busy:
+        text += f" · {done.busy}건은 도우미가 쓰는 중"
+    shell.notify(request, text, focus=True)
+    return HttpResponseRedirect(back, status=303)
 
 
 @member_page("intake.paste")

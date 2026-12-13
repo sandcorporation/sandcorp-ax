@@ -235,3 +235,15 @@ def test_ledger_is_read_once_however_many_cards(
         assert a.client.get(a.url()).status_code == 200
     assert len(_messages(a)) == 4
     assert len(reads) == one
+
+
+def test_card_shows_the_price_list_price_but_leaves_the_order_line_empty(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    a, _ = two_tenants
+    _load(a)
+    assert a.client.post(a.url(), {"text": "[선우길] [오전 5:50] 석회고토 3포"}).status_code == 303
+    page = a.client.get(a.url()).content.decode()
+    assert "data-list-price>6800</span>" in page
+    [m] = _messages(a)
+    assert m.draft["lines"][0]["price"] is None

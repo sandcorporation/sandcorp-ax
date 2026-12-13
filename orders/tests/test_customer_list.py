@@ -113,10 +113,10 @@ def test_read_time_shows_only_with_a_customer_snapshot(who: Seat) -> None:
         reference.replace({"customers": [{"code": "C001", "name": "김철수", "phone": ""}]})
         Snapshot.objects.create(sheet="orders", read_at=READ_AT, digest="x")
     body = _page(who)
-    assert "김철수" in body and "사본 읽은 때" not in body
+    assert "김철수" in body and "data-origin" not in body
     with with_tenant(who.tenant):
         Snapshot.objects.create(sheet="customers", read_at=READ_AT, digest="x")
-    assert '사본 읽은 때 <span class="ax-mono">4/14 08:40</span>' in _page(who)
+    assert '사본 <span data-origin>도우미 · <span class="ax-mono">4/14 08:40</span>' in _page(who)
 
 
 def test_columns_without_a_mapping_come_from_the_copy_in_code_order(who: Seat) -> None:

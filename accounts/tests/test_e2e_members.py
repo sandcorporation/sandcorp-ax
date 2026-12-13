@@ -1,6 +1,8 @@
 """직원 화면 e2e: 키보드만으로 초대, 390px 가로 스크롤 없음, 낭독기 이름."""
 
 import pytest
+from django.contrib.auth.models import User
+from django.test import Client
 from playwright.sync_api import Page, expect
 from pytest_django.live_server_helper import LiveServer
 
@@ -45,6 +47,7 @@ def test_keyboard_only_invite_at_390px(page: Page, live_server: LiveServer, owne
     )
     expect(row).to_contain_text("초대됨")
     expect(row).to_contain_text("직원")
+    expect(page.get_by_role("status").filter(has_text="초대 메일")).to_be_focused()
     expect(page.get_by_role("definition").filter(has_text="$")).to_have_count(
         2
     )  # 한도·이번 달 비용
@@ -126,3 +129,25 @@ def test_keyboard_cancel_invite_with_confirm_and_block_at_390px(
     row.get_by_role("button", name=f"{staff.user.email} 되살리기").focus()
     page.keyboard.press("Enter")
     expect(row).to_contain_text("사용 중")
+
+
+@pytest.mark.parametrize("companies", [1, 2])
+def test_focus_lands_on_the_notice_after_accepting_an_invite(
+    page: Page, live_server: LiveServer, owner: Seat, companies: int
+) -> None:
+    """회사가 하나면 처리함으로, 여럿이면 첫 화면에 남는다 — 어느 쪽이든 초점은 알림에."""
+    email = "newbie@alpha.example.test"
+    seats = [owner, seat("beta")][:companies]
+    for who in seats:
+        who.client.post(who.url("members/"), {"email": email, "role": "staff"})
+    client = Client()
+    client.force_login(User.objects.get_or_create(username=email, defaults={"email": email})[0])
+    page.context.add_cookies(
+        [{"name": "sessionid", "value": client.cookies["sessionid"].value, "url": live_server.url}]
+    )
+    page.goto("/")
+    page.get_by_role("button", name=f"{owner.tenant.name} 초대 받아들이기").click()
+
+    said = page.get_by_text(f"{owner.tenant.name} 초대를 받아들였습니다.")
+    expect(said).to_be_visible()
+    expect(page.locator(":focus")).to_contain_text("초대를 받아들였습니다.")
