@@ -10,15 +10,15 @@ AX 서비스(업무 AI 전환, 멀티테넌트). Django + PostgreSQL + `sandcorp
 
 ## 명령
 
-- `make check` — lint·CI 규칙·typecheck·시험(PR 검사와 같은 묶음). `make db` 로 로컬 PostgreSQL 을 띄우고 `make down` 으로 내린다.
-- `uv run pytest -q <앱>/tests/<파일>` — 바꾼 부분만(DB 가 떠 있어야 한다: `DB_PORT=45432 DB_PASSWORD=local-only`).
+- `make check` — lint·CI 규칙·typecheck·시험(PR 검사와 같은 묶음). `make db` 로 로컬 PostgreSQL 을 띄워 시험 DB 템플릿을 만들고 `make down` 으로 내린다.
+- `uv run pytest -q <앱>/tests/<파일>` — 바꾼 부분만(먼저 `make db`. 접속 변수는 붙이지 않아도 된다).
 - `uv run pytest -q -m e2e` — 브라우저 스모크(설치된 Chrome, `channel="chrome"`).
 - 시험 묶음 전체는 PR 검사(Actions `pr-check`)에 맡긴다.
 
 ## 시험
 
 - 시험 하나의 본문 CPU 한도 `TEST_CPU_LIMIT`(기본 1.0초, CI 1.5). 넘으면 한도를 올리지 않고 원인을 줄인다. 훅 확인: `TEST_CPU_LIMIT=0.001 uv run pytest <시험 하나>` 가 실패해야 한다.
-- 시험 DB 는 CI 가 마이그레이션 적용본(`pgtpl-<해시>` 캐시)을 템플릿 DB 로 되살려 복제한다(`TEST_DB_TEMPLATE`). `--reuse-db`·`--no-migrations` 는 쓰지 않는다.
+- 시험 DB 는 마이그레이션 적용본 템플릿 DB 를 복제한다. 로컬은 `make db` 가 만들고(`config/test_db_template.py`), CI 는 `pgtpl-<해시>` 캐시를 되살려 `TEST_DB_TEMPLATE` 로 준다. 해시 재료를 바꾸면 그 모듈과 workflow 의 캐시 키를 함께 고친다. `--reuse-db`·`--no-migrations` 는 쓰지 않는다.
 - 시험에서만 `MD5PasswordHasher`(`config/settings_test.py`), 운영 해시는 `config/tests/test_deploy.py` 가 지킨다.
 - e2e(`@pytest.mark.e2e`)는 시험 하나 3초, 재시도 없음, 실패 때만 추적 파일(`test-results/`).
 - 고정 대기 금지 — 시각은 `FixedClock`, 기다림은 사건(`expect`). 시험은 바깥 네트워크에 나가지 않는다.

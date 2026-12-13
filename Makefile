@@ -27,7 +27,7 @@ typecheck:
 
 # CI 는 서비스 컨테이너의 DB 를 쓴다.
 db:
-	@if [ -z "$$CI" ]; then docker compose up -d --wait db; fi
+	@if [ -z "$$CI" ]; then docker compose up -d --wait db && $(UV) python -m config.test_db_template; fi
 
 test: db
 	$(UV) pytest -q $(PYTEST_ARGS)
