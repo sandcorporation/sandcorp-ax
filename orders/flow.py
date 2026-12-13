@@ -77,13 +77,18 @@ def edits(post: QueryDict) -> services.Edits:
             for i in range(count)
             if not post.get(f"drop-{i}")
         ],
-        delivery_date=str(post.get("delivery_date", "")),
+        # 날짜 칸이 비면 물음에서 고른 날이 답이다
+        delivery_date=str(post.get("delivery_date") or post.get("ask-date", "")),
         note=str(post.get("note", "")).strip(),
         selected_links=post.getlist("link"),
         dup_ok={at[i]: post.getlist(f"dup-{i}") for i in range(count)},
         lines_posted=count > 0,
         dropped=tuple(at[i] for i in range(count) if post.get(f"drop-{i}")),
-        answers={k.removeprefix("ask-"): str(post[k]) for k in post if k.startswith("ask-")},
+        answers={
+            k.removeprefix("ask-"): str(post[k])
+            for k in post
+            if k.startswith("ask-") and k != "ask-date"
+        },
     )
 
 

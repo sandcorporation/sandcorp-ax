@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import date
+
 from django import template
 
 from orders import parser
@@ -27,6 +29,12 @@ def twin_value(ref: parser.Reference, code: str | None) -> str:
 @register.filter
 def product_label(ref: parser.Reference, code: str | None) -> str:
     return parser.product_label(ref.product(code))
+
+
+@register.filter
+def day_label(ymd: str) -> str:
+    """「12/13(일)」."""
+    return f"{parser.md(ymd)}({'월화수목금토일'[date.fromisoformat(ymd).weekday()]})"
 
 
 @register.filter
