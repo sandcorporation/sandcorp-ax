@@ -1,0 +1,71 @@
+"""동명 거래처 표시 규칙 하나(#404): 구분 값은 동명 구분 역할의 칸, 역할이 없으면 동명일 때만
+주소."""
+
+from typing import Any
+
+from sandcorp_kit.core.clock import now
+from sandcorp_kit.core.context import with_tenant
+
+from accounts.testing import Seat
+from intake import flows
+from intake import services as intake_services
+from intake.models import Handoff, Message
+from orders import ai
+from orders import parser as P
+from orders.tests import test_confirm_box as box
+
+CUSTOMERS: list[dict[str, Any]] = [
+    {"code": "A1", "name": "김영수", "phone": "010-0000-0001", "address": "가람면 1길"},
+    {"code": "A2", "name": "김영수", "phone": "010-0000-0002", "address": "청계면 2길"},
+    {"code": "B1", "name": "박말순", "phone": "010-0000-0003", "address": "솔내읍 3길"},
+]
+
+
+def _ref(customers: list[dict[str, Any]] = CUSTOMERS, **roles: str) -> P.Reference:
+    return P.reference_from_dict({"customers": customers, "products": [], "roles": roles})
+
+
+def _labels(ref: P.Reference) -> list[str]:
+    return [P.customer_label(ref, c) for c in ref.customers]
+
+
+def test_without_a_role_same_names_are_told_apart_by_address() -> None:
+    assert _labels(_ref()) == [
+        "김영수 · 가람면 1길 · 010-0000-0001",
+        "김영수 · 청계면 2길 · 010-0000-0002",
+        "박말순 · 010-0000-0003",  # 동명이 없으면 지금과 같다
+    ]
+
+
+def test_with_a_role_its_value_is_used() -> None:
+    rows = [c | {"extra": {"마을": f"마을{i}"}} for i, c in enumerate(CUSTOMERS)]
+    assert _labels(_ref(rows, twin="마을"))[0] == "김영수 · 마을0 · 010-0000-0001"
+    # 역할이 있으면 값이 비어도 주소로 바꿔 넣지 않는다
+    assert _labels(_ref(twin="마을"))[0] == "김영수 · 010-0000-0001"
+
+
+def test_the_choose_reason_names_what_tells_them_apart() -> None:
+    pick = P.resolve_customer(_ref(), "김영수")
+    assert (pick.reason, pick.warn) == ("「김영수」 동명 2곳 — 주소·전화로 고르세요", "")
+    same = [c | {"address": "가람면 1길"} for c in CUSTOMERS]
+    assert P.resolve_customer(_ref(same), "김영수").warn == "후보끼리 주소가 같음 — 전화번호로 구분"
+    bare = [c | {"address": ""} for c in CUSTOMERS]
+    assert P.resolve_customer(_ref(bare), "김영수").reason.endswith("— 전화로 고르세요")
+
+
+def test_the_address_does_not_change_which_customers_the_ai_is_offered() -> None:
+    ref = _ref()
+    draft = P.parse(ref, "청계면 2길로 상토 10포", today="2026-04-14")
+    assert ai.shortlist(ref, draft, ["customer"]).customers == []
+
+
+def test_a_long_reason_is_cut_to_the_column(two_tenants: tuple[Seat, Seat]) -> None:
+    """넘길 일의 까닭에 동명 구분 값이 실린다 — 추가 칸 값은 길이 제한이 없다."""
+    a, _ = two_tenants
+    box._load(a)
+    a.client.post(a.url(), {"text": "[선우길] [오전 9:00] 상토 10포"})
+    (m,) = box._messages(a)
+    with with_tenant(a.tenant):
+        note = flows.HandoffNote("배차", "김영수", "글", "가" * 600)
+        intake_services._hand_off(m, note, name="", at=now())
+        assert len(Handoff.objects.get().reason) == 500

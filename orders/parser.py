@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import date, timedelta
@@ -114,9 +115,23 @@ class Reference:
     twin_key: str = ""  # 동명 구분 역할의 추가 칸 이름. 지정이 없으면 빈 글
     owner_key: str = ""  # 넘길 담당자 역할의 추가 칸 이름
 
+    @cached_property
+    def shared_names(self) -> frozenset[str]:
+        """거래처 둘 이상이 쓰는 이름."""
+        counted = Counter(norm(c.name) for c in self.customers)
+        return frozenset(name for name, count in counted.items() if count > 1)
+
+    def shares_name(self, c: Customer) -> bool:
+        return norm(c.name) in self.shared_names
+
     def twin(self, c: Customer | None) -> str:
-        """그 거래처의 동명 구분 값."""
-        return c.value(self.twin_key) if c and self.twin_key else ""
+        """그 거래처를 동명과 가르는 값 — 화면에 보이는 값의 규칙은 여기 하나다(#404).
+        동명 구분 역할의 칸, 역할이 없으면 동명일 때만 주소."""
+        if c is None:
+            return ""
+        if self.twin_key:
+            return c.value(self.twin_key)
+        return c.address if self.shares_name(c) else ""
 
     def owner(self, c: Customer | None) -> str:
         """그 거래처의 넘길 담당자."""
@@ -400,13 +415,14 @@ def resolve_customer(ref: Reference, name: str) -> CustomerPick:
         reason = f"「{name}」{eun(name)} 거래처 목록에 없음" if name else "보낸 사람이 없음"
         return CustomerPick(None, [], reason)
     warn = ""
+    twins = [value for h in hits if (value := ref.twin(h))]  # 빈 값은 같음으로 세지 않는다
     if len({h.phone for h in hits}) < len(hits):
         warn = "후보끼리 전화번호가 같음 — 거래처 중복 등록 의심"
-    else:
-        twins = [value for h in hits if (value := ref.twin(h))]  # 빈 값은 같음으로 세지 않는다
-        if len(set(twins)) < len(twins):
-            warn = f"후보끼리 {ref.twin_key}이 같음 — 전화번호로 구분"
-    how = f"{ref.twin_key}·전화" if ref.twin_key else "전화"
+    elif len(set(twins)) < len(twins):
+        same = f"{ref.twin_key}이" if ref.twin_key else "주소가"
+        warn = f"후보끼리 {same} 같음 — 전화번호로 구분"
+    key = ref.twin_key or ("주소" if twins else "")
+    how = f"{key}·전화" if key else "전화"
     return CustomerPick(
         None, [h.code for h in hits], f"「{name}」 동명 {len(hits)}곳 — {how}로 고르세요", warn
     )
