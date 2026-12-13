@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from orders.tests.test_reading_428 import _blocked, _draft, _items, _maybe
+from orders import parser as P
+from orders.tests.test_parser_quantity import PRICE_LISTS, VAGUE
+from orders.tests.test_reading_428 import AGRI, OFFICE, _blocked, _draft, _items, _maybe
 
 # ── 1. 달라는 말의 꼴이 아닌 홀로 선 줄은 막지 않는다 ────────────────────────────────────
 NOT_BLOCKING = [
@@ -161,3 +163,169 @@ def test_the_opposite_sentences_of_common_rows_do_not_block(row: str) -> None:
 def test_the_opposite_sentences_of_asked_things_block(row: str, name: str) -> None:
     draft = _draft(f"상토 10포\n{row}")
     assert [n for n in _items(draft) if name in n]
+
+
+# ── 2. 말없이 지나가지 않는다 ────────────────────────────────────────────────────────────
+@pytest.mark.parametrize(
+    "text",
+    [
+        "상토 10포 호미작은걸로",
+        "상토 10포 호미 작은걸로",
+        "상토 10포\n호미작은걸로",
+        "상토 10포 호미큰걸로",
+        "상토 10포\n낫새걸로",
+    ],
+)
+def test_a_thing_glued_to_a_modifier_is_blocked_or_told(text: str) -> None:
+    draft = _draft(text)
+    said = "낫" if "낫" in text else "호미"
+    assert [n for n in _items(draft) + _maybe(draft) if said in n]
+
+
+@pytest.mark.parametrize(
+    "text", ["상토 10포 작은걸로", "상토 10포 새걸로 주세요", "상토 10포 파란걸로"]
+)
+def test_a_modifier_alone_is_quiet(text: str) -> None:
+    draft = _draft(text)
+    assert not _items(draft)
+    assert not _maybe(draft)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "상토 10포 말고 고토 5포\n장갑도 주세요",
+        "상토 10포 취소해 주세요\n장갑도 주세요",
+        "상토 10포 말고 고토 5포\n- 호미",
+    ],
+)
+def test_turning_a_change_into_an_order_tells_the_thing_that_has_no_line(text: str) -> None:
+    draft = _draft(text)
+    assert draft.kind != "order"
+    P.set_kind(AGRI, draft, "order", [])
+    said = "호미" if "호미" in text else "장갑"
+    assert [n for n in _items(draft) + _maybe(draft) if said in n and "\n" not in n]
+
+
+# ── 4. 품목이 아닌 말 ────────────────────────────────────────────────────────────────────
+@pytest.mark.parametrize(
+    "text",
+    [
+        "총무과 복사지 3박스, 영업과 볼펜 10EA",
+        "총무과랑 복사지 3박스, 영업과는 볼펜 10EA",
+        "총무부 복사지 3박스, 경리부 볼펜 10EA",
+    ],
+)
+def test_a_department_before_an_item_is_not_an_item(text: str) -> None:
+    assert not _items(_draft(text, OFFICE))
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "오늘꺼",
+        "내일점심때",
+        "모레즈음",
+        "내일꺼요",
+        "오늘거",
+        "내일 점심때",
+        "모레쯤",
+        "내일아침때",
+        "오늘껀",
+        "모레즈음에",
+    ],
+)
+def test_what_is_left_of_a_date_word_is_not_an_item(tail: str) -> None:
+    for text in (f"상토 10포 {tail}", f"상토 10포 {tail} 보내주세요"):
+        draft = _draft(text)
+        assert not _items(draft)
+        assert not _maybe(draft)
+
+
+@pytest.mark.parametrize("tail", ["내일장갑", "내일거름", "내일주머니", "오늘호미"])
+def test_a_thing_glued_to_a_date_word_is_not_lost(tail: str) -> None:
+    draft = _draft(f"상토 10포\n{tail} 주세요")
+    assert [n for n in _items(draft) + _maybe(draft) if tail[2:] in n]
+
+
+@pytest.mark.parametrize("text", ["상토 10포\n담요", "상토 10포 담요", "상토 10포\n담요 주세요"])
+def test_the_name_keeps_its_last_syllable(text: str) -> None:
+    said = " ".join(_items(_draft(text)) + _maybe(_draft(text)))
+    assert "담요" in said
+
+
+@pytest.mark.parametrize("row", ["- 107동이", "107동이요", "- 1203동", "상토 10포 107동이"])
+def test_a_building_number_is_not_a_quantity(row: str) -> None:
+    draft = _draft(f"상토 10포\n{row}" if "상토" not in row else row)
+    assert [(line.code, line.qty) for line in draft.lines] == [("S1", 10)]
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        "영수증 필요없습니다",
+        "영수증은 필요 없어요",
+        "계산서 따로 필요없어요",
+        "명세서는 안 필요없어요",
+    ],
+)
+def test_no_receipt_needed_is_not_a_cancel(row: str) -> None:
+    for text in (f"상토 10포\n{row}", f"상토 10포 {row}"):
+        assert _draft(text).kind == "order"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "상토 10포 필요없어요",
+        "전부 필요없습니다",
+        "영수증 말고 상토 필요없어요",
+        "상토 10포 취소, 영수증 필요없어요",
+    ],
+)
+def test_no_item_needed_is_still_a_cancel(text: str) -> None:
+    assert _draft(text).kind in ("cancel", "change")
+
+
+CORN = P.reference_from_dict(
+    {
+        "products": [*PRICE_LISTS["agri"], {"code": "K1", "name": "옥수수", "unit": "포"}],
+        "vague": VAGUE,
+        "customers": [
+            {"code": "C001", "name": "박말순"},
+            {"code": "C003", "name": "가람들 옥수수작목반"},
+        ],
+    }
+)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "가람들 옥수수작목반\n상토 10포",
+        "가람들 옥수수작목반 상토 10포",
+        "가람들 옥수수작목반입니다\n상토 10포",
+        "상토 10포\n가람들 옥수수작목반",
+    ],
+)
+def test_an_item_word_inside_a_customer_name_is_not_a_line(text: str) -> None:
+    draft = _draft(text, CORN)
+    assert [line.code for line in draft.lines] == ["S1"]
+
+
+def test_a_customer_name_adds_no_candidate_to_a_change() -> None:
+    draft = _draft("가람들 옥수수작목반\n상토 10포 말고 5포", CORN)
+    assert [(line.code, line.item_cands) for line in draft.lines] == [("S1", [])]
+
+
+@pytest.mark.parametrize("text", ["옥수수 10포", "가람들 옥수수작목반 옥수수 10포"])
+def test_the_item_itself_is_still_read(text: str) -> None:
+    assert [line.code for line in _draft(text, CORN).lines] == ["K1"]
+
+
+# ── 5. 「내일모래」 ──────────────────────────────────────────────────────────────────────
+@pytest.mark.parametrize("said", ["내일모래 보내주세요", "낼모래까지요", "내일모래쯤 갖다 주세요"])
+def test_a_two_day_word_leaves_no_day_in_the_note(said: str) -> None:
+    draft = _draft(f"상토 10포 {said}")
+    assert not [word for word in ("내일", "낼", "모래") if word in draft.note]
+    assert said in draft.original

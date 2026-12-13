@@ -1117,10 +1117,16 @@ def _mask_address(ref: Reference | None, text: str, whole: bool = False) -> str:
     return _ADDRESS_NO.sub(mask, text)
 
 
+_BUILDING = re.compile(rf"동(?:{_TAILS}|이|이에요|입니다)*(?![가-힣])")
+
+
 def _digits(
     ref: Reference | None, text: str, start: int, stop: int
 ) -> tuple[Number, _Unit, int] | None:
     """`text[start:stop]` 의 수가 수량이면 (값, 단위, 끝 자리), 아니면 None."""
+    # 「107동이」는 건물 번호다
+    if stop - start >= 3 and _BUILDING.match(text, stop) and "동" not in (ref.units if ref else {}):
+        return None
     after = _after_number(ref, text[stop:])
     if times := _TIMES.match(text, start):
         # 「2x15EA」는 「x15EA」를 단위로 남겨 막고, 단위 없는 「90x120」은 치수다
@@ -1252,6 +1258,14 @@ _NOTES = [
 _DAY = {"일": 0, "월": 1, "화": 2, "수": 3, "목": 4, "금": 5, "토": 6}
 
 
+# 「내일모래」는 고른 날과 어긋날 수 있고 「내일」「모래」로 갈려 읽힌다 — 비고에는 옮기지 않는다
+_TWO_DAYS = re.compile(rf"(?:내일|낼)모래(?:{_TAILS})*")
+
+
+def _without_two_days(text: str) -> str:
+    return "\n".join(" ".join(_TWO_DAYS.sub(" ", line).split()) for line in text.split("\n"))
+
+
 def extract_note(text: str) -> str:
     return ", ".join(h[0] for h in _note_hits(text))
 
@@ -1359,7 +1373,8 @@ def order_note(
             used.append(line)
             covering = [x for x in lines if x.raw and x.raw in line]
             if known or any(x.code for x in covering):
-                rest.append(_unplaced(ref, line, names, phones, covering, when))
+                said = _TWO_DAYS.sub(lambda m: " " * len(m[0]), line)
+                rest.append(_unplaced(ref, said, names, phones, covering, when))
             # 아는 품목이 없는 줄은 빈 품목 줄로 막혀 보인다. 줄도 안 생겼으면 통째로 남긴다
             elif lines and not covering and not _small_talk(line, names, phones):
                 asked.append(line)
@@ -1367,7 +1382,8 @@ def order_note(
             line, names, phones
         ):
             asked.append(line)
-    return " / ".join(filter(None, [extract_note("\n".join(used)), *rest, *asked]))
+    parts = [extract_note(_without_two_days("\n".join(used))), *rest, *asked]
+    return " / ".join(filter(None, map(_without_two_days, parts)))
 
 
 def keep_dropped(draft: Draft, dropped: Sequence[Line], ref: Reference | None = None) -> None:
@@ -1849,8 +1865,12 @@ def _no_photo(text: str) -> str:
     return RE_PHOTO.sub("", text, count=1)
 
 
+# 「영수증 필요없습니다」는 서류를 말한 것이지 주문 취소가 아니다
+_NO_PAPER = re.compile(rf"{_PAY_WORD}(?:은|는|도|가|이|을|를)?\s?(?:따로\s?)?(?:안\s?)?필요\s?없")
+
+
 def decide_kind(text: str, qtys: list[Qty], items: list[str]) -> tuple[Kind, str]:
-    if RE_CANCEL.search(text):
+    if RE_CANCEL.search(_NO_PAPER.sub(" ", text)):
         return "cancel", "「취소」 등 취소 말"
     if RE_CHANGE.search(text):
         return "change", "「말고」「바꿔」 등 변경 말"
@@ -2341,7 +2361,7 @@ _ADVERBIAL = re.compile(
 )
 # 품목 아닌 낱말에 붙는 조사(「밭으로」「전에」)
 _ON_NO_ITEM = re.compile(r"(.+?)(?:으로|로|에는|에|은|는|이|가|도|만|의|을|를|과|와|요|입니다|분)")
-_PARTICLE = re.compile(r"(?<=..)(?:까지|부터|이랑|랑|하고|을|를|도)$|(?<=.)(?:이요|요)$")
+_PARTICLE = re.compile(r"(?<=..)(?:까지|부터|이랑|랑|하고|을|를|도)$|(?<=.)이요$|(?<=..)요$")
 # 「주세요」 앞의 풀이말 — 물건을 건네는 말과, 물건이 아니어도 되는 다른 일
 _BRING = (
     "넣어|챙겨|보내|갖다|갔다|가져다|실어|담아|덮어|내려|놓아|놔|올려|맡겨|배달해|배송해|주문해|추가해"
@@ -2373,6 +2393,21 @@ def _aside(m: re.Match[str]) -> str:
     return " " if head is None or any(t.fullmatch(head) for t in tables) else m[0]
 
 
+def _stuck(head: str) -> str:
+    """「호미작은걸로」처럼 꾸밈말을 붙여 쓴 이름. 덧말로 지워지니 알려야 한다. 없으면 ""."""
+    if not _ADNOMINAL.fullmatch(head) or _MODIFIER.fullmatch(head):
+        return ""
+    tables = (_ADNOMINAL, _MODIFIER, _NO_ITEM_WORD, _WHEN_WORD, _ASKING_WORD)
+    for i in range(1, len(head)):
+        if _MODIFIER.fullmatch(head[i:]) and not any(t.fullmatch(head[:i]) for t in tables):
+            return head[:i]
+    return ""
+
+
+# 날짜 말을 떼고 남는 조각(「오늘꺼」「내일점심때」「모레즈음」) — 품목이 아니다
+_WHEN_LEFT = re.compile(rf"(?:{_DAY_PART})?(?:때|즈음|[꺼거껀])(?:이?요|{_TAILS})*")
+
+
 _SIGNED = re.compile(r"(?:올림|드림|배상)\s*$")
 _ADDRESS = re.compile(r"\d+번지|[가-힣]{2,}(?:로|길)\s?\d|[가-힣]+[시도]\s[가-힣]+[시군구]\s")
 _ASKING = re.compile(r"\?|(?:되지|되나|되죠|될까|돼)(?![가-힣])")  # 상담 말과 함께면 묻는 글이다
@@ -2400,8 +2435,12 @@ _BESIDE = re.compile(
 
 def _beside(ref: Reference, text: str) -> str:
     """아는 품목 앞에 나란히 적은 모르는 품목 이름. 없으면 ""."""
-    found = _BESIDE.match(text.strip())
+    found = _BESIDE.match(text := text.strip())
     if not found or find_aliases(ref, found[1]):
+        return ""
+    # 「총무과 복사지, 영업과 볼펜」 — 이음말 음절까지가 부서·곳 이름이면 품목이 아니다
+    joined = text[: found.start(2)].split()
+    if joined and _NO_ITEM_WORD.fullmatch(joined[-1].rstrip(",/+&")):
         return ""
     after = found[2] + (found[3] or "" if _MODIFIER.fullmatch(found[2]) else "")
     if not find_aliases(ref, after):
@@ -2441,7 +2480,7 @@ def _leftover(ref: Reference, text: str) -> tuple[list[str], bool]:
             continue  # 별칭·흐린 말은 `_other_item` 이 줄로 만든다
         if any(_ASKING_WORD.fullmatch(w) for w in (word, stem)) or _MODIFIER.fullmatch(word):
             continue
-        if any(_WHEN_WORD.fullmatch(w) for w in (word, stem)):
+        if any(_WHEN_WORD.fullmatch(w) for w in (word, stem)) or _WHEN_LEFT.fullmatch(word):
             continue
         bare = _ON_NO_ITEM.fullmatch(word)
         if (
@@ -3151,6 +3190,7 @@ def _object(ref: Reference, word: str) -> str:
         return name
     tables = (_NO_ITEM_WORD, _ASKING_WORD, _WHEN_WORD, _SENTENCE, _ADVERBIAL)
     whole = len(word) > 2 and word.endswith("이") and not any(t.fullmatch(word) for t in tables)
+    whole = whole and not _NUMERIC.fullmatch(word)  # 「107동이」
     return word if whole else ""
 
 
@@ -3239,6 +3279,17 @@ def _lone_name(ref: Reference, row: str, piece: str) -> tuple[str, bool]:
     return name, bool(_WANTED.search(row)) and not _unclear(body, name)
 
 
+def _mask_customers(ref: Reference, text: str) -> str:
+    """품목 말이 든 거래처 이름(「○○ 옥수수작목반」)을 가린다. 길이는 그대로."""
+    names = {n for c in ref.customers for n in (c.name, c.base) if n}
+    for name in sorted(names, key=len, reverse=True):
+        inner = [a.word for a in ref.aliases if a.word and a.word in norm(name)]
+        if any(len(word) < len(norm(name)) for word in inner):
+            spaced = r"\s*".join(map(re.escape, name.replace(" ", "")))
+            text = re.sub(spaced, lambda m: " " * len(m[0]), text)
+    return text
+
+
 def build_lines(ref: Reference, text: str, maybe: list[str] | None = None) -> list[Line]:
     """품목 줄. `maybe` 에는 막지 않고 알리기만 할, 홀로 선 이름을 담는다."""
     lines: list[Line] = []
@@ -3257,7 +3308,7 @@ def build_lines(ref: Reference, text: str, maybe: list[str] | None = None) -> li
         lambda m: m[0].replace(".", "-"), src
     )  # 같은 길이 — 줄 원문은 src 에서 되찾는다
     numbered = body
-    body = _unmark(body)  # 번호는 조각을 나눌 뿐이다
+    body = _mask_customers(ref, _unmark(body))  # 번호는 조각을 나눌 뿐이다
     # 「12. 20.」의 점에서 조각이 갈리지 않게 한다 — 길이는 그대로
     body = re.sub(_DOTTED, lambda m: f"{m['pm']}/{m['pd']}".ljust(len(m[0])), body)
     unsure = _repeats(ref, body) or _dropped(ref, body)
@@ -3352,6 +3403,10 @@ def build_lines(ref: Reference, text: str, maybe: list[str] | None = None) -> li
             add(make_line(ref, raw, name, None, whole), lo + qs[-1].end)
     if (total := len(places(ref, text))) > 1:
         _count_places(ref, total, body, lines, at, counted)
+    if maybe is not None:  # 「호미작은걸로」
+        for said in _ASIDE.finditer(body):
+            if (name := _stuck(said["head"] or "")) and not find_aliases(ref, name):
+                maybe.append(name)
     return lines
 
 
@@ -3414,7 +3469,7 @@ def parse(
     day = at[:10] or today
     no_photo = _no_photo(body_text)
     qtys = find_qtys(no_photo, ref)
-    mentioned = find_aliases(ref, no_photo)
+    mentioned = find_aliases(ref, _mask_customers(ref, no_photo))
     kind, kind_reason = decide_kind(body_text, qtys, mentioned)
     draft = Draft(
         original=text,
@@ -3461,7 +3516,7 @@ def parse(
     elif kind == "change":
         q = qtys[-1] if qtys else None
         if mentioned:
-            item_text = body_text
+            item_text = _mask_customers(ref, body_text)
         else:
             found = re.search(r"[가-힣]*비닐|[가-힣]*약|[가-힣]*비료", body_text)
             item_text = found[0] if found else ""
@@ -3470,9 +3525,9 @@ def parse(
         line = make_line(ref, body_text, item_text, None if unsure else q)
         line.from_qty = qtys[0].raw if len(qtys) > 1 else ""
         draft.lines = [line]
-        draft.note = extract_note(body_text)
+        draft.note = extract_note(_without_two_days(body_text))
     elif kind == "inquiry":
-        draft.note = extract_note(body_text)
+        draft.note = extract_note(_without_two_days(body_text))
     if kind == "other":
         if re.search(r"계산서|잔액|외상|입금|결제|명세서", no_photo):
             draft.handoffs.append(Handoff("경리", "계산서·잔액 문의"))
@@ -3516,6 +3571,10 @@ def set_kind(ref: Reference, draft: Draft, kind: Kind, ledger: Sequence[Row]) ->
         if draft.asks is None:
             draft.asks = got.asks
             draft.warnings += got.notices
+            # 화면의 줄은 그대로 두므로, 줄이 없는 모르는 품목은 알린다(#431)
+            have = {line.item for line in draft.lines}
+            if lost := [x.item for x in got.lines if not x.code and x.item and x.item not in have]:
+                draft.warnings.append(MAYBE_ITEM + ", ".join(lost))
             share_places(draft.lines, got)
         if not draft.delivery_date:
             draft.delivery_date, draft.date_flag = got.date, got.date_flag
