@@ -404,6 +404,17 @@ def short_customer_label(ref: Reference, c: Customer) -> str:
     return customer_label(ref, c) if ref.shares_name(c) else c.name
 
 
+def _apart(ref: Reference, c: Customer | None) -> str:
+    """배차표에서 이름 뒤에 붙이는 동명 구분 — 확인 화면의 `short_customer_label` 그대로,
+    그 표시까지 같은 거래처가 있으면 코드를 더한다. 이름이 하나뿐이면 빈 글."""
+    if c is None or not ref.shares_name(c):
+        return ""
+    label = short_customer_label(ref, c)
+    if any(o.code != c.code and customer_label(ref, o) == label for o in ref.customers):
+        label = f"{label} · {c.code}"
+    return label.removeprefix(c.name)
+
+
 def product_label(p: Product | None) -> str:
     return f"{p.code} {p.name} {p.spec}/{p.unit}" if p else ""
 
@@ -3447,6 +3458,7 @@ class DispatchRow(TypedDict):
     seq: str
     customer: str
     twin: str  # 동명 구분 값
+    apart: str  # 동명일 때만: 이름 뒤에 붙이는 「 · 구분 값 · 전화」
     phone: str
     item: str
     qty: str
@@ -3471,6 +3483,7 @@ def dispatch_rows(ref: Reference, ledger: Sequence[Row], day: str) -> list[Dispa
                 "seq": r.seq or "",
                 "customer": c.name if c else r.customer_name,
                 "twin": ref.twin(c),
+                "apart": _apart(ref, c),
                 "phone": c.phone if c else "",
                 "item": row_item_label(ref, r),
                 "qty": f"{_n(r.qty)}{r.unit or ''}",
