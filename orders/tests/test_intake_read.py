@@ -19,7 +19,7 @@ from sandcorp_kit.usage.limits import set_limit
 
 from accounts.testing import Seat
 from intake import retention, services
-from intake.models import FlowSettings, LedgerEntry, Message, Paste
+from intake.models import FlowSettings, LedgerEntry, MailHead, Message, Paste
 from orders import intake_read, reading
 from orders.tests.test_card_draft import form, lines_of
 from orders.tests.test_confirm_box import _load, _messages
@@ -123,6 +123,39 @@ def test_paste_returns_first_and_the_card_fills_in_two_steps(
     for quote in ("열포", "두포"):
         assert f"원문 「{quote}」" in page
         assert f'<mark class="hl">{quote}</mark>' in page
+
+
+def test_a_mail_from_a_known_sender_is_read_once(two_tenants: tuple[Seat, Seat]) -> None:
+    a, _ = two_tenants
+    _load(a)
+    once = _case(1, 1, customer=_quote(1, "선우길", code="C007"))
+    once["lines"] = [_line(1, "석회", "F04", "두포", 2)]
+    fake = FakeProvider().script(_sun_case(), _two_lines(), _answer({"cases": [once]}))
+
+    def mail(m: Message) -> None:
+        """붙여넣은 묶음을 메일로 받은 것으로 — 머리줄의 보낸 사람이 있다."""
+        with with_tenant(a.tenant):
+            MailHead.objects.create(
+                paste_id=m.paste_id,
+                dedupe=m.pk,
+                sender="buyer@example.com",
+                sender_name="선우길",
+                sender_hash="h1",
+                received_at=now(),
+            )
+
+    first = _post(a, fake, SUN)
+    mail(first)
+    _work(fake)
+    _work(fake)
+    url = a.url(f"m/{first.pk}/")
+    assert a.client.post(url, form(_fresh(a, first), a)).status_code == 303
+    second = _post(a, fake, "선우길 석회 두포")
+    mail(second)
+    _work(fake)  # 같은 보낸 사람의 확인한 건이 한 곳 — 한 번에 읽는다
+    second = _fresh(a, second)
+    assert (second.reading, len(fake.requests)) == (Message.Reading.DONE, 3)
+    assert [x["code"] for x in second.draft["lines"]] == ["F04"]
 
 
 def test_batch_is_split_and_an_unmatched_case_is_read_again(
