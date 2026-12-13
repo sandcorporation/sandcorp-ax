@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import functools
+
 import pytest
 from sandcorp_kit.core.clock import use_clock
 from sandcorp_kit.core.errors import Transient
@@ -53,6 +55,9 @@ def test_retry_of_a_row_in_flight_at_suspension_waits_too(
     _paste(a)
     post = fake.FakeSlackApi.post_message
 
+    # 키트는 첫 해석 때의 서명 검사를 프로세스 끝까지 기억한다 — 서명이 다르면, 이 시험이 먼저 돈
+    # 판(CI 는 무작위 순서)에서 뒤의 Slack 시험이 모두 AdapterMismatch 로 실패한다.
+    @functools.wraps(post)
     def suspend_then_fail(*args: object) -> str:
         monkeypatch.setattr(fake.FakeSlackApi, "post_message", post)
         _set(a, Tenant.Status.SUSPENDED, 1)

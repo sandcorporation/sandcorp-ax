@@ -203,8 +203,10 @@ def shortlist(ref: parser.Reference, draft: parser.Draft, wanted: list[str]) -> 
     customers: list[str] = []
     if "customer" in wanted:
         query = _grams(f"{draft.sender} {draft.text}")
+        # 주소는 보이는 값일 뿐이라 점수에 넣지 않는다 — 동명 구분 역할의 칸만.
         scored = (
-            (_score((c.name, c.base, c.contact, ref.twin(c)), query), c.code) for c in ref.customers
+            (_score((c.name, c.base, c.contact, c.value(ref.twin_key)), query), c.code)
+            for c in ref.customers
         )
         known = [code for code in draft.customer.candidates if ref.customer(code)]
         customers = list(dict.fromkeys([*known, *_top(scored, CUSTOMER_LIMIT)]))[:CUSTOMER_LIMIT]

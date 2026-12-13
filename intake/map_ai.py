@@ -16,6 +16,7 @@ from django.db.models import QuerySet
 from sandcorp_kit.ai import prompts
 from sandcorp_kit.ai import service as ai
 from sandcorp_kit.ai.models import AiRun
+from sandcorp_kit.ai.providers import JSON
 from sandcorp_kit.core import outbox
 from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import current_tenant
@@ -24,7 +25,7 @@ from sandcorp_kit.core.principal import Principal
 
 from connector import mapping
 from connector.common_model import FIELDS, KINDS
-from connector.models import SheetHeader
+from connector.models import ColumnMap, SheetHeader
 from intake.ai import (
     ATTEMPTS,
     JOB_FAILED,
@@ -37,16 +38,23 @@ from intake.ai import (
     usage_recorded,
 )
 from intake.models import LedgerEntry
+from orders.parser import norm
 
 PURPOSE = "intake.map_fill"
+# 프롬프트 판은 첫 실행 때 DB 에 저장돼 코드의 기본값을 고쳐도 닿지 않는다 — 고치면 키도 바꾼다.
+PROMPT = "intake.map_fill.2"
+NOTHING = "AI 칸 제안 없음"
 TOPIC = "intake.map.suggest"
 
+_LETTER: dict[str, JSON] = {"type": "string", "description": "열 글자(A, B, …)"}
+
 prompts.default_prompt(
-    PURPOSE,
+    PROMPT,
     system=(
         "엑셀 장부의 시트마다 머리 줄을 보고, 시트가 어느 종류인지와 각 열이 어느 모형 칸인지 "
         "고른다. 목록에 있는 종류·칸 키만 쓴다. 확실하지 않은 시트와 열은 뺀다. "
-        "id_column 은 줄마다 다른 코드가 담긴 열이다."
+        "id_column 은 줄마다 다른 코드가 담긴 열이다. "
+        "열은 「B: 상호」의 B 처럼 열 글자로만 답하고 머리 글을 쓰지 않는다."
     ),
     template="종류와 모형 칸(키: 이름):\n{{ model }}\n\n시트:\n{{ sheets }}",
     params={"max_tokens": 2048},
@@ -62,14 +70,14 @@ prompts.default_prompt(
                     "properties": {
                         "tab": {"type": "string"},
                         "kind": {"type": "string"},
-                        "id_column": {"type": ["string", "null"]},
+                        "id_column": {**_LETTER, "type": ["string", "null"]},
                         "columns": {
                             "type": "array",
                             "items": {
                                 "type": "object",
                                 "required": ["column", "field"],
                                 "properties": {
-                                    "column": {"type": "string"},
+                                    "column": _LETTER,
                                     "field": {"type": "string"},
                                 },
                             },
@@ -111,10 +119,21 @@ def _variables(targets: list[mapping.Wanted]) -> dict[str, str]:
     return {"model": model, "sheets": "\n".join(sheets)}
 
 
-def _store(targets: list[mapping.Wanted], answer: object) -> int:
+def _column(target: mapping.Wanted, said: str) -> str:
+    """답의 열 → 열 글자. 머리 줄 폭 안의 열 글자면 그대로다(머리 글이 「A」「B」인 장부).
+    아니면 구하는 열 가운데 그 머리 글이 하나뿐인 열(공백·대소문자 무시). 못 정하면 빈 글."""
+    letter = said.strip().upper()
+    if letter in {mapping.column_letter(i) for i in range(len(target.header.values))}:
+        return letter
+    same = [c for c in target.columns if norm(mapping.header_text(target.header, c)) == norm(said)]
+    return same[0] if len(same) == 1 else ""
+
+
+def _store(targets: list[mapping.Wanted], answer: object) -> dict[str, int]:
+    """답을 제안으로 담는다. 물은 탭마다 담은 칸 수."""
     by_tab = {(t.header.tab, t.kind): t for t in targets}
+    found = {t.header.tab: 0 for t in targets}
     sheets = answer.get("sheets") if isinstance(answer, dict) else None
-    found = 0
     for sheet in sheets if isinstance(sheets, list) else []:
         if not isinstance(sheet, dict):
             continue
@@ -123,12 +142,12 @@ def _store(targets: list[mapping.Wanted], answer: object) -> int:
         columns = sheet.get("columns")
         if target is None or not isinstance(columns, list):
             continue
-        fields = {
-            str(c.get("column")).upper(): str(c.get("field"))
-            for c in columns
-            if isinstance(c, dict)
-        }
-        found += mapping.propose(target, kind, str(sheet.get("id_column") or "").upper(), fields)
+        said = [(str(c.get("column")), str(c.get("field"))) for c in columns if isinstance(c, dict)]
+        # 같은 열을 가리키면 뒤의 것이 남는다 — 열 글자로 온 답을 뒤에 둔다
+        said.sort(key=lambda x: _column(target, x[0]) == x[0].strip().upper())
+        fields = {_column(target, column): field for column, field in said}
+        id_col = _column(target, str(sheet.get("id_column") or ""))
+        found[tab] += mapping.propose(target, kind, id_col, fields)
     return found
 
 
@@ -164,6 +183,7 @@ class SuggestHandler:
             principal,
             PURPOSE,
             variables=_variables(targets),
+            prompt_key=PROMPT,
             input_ref=f"ledger-map:{row.idempotency_key}",
         )
         if run.status == AiRun.Status.BUDGET_EXCEEDED:
@@ -177,7 +197,8 @@ class SuggestHandler:
                 "run": run.pk,
                 "status": run.status,
                 "cost_usd": str(run.cost_usd),
-                "found": found,
+                "found": sum(found.values()),
+                "empty": [tab for tab, added in found.items() if not added],
             },
         )
         usage_recorded(entry.at)
@@ -187,6 +208,16 @@ class SuggestHandler:
 
     def failed(self, row: Outbox, error: str) -> None:
         return None
+
+
+def _empty(row: Outbox, run: AiRun) -> list[str]:
+    """그 실행에서 칸 제안이 하나도 담기지 않은 탭. 그 뒤에 맞춤을 확인했으면 말할 것이 없다."""
+    if ColumnMap.objects.filter(confirmed_at__gt=row.created_at).exists():
+        return []
+    entry = LedgerEntry.objects.filter(
+        action=LedgerEntry.Action.AI_SUGGESTED, data__run=run.pk
+    ).first()
+    return [str(tab) for tab in entry.data.get("empty", [])] if entry else []
 
 
 def status() -> Status:
@@ -203,6 +234,9 @@ def status() -> Status:
     run = (
         AiRun.objects.filter(input_ref=f"ledger-map:{row.idempotency_key}").order_by("-pk").first()
     )
-    if run is None or run.status == AiRun.Status.OK:
+    if run is None:
         return Status()
+    if run.status == AiRun.Status.OK:
+        empty = _empty(row, run)
+        return Status(reason=f"{NOTHING} · {', '.join(empty)}") if empty else Status()
     return Status(reason=LIMITED if run.status == AiRun.Status.BUDGET_EXCEEDED else NO_ANSWER)

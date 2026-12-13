@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import date, timedelta
@@ -114,9 +115,23 @@ class Reference:
     twin_key: str = ""  # 동명 구분 역할의 추가 칸 이름. 지정이 없으면 빈 글
     owner_key: str = ""  # 넘길 담당자 역할의 추가 칸 이름
 
+    @cached_property
+    def shared_names(self) -> frozenset[str]:
+        """거래처 둘 이상이 쓰는 이름."""
+        counted = Counter(norm(c.name) for c in self.customers)
+        return frozenset(name for name, count in counted.items() if count > 1)
+
+    def shares_name(self, c: Customer) -> bool:
+        return norm(c.name) in self.shared_names
+
     def twin(self, c: Customer | None) -> str:
-        """그 거래처의 동명 구분 값."""
-        return c.value(self.twin_key) if c and self.twin_key else ""
+        """그 거래처를 동명과 가르는 값 — 화면에 보이는 값의 규칙은 여기 하나다(#404).
+        동명 구분 역할의 칸, 역할이 없으면 동명일 때만 주소."""
+        if c is None:
+            return ""
+        if self.twin_key:
+            return c.value(self.twin_key)
+        return c.address if self.shares_name(c) else ""
 
     def owner(self, c: Customer | None) -> str:
         """그 거래처의 넘길 담당자."""
@@ -336,6 +351,11 @@ def customer_label(ref: Reference, c: Customer | None) -> str:
     return " · ".join(filter(None, (c.name, ref.twin(c), c.phone))) if c else ""
 
 
+def short_customer_label(ref: Reference, c: Customer) -> str:
+    """이름만으로 가려지면 이름, 동명이면 `customer_label`."""
+    return customer_label(ref, c) if ref.shares_name(c) else c.name
+
+
 def product_label(p: Product | None) -> str:
     return f"{p.code} {p.name} {p.spec}/{p.unit}" if p else ""
 
@@ -400,13 +420,14 @@ def resolve_customer(ref: Reference, name: str) -> CustomerPick:
         reason = f"「{name}」{eun(name)} 거래처 목록에 없음" if name else "보낸 사람이 없음"
         return CustomerPick(None, [], reason)
     warn = ""
+    twins = [value for h in hits if (value := ref.twin(h))]  # 빈 값은 같음으로 세지 않는다
     if len({h.phone for h in hits}) < len(hits):
         warn = "후보끼리 전화번호가 같음 — 거래처 중복 등록 의심"
-    else:
-        twins = [value for h in hits if (value := ref.twin(h))]  # 빈 값은 같음으로 세지 않는다
-        if len(set(twins)) < len(twins):
-            warn = f"후보끼리 {ref.twin_key}이 같음 — 전화번호로 구분"
-    how = f"{ref.twin_key}·전화" if ref.twin_key else "전화"
+    elif len(set(twins)) < len(twins):
+        same = f"{ref.twin_key}이" if ref.twin_key else "주소가"
+        warn = f"후보끼리 {same} 같음 — 전화번호로 구분"
+    key = ref.twin_key or ("주소" if twins else "")
+    how = f"{key}·전화" if key else "전화"
     return CustomerPick(
         None, [h.code for h in hits], f"「{name}」 동명 {len(hits)}곳 — {how}로 고르세요", warn
     )
@@ -1124,11 +1145,21 @@ def sheet_rows(ref: Reference, lines: Iterable[SheetLine]) -> list[Row]:
     return rows
 
 
-def row_customer_label(ref: Reference, row: Row) -> str:
+def row_customer_name(ref: Reference, row: Row) -> str:
+    """저장하는 글의 거래처 — 이름만.
+
+    원장·넘길 일 까닭·단가 일감은 보관 기한 뒤에도 남는다(#304).
+    """
     c = ref.customer(row.customer_code)
     if c:
         return c.name
     return f"{row.customer_name} (거래처 미확정)" if row.customer_cands else row.customer_name
+
+
+def row_customer_label(ref: Reference, row: Row) -> str:
+    """화면의 거래처 — 동명이면 구분 값까지. 저장하는 글에는 `row_customer_name`."""
+    c = ref.customer(row.customer_code)
+    return short_customer_label(ref, c) if c else row_customer_name(ref, row)
 
 
 def row_item_label(ref: Reference, row: Row) -> str:
@@ -1136,10 +1167,12 @@ def row_item_label(ref: Reference, row: Row) -> str:
     return f"{p.name} {p.spec}" if p else row.item_raw
 
 
-def row_summary(ref: Reference, row: Row, *, with_time: bool = False) -> str:
+def row_summary(ref: Reference, row: Row, *, with_time: bool = False, stored: bool = False) -> str:
+    """장부 줄 한 줄. `stored` 는 저장하는 글(거래처는 이름만)."""
     qty = f"{_n(row.qty)}{row.unit or ''}"
     st = " [취소]" if row.status == CANCELLED else " [출고]" if row.shipped else " [미출고]"
-    who, what = row_customer_label(ref, row), row_item_label(ref, row)
+    who = (row_customer_name if stored else row_customer_label)(ref, row)
+    what = row_item_label(ref, row)
     dup = " [엑셀에 겹친 줄]" if row.mismatch else ""
     when = md(row.received_at)
     if with_time and len(row.at) >= 16:
@@ -1297,23 +1330,44 @@ class Duplicate:
 
 
 def find_duplicates(ref: Reference, draft: Draft, ledger: Sequence[Row] | None) -> list[Duplicate]:
+    """확인을 막는 중복 — 정해진 품목의 줄만 본다."""
+    codes = [[line.code] if line.code else [] for line in draft.lines]
+    return _duplicates(ref, draft, ledger, codes)
+
+
+def suspect_duplicates(
+    ref: Reference, draft: Draft, ledger: Sequence[Row], hints: Mapping[int, Sequence[str]]
+) -> list[Duplicate]:
+    """미리 알리기 — 품목이 안 정해진 줄은 후보(해석 후보와 `hints` 의 줄별 AI 후보)로도 비교한다.
+    확인은 막지 않는다."""
+    codes = [
+        [line.code] if line.code else [*line.item_cands, *hints.get(i, ())]
+        for i, line in enumerate(draft.lines)
+    ]
+    return _duplicates(ref, draft, ledger, codes)
+
+
+def _duplicates(
+    ref: Reference, draft: Draft, ledger: Sequence[Row] | None, codes: Sequence[Sequence[str]]
+) -> list[Duplicate]:
+    """줄마다 `codes` 의 품목으로, 같은 거래처의 하루 안팎 같은 수량 장부 줄."""
     code = draft.customer.code
     if draft.kind != "order" or not code or not ledger or draft.more:
         return []
     out = []
-    for i, line in enumerate(draft.lines):
-        keys = qty_keys(ref, line.qty, line.unit, line.code)
-        if not line.code or not keys:
+    for i, (line, wanted) in enumerate(zip(draft.lines, codes, strict=True)):
+        keys = {c: found for c in wanted if (found := qty_keys(ref, line.qty, line.unit, c))}
+        if not keys:
             continue
         rows = [
             r
             for r in ledger
             if r.status != CANCELLED
-            and r.code == line.code
+            and r.code in keys
             and (r.customer_code == code or (not r.customer_code and code in r.customer_cands))
             and r.received_at
             and _day_diff(r.received_at, draft.date) <= 1
-            and any(k in keys for k in qty_keys(ref, r.qty, r.unit, r.code))
+            and any(k in keys[r.code] for k in qty_keys(ref, r.qty, r.unit, r.code))
         ]
         if rows:
             out.append(
@@ -1885,9 +1939,7 @@ def confirm(ref: Reference, draft: Draft, state: State, *, by: str = "한") -> C
             return
         row.alert = f"인쇄 후 {what}({stamp})"
         handoffs.append(
-            HandoffRecord(
-                draft.at, "배차", who, draft.text, f"{row.alert}: {row_summary(ref, row)}"
-            )
+            HandoffRecord(draft.at, "배차", who, draft.text, f"{row.alert}: {said(row)}")
         )
         done.append(f"넘김: 배차 — {row.alert}")
 
@@ -1907,6 +1959,10 @@ def confirm(ref: Reference, draft: Draft, state: State, *, by: str = "한") -> C
 
     def find(row_id: str) -> Row:
         return next(r for r in ledger if r.id == row_id)
+
+    def said(row: Row) -> str:
+        """원장 `done`·넘길 일 까닭에 남는 글."""
+        return row_summary(ref, row, stored=True)
 
     if draft.kind == "order":
         assert cust is not None
@@ -1932,14 +1988,14 @@ def confirm(ref: Reference, draft: Draft, state: State, *, by: str = "한") -> C
             )
             ledger.append(row)
             added.append(row)
-            done.append(f"장부 추가: {row_summary(ref, row)}")
+            done.append(f"장부 추가: {said(row)}")
     elif draft.kind == "cancel":
         for row_id in draft.selected_links:
             row = find(row_id)
             row.status = CANCELLED
             add_note(row, f"취소({stamp})")
             changed.append(row)
-            done.append(f"취소: {row_summary(ref, row)} — 새 줄 없음")
+            done.append(f"취소: {said(row)} — 새 줄 없음")
             after_print(row, "취소")
     elif draft.kind == "change":
         row = find(draft.selected_links[0])
@@ -1962,7 +2018,7 @@ def confirm(ref: Reference, draft: Draft, state: State, *, by: str = "한") -> C
             row.delivery_date = draft.delivery_date
         add_note(row, f"변경({stamp}): {what}")
         changed.append(row)
-        done.append(f"변경: {row_summary(ref, row)} — 새 줄 없음")
+        done.append(f"변경: {said(row)} — 새 줄 없음")
         after_print(row, f"변경 {what}")
     elif draft.kind == "inquiry":
         msg = f"거래처 확인 요청({stamp}): {draft.text.replace(chr(10), ' ')}"
@@ -1970,7 +2026,7 @@ def confirm(ref: Reference, draft: Draft, state: State, *, by: str = "한") -> C
             row = find(row_id)
             row.check = f"{row.check} / {msg}" if row.check else msg
             changed.append(row)
-            done.append(f"확인 요청 표시: {row_summary(ref, row)}")
+            done.append(f"확인 요청 표시: {said(row)}")
         reason = " / ".join(draft.dup_warn) or "기존 주문 확인 요청"
         handoffs.append(HandoffRecord(draft.at, "접수 확인", who, draft.text, reason))
         if not draft.selected_links:

@@ -614,10 +614,16 @@ def _pending() -> bool:
 
 
 def _state() -> JsonResponse:
-    """화면이 되묻는 읽기 상태. `wait` 가 거짓이면 더 묻지 않는다(끝났거나 도우미가 꺼졌다)."""
+    """화면이 되묻는 상태. `wait` 가 거짓이면 읽기는 더 묻지 않는다(끝났거나 도우미가 꺼졌다).
+    `ai` 는 AI 제안을 아직 찾는 중인가."""
     pending = _pending()
     response = JsonResponse(
-        {"pending": pending, "wait": pending and not _helper_off(), "status": _reading()}
+        {
+            "pending": pending,
+            "wait": pending and not _helper_off(),
+            "status": _reading(),
+            "ai": map_ai.status().working,
+        }
     )
     response["Vary"] = "Accept"
     return response

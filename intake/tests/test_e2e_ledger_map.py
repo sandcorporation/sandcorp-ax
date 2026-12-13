@@ -16,7 +16,14 @@ from connector.api import do_map
 from connector.fake_helper import LocalServer
 from connector.models import Helper, Job
 from connector.testing import bind
-from intake.tests.test_ledger_map import answer, read, suggest
+from intake.tests.test_ledger_map import (
+    answer,
+    answer_sheets,
+    arrive,
+    read,
+    sheet,
+    suggest,
+)
 
 pytestmark = [pytest.mark.e2e, pytest.mark.timeout(3, func_only=True)]
 
@@ -159,3 +166,80 @@ def test_confirmed_map_without_a_read_header_fits_a_narrow_screen(
     assert page.evaluate("document.documentElement.scrollWidth - window.innerWidth") <= 0
     page.get_by_role("button", name="머리 줄 읽기").click()
     expect(page.get_by_text("머리 줄 읽기 일감 보냄 · 도우미 대기")).to_be_visible()
+
+
+def test_the_answer_appears_by_itself_and_keeps_what_was_picked(
+    page: Page, live_server: LiveServer, transactional_db: None
+) -> None:
+    who = seat("alpha", role="admin")
+    read(who, tab="가격표", values=["품번", "품명"])
+    read(who)
+    page.clock.install()
+    _open(page, live_server, who)  # 화면이 일감을 남긴다
+    expect(page.get_by_text("AI 제안 찾는 중")).to_be_visible()
+    page.evaluate("window.notReloaded = true")
+    page.get_by_label("장부 파일").set_input_files(
+        files={"name": "장부.csv", "mimeType": "text/csv", "buffer": b"a,b"}
+    )
+    mine = page.get_by_role("region", name="거래처")
+    mine.get_by_label("종류").select_option("customers")  # 종류만 고른 것
+    mine.get_by_role("combobox", name="메모 앱 칸").select_option("address")  # 칸 하나를 바꾼 것
+    mine.get_by_role("combobox", name="메모 앱 칸").focus()
+
+    arrive(
+        answer_sheets(
+            sheet("가격표", "products", "A", ("B", "name")),
+            sheet("거래처", "customers", "A", ("B", "name"), ("D", "phone")),
+        )
+    )
+    page.clock.run_for(3000)
+
+    expect(page.locator("[data-say]")).to_have_text("AI 제안을 다 찾았습니다")
+    expect(page.get_by_text("AI 제안 찾는 중")).to_have_count(0)
+    expect(mine.get_by_role("combobox", name="상호 앱 칸")).to_have_value("name")
+    # 시트 차례가 바뀌어도 초점은 같은 탭의 같은 칸에 남는다
+    expect(mine.get_by_role("combobox", name="메모 앱 칸")).to_be_focused()
+    expect(mine.get_by_role("combobox", name="메모 앱 칸")).to_have_value("address")
+    assert page.evaluate("window.notReloaded")
+    assert page.get_by_label("장부 파일").evaluate("e => e.files.length") == 1
+
+
+def test_a_cleared_suggestion_stays_cleared_when_the_answer_appears(
+    page: Page, live_server: LiveServer, admin: Seat
+) -> None:
+    read(admin, tab="메모장", values=["제목", "내용"])
+    page.clock.install()
+    _open(page, live_server, admin)
+    phone = page.get_by_role("combobox", name="전화번호 앱 칸")
+    phone.select_option("")
+    arrive(answer_sheets(sheet("메모장", "products", "A", ("B", "name"))))
+    page.clock.run_for(3000)
+
+    expect(page.get_by_role("combobox", name="내용 앱 칸")).to_have_value("name")
+    expect(phone).to_have_value("")
+
+
+def test_the_answer_survives_a_rejected_upload(
+    page: Page, live_server: LiveServer, transactional_db: None
+) -> None:
+    """올리기 오류 화면(…/upload/)에서 답이 와도 제안이 보이고, 다시 올려도 남는다(#402)."""
+    who = seat("alpha", role="admin")
+    read(who)
+    page.clock.install()
+    _open(page, live_server, who)
+    file = page.get_by_label("장부 파일")
+    file.set_input_files(files={"name": "장부.txt", "mimeType": "text/plain", "buffer": b"a"})
+    page.get_by_role("button", name="올리기").click()
+    expect(page.get_by_text(".xlsx 나 .csv 파일을 올리세요")).to_be_visible()
+
+    arrive(answer(("B", "name"), ("C", "phone")))
+    page.clock.run_for(3000)
+    phone = page.get_by_role("combobox", name="전화번호 앱 칸")
+    expect(page.locator("[data-say]")).to_have_text("AI 제안을 다 찾았습니다")
+    expect(phone).to_have_value("phone")
+
+    csv = "거래처코드,상호,전화번호,메모\nC001,선우길,010-0000-0000,-\n".encode()
+    file.set_input_files(files={"name": "거래처.csv", "mimeType": "text/csv", "buffer": csv})
+    page.get_by_role("button", name="올리기").click()
+    expect(page.get_by_text("거래처.csv 읽음")).to_be_visible()
+    expect(phone).to_have_value("phone")
