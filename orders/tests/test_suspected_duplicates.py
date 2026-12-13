@@ -1,11 +1,14 @@
 """「중복 의심」 미리 알리기(#403): 품목이 안 정해진 줄은 후보로, 확인 전인 같은 글은 그 자체로
 알린다. 확인을 막는 것은 지금처럼 정해진 품목뿐이다."""
 
+from collections.abc import Sequence
+
 import pytest
 from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat
 from intake.models import Message
+from orders import flow
 from orders.tests import test_confirm_box as box
 
 SAME_TEXT = "같은 글이 확인 전에 또 있습니다"
@@ -113,6 +116,23 @@ def test_a_skipped_twin_is_not_counted(two_tenants: tuple[Seat, Seat]) -> None:
     assert a.client.post(a.url(f"m/{second.pk}/"), {"action": "skip"}).status_code == 303
     assert _state(a, second) == Message.State.SKIPPED
     assert SAME_TEXT not in _open(a, first)
+
+
+def test_a_case_handled_while_the_screen_opens_does_not_break_it(
+    two_tenants: tuple[Seat, Seat], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """목록을 읽은 뒤 다른 사람이 그 건을 버려도 화면이 열린다."""
+    a, _ = two_tenants
+    box._load(a)
+    m = _paste(a, VAGUE)
+    real = flow._resent
+
+    def handled_meanwhile(key: str, messages: Sequence[Message]) -> set[str]:
+        Message.objects.filter(pk=m.pk).update(state=Message.State.SKIPPED)
+        return real(key, messages)
+
+    monkeypatch.setattr(flow, "_resent", handled_meanwhile)
+    assert SAME_TEXT not in _open(a, m)
 
 
 @pytest.mark.parametrize(

@@ -184,7 +184,11 @@ def _resent(flow: str, messages: Sequence[Message]) -> set[str]:
     ).values_list("draft__sender", "text", "paste_id")
     for sender, text, paste in others:
         seen.setdefault((sender, text.strip()), set()).add(paste)
-    return {m.pk for m in waiting if seen[m.draft["sender"], m.text.strip()] - {m.paste_id}}
+    return {
+        m.pk
+        for m in waiting  # 목록을 읽은 뒤 처리된 건은 위 조회에 없다
+        if seen.get((m.draft["sender"], m.text.strip()), set()) - {m.paste_id}
+    }
 
 
 def _ai_items(card: flows.Card) -> dict[int, list[str]]:
