@@ -396,3 +396,38 @@ def test_a_remembered_unit_fills_a_comma_quantity() -> None:
     learned = P.confirm(ref, first, P.State(ledger=[])).state.unit_memory
     line = parse(learned).lines[0]
     assert (line.qty, line.unit) == (1250, "EA")
+
+
+# 띄어 쓴 한글 수는 한 수다. 앞자리를 잃지 않는다(#335 리뷰)
+@pytest.mark.parametrize(
+    ("who", "words", "qty"),
+    [
+        ("agri", "상토 열 두 포", 12),
+        ("agri", "상토 열 두포", 12),
+        ("agri", "상토 열 세포", 13),
+        ("agri", "상토 열 다섯 포", 15),
+        ("agri", "상토 스물 다섯 포", 25),
+        ("agri", "상토 서른 한 포", 31),
+        ("agri", "상토 이십 오포", 25),
+        ("agri", "상토 이십 오 포", 25),
+        ("agri", "상토 백 오십 포", 150),
+        ("agri", "상토 천 이백 오십 포", 1250),
+        ("office", "복사지 열 두 박스", 12),
+        ("office", "복사지 스물 네 박스", 24),
+        ("agri", "상토 열 포", 10),
+        ("agri", "상토 한 열 포", 10),  # 「한」은 「쯤」이다
+    ],
+)
+def test_a_spaced_korean_number_is_one_number(who: str, words: str, qty: int) -> None:
+    ref = P.reference_from_dict({"products": PRICE_LISTS[who], "vague": VAGUE})
+    assert [line.qty for line in P.build_lines(ref, words)] == [qty]
+
+
+# 「두 세 포」처럼 어림하는 말은 한 수로 만들지 않는다
+@pytest.mark.parametrize(
+    "words",
+    ["두 세 포", "한 두 포", "세 네 포", "네 다섯 포", "이 삼 포", "삼 사 포", "열 한 두 포"],
+)
+def test_an_estimate_is_not_a_quantity(words: str) -> None:
+    ref = P.reference_from_dict({"products": PRICE_LISTS["agri"], "vague": VAGUE})
+    assert [(line.code, line.qty) for line in P.build_lines(ref, f"상토 {words}")] == [("S1", None)]

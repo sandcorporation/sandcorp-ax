@@ -570,11 +570,13 @@ def _qty_pattern(tenant_units: frozenset[str]) -> re.Pattern[str]:
         for u in words
     )
     others = "|".join(sorted(_WRITTEN - set(words), key=lambda u: (-len(u), u)))
-    native = rf"(?<![가-힣])((?:{_TENS})(?:{_ONES})?|(?:{_ONES}))\s?"
+    # 「열 다섯」「이십 오」는 띄어 써도 한 수다
+    native = rf"(?<![가-힣])((?:{_TENS})(?:\s?(?:{_ONES}))?|(?:{_ONES}))\s?"
+    sino = r"(?<![가-힣])((?:[일이삼사오육칠팔구십백천]*[십백천]\s)*[일이삼사오육칠팔구십백천]+)"
     return re.compile(
         rf"({_NUMBER})(?!\d|\.\d)(?!\s?(?:번지|번길))"  # 「1번지」는 주소
         rf"|{native}({units})"
-        rf"|(?<![가-힣])([일이삼사오육칠팔구십백천]+)\s?({_UNITS})"
+        rf"|{sino}\s?({_UNITS})"
         rf"|{native}({others})"
     )
 
@@ -605,11 +607,17 @@ def _native(s: str) -> int:
     for tens, n in _NATIVE_TENS.items():
         if s.startswith(tens):
             value = n
-            s = s[len(tens) :]
+            s = s[len(tens) :].lstrip()
             break
     if s:
         value += _NATIVE_ONES.get(s, 0)
     return value
+
+
+def _estimate(text: str, start: int, value: int, digits: dict[str, int]) -> bool:
+    """바로 앞이 하나 작은 수인가 — 「두 세 포」「이 삼 포」는 어림이다."""
+    before = re.search(r"(?<![가-힣])([가-힣])\s\Z", text[:start])
+    return before is not None and digits.get(before[1]) == value - 1
 
 
 def _names_item(ref: Reference | None, text: str) -> bool:
@@ -1084,11 +1092,15 @@ def find_qtys(text: str, ref: Reference | None = None) -> list[Qty]:
             value, after, end = found
             unit, listed = after.name, after.listed
         elif m[4] is not None:
-            value, end = _sino(m[4]), m.end()
+            value, end = _sino(m[4].replace(" ", "")), m.end()
+            if _estimate(masked, m.start(), value, _SINO):
+                continue
             unit = units.get(m[5]) or UNIT_ALIAS[m[5]]
         else:
             number, group = (m[2], 3) if m[2] is not None else (m[6], 7)
             value, unit_raw, end = _native(number), m[group], m.end()
+            if _estimate(masked, m.start(), value, _NATIVE_ONES):
+                continue
             # 「두 포기」를 「두 포」로 읽지 않는다. 목록 밖 낱말은 뒤 말까지 맞아야 단위다
             longer = _LONGER.match(masked, m.start(group))
             if longer and len(longer[0]) > len(unit_raw) and _follows(ref, masked[longer.end() :]):
@@ -2223,7 +2235,9 @@ _NUMERIC = re.compile(
 )
 
 
-_NAME_TAIL = r"(?:(?:씨|님)?(?:한테|에게|께|이?랑|이?네|의|이에요|예요|이요|입니다|이|가|은|는|도|요)*(?![가-힣]))?"
+_NAME_TAIL = (
+    r"(?:(?:씨|님)?(?:한테|에게|께|이?랑|이?네|의|이에요|예요|이요|입니다|이|가|은|는|도|요)*(?![가-힣]))?"
+)
 _COUNT_SAID = re.compile(
     r"(?<![가-힣A-Za-z\d])(?:(?:한두|두세|몇|하나|둘|셋|넷|두|세|다섯|여섯|일곱|여덟|아홉|열)"
     r"(?:\s?(?:개|건))?|네\s?(?:개|건))(?:만|씩|도|요|이?랑|하고)?(?![가-힣])"
