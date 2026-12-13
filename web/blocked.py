@@ -2,15 +2,15 @@
 
 키트 미들웨어·`require()`·소셜 로그인은 오류 형식(JSON)으로 답한다. API(JSON 요청)는 그대로 둔다.
 
-소셜 로그인 길은 어떤 거부든 화면이 되고 거기서 다시 로그인한다(#418). 처음 가려던 곳은 시작
-요청 때 앱이 세션에 적어 둔다 — 키트는 콜백을 검사하기 전에 시도를 지우고, 거절된 콜백의 주소는
-믿지 않는다.
+소셜 로그인 길은 어떤 거부든 화면이 되고 거기서 다시 로그인한다(#418). 처음 가려던 곳은 시작할
+때 그 시도의 `state` 를 열쇠로 앱이 세션에 적어 둔다 — 키트는 콜백을 검사하기 전에 시도를 지우고,
+거절된 콜백 주소의 `next` 는 믿지 않는다. 탭마다 `state` 가 달라 남의 탭 주소로 가지 않는다.
 """
 
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from django.conf import settings
 from django.http import HttpRequest, HttpResponse
@@ -19,6 +19,8 @@ from sandcorp_kit.core.redirect import safe_next
 
 SOCIAL_PATH = "/kit/auth/social/"
 NEXT_KEY = "ax_login_next"
+"""{시작한 `state`: 가려던 곳} — 최근 것만."""
+NEXT_KEPT = 5
 
 
 @dataclass(frozen=True)
@@ -126,6 +128,16 @@ def blocked_code(response: HttpResponse) -> str | None:
     return code if code in BLOCKS else None
 
 
+def _remember_next(request: HttpRequest, response: HttpResponse) -> None:
+    """시작 응답(제공자로 보내는 302)의 `state` 에 이 탭이 가려던 곳을 단다."""
+    state = dict(parse_qsl(urlsplit(response.get("Location", "")).query)).get("state")
+    if not state:
+        return
+    kept = dict(request.session.get(NEXT_KEY, {}))
+    kept[state] = safe_next(request.GET.get("next", ""), "/")
+    request.session[NEXT_KEY] = dict(list(kept.items())[-NEXT_KEPT:])
+
+
 def _social_refusal(request: HttpRequest, response: HttpResponse) -> HttpResponse | None:
     """소셜 시작·콜백의 거부를 다시 로그인할 수 있는 화면으로. 거부가 아니면 None."""
     body = _error_body(response)
@@ -136,7 +148,10 @@ def _social_refusal(request: HttpRequest, response: HttpResponse) -> HttpRespons
     else:
         code = "login_failed"
         block = LOGIN_FAILED_BY_REASON.get(str(body.get("reason")), LOGIN_FAILED)
-    back = str(request.session.get(NEXT_KEY) or "/")
+    if request.path.endswith("/start/"):
+        back = safe_next(request.GET.get("next", ""), "/")
+    else:  # 콜백 주소의 `state` 는 찾는 열쇠로만 쓴다
+        back = request.session.get(NEXT_KEY, {}).get(request.GET.get("state", ""), "/")
     return _render(request, code, block, response.status_code, back)
 
 
@@ -147,10 +162,10 @@ class BlockedPageMiddleware:
         self.get_response = get_response
 
     def __call__(self, request: HttpRequest) -> HttpResponse:
+        response = self.get_response(request)
         social = request.path.startswith(SOCIAL_PATH)
         if social and request.path.endswith("/start/"):
-            request.session[NEXT_KEY] = safe_next(request.GET.get("next", ""), "/")
-        response = self.get_response(request)
+            _remember_next(request, response)
         if not wants_page(request):
             return response
         if social:

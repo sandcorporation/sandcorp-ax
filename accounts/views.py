@@ -29,6 +29,8 @@ HOME_LOGIN_URL = f"{settings.LOGIN_URL}?{urlencode({'next': '/'})}"
 
 
 def home(request: HttpRequest) -> HttpResponse:
+    if "state" in request.GET:  # 인증 서버에서 로그아웃하고 돌아왔다
+        return logout_notice.returned(request)
     user = request.user
     if not isinstance(user, User):
         left = logout_notice.said(request)
@@ -54,19 +56,13 @@ def home(request: HttpRequest) -> HttpResponse:
 @require_POST
 def log_out(request: HttpRequest) -> HttpResponse:
     """AX 세션을 지우고, 인증 서버의 세션도 끝낼 주소가 있으면 그리로, 없으면 첫 화면으로.
-    이미 나간 뒤(두 번 누름·다른 탭)에 누르면 첫 화면이다.
+    이미 나간 뒤(다른 탭·세션 만료)에 눌러도 인증 서버에는 묻고 온다.
 
     인증 서버 주소에는 ID 토큰이 든다 — 응답의 Location 말고는 어디에도 남기지 않는다."""
-    end_session: str | None = None
-    left: logout_notice.Kind = "ended"
-    if request.user.is_authenticated:
-        end_session = session.logout(request)
-        left = "done" if end_session else "app"
+    was_logged_in = request.user.is_authenticated
+    end_session = session.logout(request) if was_logged_in else logout_notice.provider_url()
     request.session[LOGGED_OUT_KEY] = True
-    response = HttpResponseRedirect(end_session or "/", status=303)
-    response["Cache-Control"] = "no-store"
-    logout_notice.leave(response, left)
-    return response
+    return logout_notice.leave(end_session, "app" if was_logged_in else "ended")
 
 
 @require_POST

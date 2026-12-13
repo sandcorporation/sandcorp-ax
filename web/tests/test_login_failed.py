@@ -81,9 +81,11 @@ def test_refused_callback_is_a_screen_that_logs_in_again(
     said: str,
 ) -> None:
     query = _begin(client, idp)
+    if branch == "state":
+        _begin(client, idp, "/t/alpha/")  # 다른 탭의 시작이 앞 시도를 지운다
     sent = {
         "expired": query,
-        "state": query | {"state": "forged-state"},
+        "state": query,
         "denied": {"state": query["state"], "error": "access_denied"},
         "exchange": query | {"code": "forged-code"},
     }[branch]
@@ -103,7 +105,8 @@ def test_logging_in_again_goes_where_it_was_going(
 ) -> None:
     _member("first@alpha.example.test")
     query = _begin(client, idp)
-    _, href = _screen(client.get(CALLBACK, query | {"state": "x"}, headers=PAGE), 400, query)
+    denied = {"state": query["state"], "error": "access_denied"}
+    _, href = _screen(client.get(CALLBACK, denied, headers=PAGE), 400, query)
 
     authorize = client.get(href, headers=PAGE)["Location"]
     idp.tamper["id_token"] = {"email_verified": True}
@@ -133,7 +136,8 @@ def test_login_again_never_leaves_the_app(
     next_url: str,
 ) -> None:
     query = _begin(client, idp, next_url)
-    refused = client.get(CALLBACK, query | {"state": "x", "next": next_url}, headers=PAGE)
+    sent = {"state": query["state"], "error": "access_denied", "next": next_url}
+    refused = client.get(CALLBACK, sent, headers=PAGE)
     body, href = _screen(refused, 400, query)
     assert _next(href) == "/" and "elsewhere" not in body
 
@@ -144,10 +148,37 @@ def test_next_in_the_callback_address_is_not_used(
     db: None,
 ) -> None:
     query = _begin(client, idp)
-    refused = client.get(CALLBACK, query | {"state": "x", "next": "/ops/tenants/"}, headers=PAGE)
+    sent = {"state": query["state"], "error": "access_denied", "next": "/ops/tenants/"}
+    refused = client.get(CALLBACK, sent, headers=PAGE)
     assert _next(_screen(refused, 400, query)[1]) == WANTED
-    stranger = Client().get(CALLBACK, {"state": "x", "next": "/ops/tenants/"}, headers=PAGE)
-    assert _next(_screen(stranger, 400, {})[1]) == "/"
+    forged = client.get(CALLBACK, sent | {"state": "x"}, headers=PAGE)
+    assert _next(_screen(forged, 400, query)[1]) == "/"  # 모르는 state
+    stranger = Client().get(CALLBACK, sent, headers=PAGE)
+    assert _next(_screen(stranger, 400, query)[1]) == "/"  # 다른 브라우저의 state
+
+
+def test_two_tabs_each_go_back_to_their_own_address(
+    idp: FakeOidcIssuer,
+    client: Client,
+    db: None,
+) -> None:
+    first = _begin(client, idp, "/t/alpha/customers/")
+    second = _begin(client, idp, "/t/alpha/prices/")
+    for query, wanted in ((first, "/t/alpha/customers/"), (second, "/t/alpha/prices/")):
+        refused = client.get(CALLBACK, query, headers=PAGE)
+        assert _next(_screen(refused, 400, query)[1]) == wanted
+
+
+def test_only_a_few_starts_are_remembered(
+    idp: FakeOidcIssuer,
+    client: Client,
+    db: None,
+) -> None:
+    queries = [_begin(client, idp, f"/t/alpha/?n={n}") for n in range(6)]
+    assert len(client.session["ax_login_next"]) == 5
+    for query, wanted in ((queries[0], "/"), (queries[1], "/t/alpha/?n=1")):
+        refused = client.get(CALLBACK, query, headers=PAGE)
+        assert _next(_screen(refused, 400, query)[1]) == wanted
 
 
 def test_refusals_before_the_callback_are_screens_too(
