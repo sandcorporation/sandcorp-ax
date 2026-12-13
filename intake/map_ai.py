@@ -142,11 +142,10 @@ def _store(targets: list[mapping.Wanted], answer: object) -> dict[str, int]:
         columns = sheet.get("columns")
         if target is None or not isinstance(columns, list):
             continue
-        fields = {
-            _column(target, str(c.get("column"))): str(c.get("field"))
-            for c in columns
-            if isinstance(c, dict)
-        }
+        said = [(str(c.get("column")), str(c.get("field"))) for c in columns if isinstance(c, dict)]
+        # 같은 열을 가리키면 뒤의 것이 남는다 — 열 글자로 온 답을 뒤에 둔다
+        said.sort(key=lambda x: _column(target, x[0]) == x[0].strip().upper())
+        fields = {_column(target, column): field for column, field in said}
         id_col = _column(target, str(sheet.get("id_column") or ""))
         found[tab] += mapping.propose(target, kind, id_col, fields)
     return found

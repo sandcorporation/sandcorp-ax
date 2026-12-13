@@ -696,19 +696,24 @@ def sheet(tab: str, kind: str, id_column: str, *columns: tuple[str, str]) -> dic
     return {"tab": tab, "kind": kind, "id_column": id_column, "columns": cells}
 
 
+BOTH = {"B": "name", "C": "phone"}
+
+
 @pytest.mark.parametrize(
     ("head", "said", "id_col", "stored"),
     [
         # 머리 글로 답해도 그 탭에서 하나로 정해지면 담긴다 — 공백·대소문자는 가리지 않는다(#402)
-        (["거래처 코드", "상호", "Tel No"], ("거래처코드", "상호", "telno"), "A", ["B", "C"]),
+        (["거래처 코드", "상호", "Tel No"], ("거래처코드", "상호", "telno"), "A", BOTH),
         # 같은 머리 글이 둘이면 버린다
-        (["코드", "상호", "상호"], ("코드", "상호", "없는 머리"), "A", []),
+        (["코드", "상호", "상호"], ("코드", "상호", "없는 머리"), "A", {}),
         # 열 글자가 머리 글보다 먼저다
-        (["B", "C", "A"], ("A", "B", "C"), "A", ["B", "C"]),
+        (["B", "C", "A"], ("A", "B", "C"), "A", BOTH),
+        # 같은 열을 열 글자와 머리 글로 함께 답하면 열 글자가 이긴다
+        (["코드", "상호", "전화"], ("A", "B", "상호"), "A", {"B": "name"}),
     ],
 )
 def test_an_answer_by_header_text(
-    head: list[str], said: tuple[str, str, str], id_col: str, stored: list[str]
+    head: list[str], said: tuple[str, str, str], id_col: str, stored: dict[str, str]
 ) -> None:
     admin = seat("alpha", role="admin")
     read(admin, values=head)
@@ -717,7 +722,7 @@ def test_an_answer_by_header_text(
     suggest(admin, fake)
     with with_tenant(admin.tenant):
         assert SheetBinding.objects.get().id_col == id_col
-        assert sorted(ColumnMap.objects.values_list("column", flat=True)) == stored
+        assert dict(ColumnMap.objects.values_list("column", "model_field")) == stored
     assert "열 글자" in fake.requests[0].system
 
 
