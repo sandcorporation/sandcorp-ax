@@ -162,3 +162,63 @@ def test_a_phone_or_time_tail_is_not_an_item(words: str) -> None:
     ref, lines = _lines("agri", f"상토 10포 {words}")
     assert [(line.code, line.qty) for line in lines] == [("S1", 10)]
     assert not _blocked(ref, lines)
+
+
+# 거래처 이름이나 센 수가 섞여도, 그것을 뺀 나머지가 품목이면 줄을 만든다(#335 리뷰)
+NAMED = P.reference_from_dict(
+    {
+        "products": PRICE_LISTS["agri"],
+        "vague": VAGUE,
+        "customers": [{"code": "C001", "name": "박말순"}, {"code": "C006", "name": "편옥자"}],
+    }
+)
+
+
+@pytest.mark.parametrize(
+    ("text", "unknown"),
+    [
+        ("박말순 상토 10포 호미 둘", ["호미"]),
+        ("박말순 상토 10포 호미 셋", ["호미"]),
+        ("박말순 상토 10포 장갑 다섯", ["장갑"]),
+        ("박말순 상토 10포 호미 하나 낫 둘", ["호미 낫"]),
+        ("박말순 상토 10포 테이프 몇 개", ["테이프"]),
+        ("박말순 상토 10포 가위 하나 풀 둘", ["가위 풀"]),
+        ("박말순 장갑, 상토 10포", ["장갑"]),
+        ("박말순 장갑 그리고 상토 10포", ["장갑"]),
+        ("박말순 장갑이랑 상토 10포", ["장갑"]),
+        ("박말순 장갑하고 상토 10포", ["장갑"]),
+        ("박말순 장갑과 상토 10포", ["장갑"]),
+        ("박말순 장갑 좀 하고요 상토 10포 주세요", ["장갑"]),
+        ("박말순 장갑도 주시고 상토 10포", ["장갑"]),
+        ("박말순 장갑/상토 10포", ["장갑"]),
+        ("박말순 장갑+상토 10포", ["장갑"]),
+        ("박말순 장갑 하나랑 상토 10포", ["장갑"]),
+        ("박말순 호미 둘 상토 10포", ["호미"]),
+        ("박말순 호미랑 낫이랑 상토 10포", ["호미 낫"]),
+    ],
+)
+def test_an_unknown_item_beside_a_name_or_a_count_is_blocked(text: str, unknown: list[str]) -> None:
+    lines = P.build_lines(NAMED, text)
+    assert [line.item for line in lines if not line.code] == unknown
+    assert [(line.code, line.qty) for line in lines if line.code] == [("S1", 10)]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "박말순 상토 10포 하나 더",
+        "박말순 상토 10포 아들 박말순이 받을 거예요",
+        "박말순 상토 10포 편옥자한테 전해주세요",
+        "박말순 상토 10포 편옥자씨 창고에",
+        "박말순이에요 상토 10포요",
+        "박말순 상토 10포 나눠서 주세요",
+        "박말순 상토 10포 몇 시에 오세요",
+        "박말순 상토 10포 두 군데로",
+        "박말순 양파랑 마늘 밭에 쓸 상토 10포",
+        "박말순 편옥자랑 나눌 상토 10포",
+        "박말순 사과 상토 10포",
+    ],
+)
+def test_names_counts_and_remarks_alone_make_no_line(text: str) -> None:
+    lines = P.build_lines(NAMED, text)
+    assert [(line.code, line.qty) for line in lines] == [("S1", 10)]

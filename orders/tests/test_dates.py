@@ -226,8 +226,6 @@ def test_the_day_said_is_not_copied_into_the_note() -> None:
         "20일에 쓸 거예요",
         "25일까지 서울 가요",
         "20일에 행사가 있어요",
-        "내일 전화 주세요",
-        "내일 전화드릴게요",
         # 그 날이 아니라 그 앞뒤
         "20일 파종 예정이라 그전에 주세요",
         "20일에 심어요 그전에 부탁",
@@ -284,3 +282,23 @@ def test_a_day_mentioned_about_a_call_already_made_is_not_the_delivery_day() -> 
 def test_a_day_of_an_earlier_order_before_the_item_is_asked() -> None:
     draft = P.parse(REF, "박말순 5일 전에 시킨거랑 같은걸로 상토 10포", today=TODAY)
     assert (draft.delivery_date, [a.kind for a in draft.asks or []]) == ("", ["date"])
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "내일 전화 주세요",
+        "내일 전화드릴게요",
+        "20일에 연락 주세요",
+        "오늘 비가 오네요",
+        "오늘 주문합니다",
+    ],
+)
+def test_a_day_of_a_call_or_the_weather_is_not_the_delivery_day(words: str) -> None:
+    draft = _draft(words)
+    assert (draft.date_flag, draft.asks) == (P.DATE_GUESSED, [])
+    assert _lines(draft) == [("S1", 10)]
+
+
+def test_picking_up_today_is_today() -> None:
+    assert _draft("오늘 가지러 갑니다").delivery_date == TODAY

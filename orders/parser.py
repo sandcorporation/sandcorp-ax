@@ -821,9 +821,11 @@ _CLAUSE_END = re.compile(r"[,.!?\n;·]")
 # 돈·배송이라고 이름 붙여 적은 날(「입금은 오늘 배송은 20일」)
 _PAY_LABEL = re.compile(rf"{_PAY_WORD}(?:일)?(?:은|는)\s?\Z")
 _DELIVER_LABEL = re.compile(r"(?:배송|배달|도착|납품|출고)(?:일)?(?:은|는)?\s?\Z")
-# 주문·전화한 날(「오늘 주문합니다」「오늘 전화드린」)은 배송일이 아니다
-_ORDERED_NOW = re.compile(
-    r"\s?(?:주문\s?(?:합니다|해요|하면|드립|드려|이요|이에요|넣|할게)|(?:전화|연락)\s?(?:드린|드렸|한\s|했))"
+# 주문·전화·날씨를 말한 날(「오늘 주문합니다」「내일 전화 주세요」)은 배송일이 아니다
+_OTHER_DAY = re.compile(
+    r"\s?(?:(?:은|는|에|도)?\s?(?:(?:오전|오후|아침|저녁)\s?(?:에\s?)?)?(?:전화|연락|통화)"
+    r"|주문\s?(?:합니다|해요|하면|드립|드려|이요|이에요|넣|할게)"
+    r"|(?:은|는|도)?\s?(?:날씨|[비눈](?:가|이|도)?\s?(?:오|온|와|옵|내)(?!면)))"
 )
 
 # ── 배송일이 아닌 날(#338) ────────────────────────────────────────────────────────────────
@@ -831,8 +833,7 @@ _ORDERED_NOW = re.compile(
 # 날 바로 뒤: 그 앞뒤의 날을 말하거나, 그날을 빼라거나, 그날 전화하라는 말
 _OFF_NEXT = re.compile(
     r"\s?(?:(?:이)?전(?:에는|에|까지|으로|엔)?(?![가-힣])|이후|지나|넘어|다음(?!\s?[주달])"
-    r"|(?:은|는|에는|엔)?\s?(?:빼고|빼|제외|말고)"
-    r"|(?:은|는|에)?\s?(?:(?:오전|오후|아침|저녁)\s?(?:에\s?)?)?(?:전화|연락|통화))"
+    r"|(?:은|는|에는|엔)?\s?(?:빼고|빼|제외|말고))"
 )
 # 같은 마디에서 보내 달라는 말보다 앞: 못 받는 날이거나 다른 일의 날
 _ASKS_DELIVERY = re.compile(r"(?:보내|갖다|가져다|놔|넣어)\s?(?:주|줘)(?!지)|부탁|주세요|주셔요")
@@ -844,8 +845,8 @@ _OFF_CLAUSE = re.compile(
     r"|지\s?(?:마|말|않)"
     r"|파종(?!용|기|상|판|트)|(?<![관안조욕중핵진])심(?:을|어|습|는|기)"
     r"|정식(?!용|\s?(?:발주|주문|으로|견적|계약))|쓸\s?(?:거|겁|건|예정|계획)|쓰려|행사(?!용)"
-    r"|(?<![가-힣])(?:가요|갑니다|갈\s?(?:거|겁|예정)|간다|다녀)|여행|출장"
-    r"|비\s?(?:가|도)?\s?(?:오|온|와|옵)(?!면)"
+    # 「가지러 갑니다」는 그날 받겠다는 말이다
+    r"|(?<![가-힣])(?<!러 )(?:가요|갑니다|갈\s?(?:거|겁|예정)|간다|다녀)|여행|출장"
 )
 _BEFORE_IT = re.compile(r"그\s?(?:이)?전(?:에|까지)(?!\s?(?:미리\s?)?(?:전화|연락))")
 # 「1/2만」「2/3는」은 분수다
@@ -867,9 +868,8 @@ def _said_dates(text: str) -> list[tuple[re.Match[str], bool]]:
             and not _DELIVER_LABEL.search(clause_before)
         )
         paid = paid or bool(_PAY_LABEL.search(clause_before))
-        past = bool(
-            _PAST_BEFORE.search(before) or _PAST_AFTER.match(after) or _ORDERED_NOW.match(after)
-        )
+        other = _OTHER_DAY.match(after) and not _BEFORE_IT.search(after.split("\n")[0])
+        past = bool(_PAST_BEFORE.search(before) or _PAST_AFTER.match(after) or other)
         found.append((m, not (past or paid or m["wk"] in ("지난", "저번"))))
     return found
 
@@ -2145,7 +2145,7 @@ _NO_ITEM_WORD = re.compile(
             r"\S*(?:탕비실|경비실|관리실|전산실|행정실|교무실|원장실|사장실|주차장|농장|농협|조합|마트|슈퍼)",
             r"\S*(?:식당|카페|빌딩|아파트|건물|입구|현장|로비|데스크|읍|본관|별관|신관|광역시|특별시|청)",
             r"\S*(?:농원|상회|상사|유통|물산|산업|철물|목장|원예|화원|영농|작목반|마당|삼거리|사거리)",
-            r"앞|옆|뒤|안|밖|문|후문|정문|대문|밭|논|집|위|아래|밑|곳|쪽|옥상|호|층|개소|동네|마을|지하|지상",
+            r"앞|옆|뒤|안|밖|문|후문|정문|대문|밭|논|집|위|아래|밑|곳|쪽|군데|옥상|호|층|개소|동네|마을|지하|지상",
             r"서울|부산|대구|인천|광주|대전|울산|세종|경기|강원|충북|충남|전북|전남|경북|경남|제주",
             # 사람
             r"\S*(?:님|과장|대리|부장|차장|팀장|사장|실장|소장|원장|이사|주임|사원|기사|담당|담당자)",
@@ -2223,6 +2223,29 @@ _NUMERIC = re.compile(
 )
 
 
+_NAME_TAIL = r"(?:(?:씨|님)?(?:한테|에게|께|이?랑|이?네|의|이에요|예요|이요|입니다|이|가|은|는|도|요)*(?![가-힣]))?"
+_COUNT_SAID = re.compile(
+    r"(?<![가-힣A-Za-z\d])(?:(?:한두|두세|몇|하나|둘|셋|넷|두|세|다섯|여섯|일곱|여덟|아홉|열)"
+    r"(?:\s?(?:개|건))?|네\s?(?:개|건))(?:만|씩|도|요|이?랑|하고)?(?![가-힣])"
+)
+# 아는 품목 앞에 이음말로 붙은 토막(「장갑이랑 상토」). 뒤 낱말은 그 품목의 이름이어야 한다
+_BESIDE = re.compile(
+    r"(.*\S)(?:(?<=[가-힣])이랑\s|(?<=[가-힣]{2})(?:(?<!이)랑|하고요?|과|와)\s|\s?(?<![가-힣])하고요?\s|도\s?주시고\s"
+    r"|\s?[/+&]\s?|\s(?:하나|둘|셋)(?:랑|하고)?\s)(\S+)(\s\S+)?"
+)
+
+
+def _beside(ref: Reference, text: str) -> str:
+    """아는 품목 앞에 나란히 적은 모르는 품목 이름. 없으면 ""."""
+    found = _BESIDE.match(text.strip())
+    if not found or find_aliases(ref, found[1]):
+        return ""
+    after = found[2] + (found[3] or "" if _MODIFIER.fullmatch(found[2]) else "")
+    if not find_aliases(ref, after):
+        return ""
+    return _unnamed(ref, found[1])
+
+
 def _leftover(ref: Reference, text: str) -> tuple[list[str], bool]:
     """`text` 에 남은 품목일 수 있는 낱말과, 품목 말이 아닌 낱말이 섞였는가."""
     text = _TIME_SAID.sub(" ", _drop_dates(text))
@@ -2231,10 +2254,11 @@ def _leftover(ref: Reference, text: str) -> tuple[list[str], bool]:
     if asked := _ORDERING.search(text):
         text = text[: asked.start()]
     text = RE_CONSULT.sub(" ", _CONTACT_SAID.sub(" ", text))
+    # 거래처 이름과 센 수는 빼고 남은 낱말로 가른다 — 「호미 둘」의 호미는 품목이다
     names = {n for c in ref.customers for n in (c.name, c.base, c.contact) if len(n) > 1}
     for name in sorted(names, key=len, reverse=True):
-        mixed = mixed or name in text
-        text = text.replace(name, " ")
+        text = re.sub(re.escape(name) + _NAME_TAIL, " ", text)
+    text = _COUNT_SAID.sub(" ", text)
     known = {a.word for a in ref.aliases}
     for code in find_aliases(ref, text):  # 잡힌 품목의 이름·규격에 든 낱말은 그 품목이다
         if product := ref.product(code):
@@ -2839,6 +2863,8 @@ def build_lines(ref: Reference, text: str) -> list[Line]:
             item_text = seg[prev : q.index]
             if i:
                 item_text = _ASKED.sub("", item_text)
+            elif name := _beside(ref, item_text):
+                lines.append(make_line(ref, raw, name, None, whole))
             if not find_aliases(ref, item_text):
                 # 제 이름이 앞에 없는 끝 수량만 뒤의 이름을 갖는다(「10포 상토」).
                 # 모르는 품목은 남의 이름을 빌리지 않는다(#335)
