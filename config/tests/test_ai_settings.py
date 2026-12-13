@@ -89,3 +89,10 @@ def test_kit_check_rejects_federation_missing_a_required_value(
     """`OIDC_ISSUER` 도 `AI_IDENTITY_TOKEN_URL` 도 없으면 신원 token endpoint 가 없다."""
     env = {name: value for name, value in _REQUIRED.items() if name != missing}
     assert _rejected(_kit(monkeypatch, env))
+
+
+def test_each_reading_model_has_its_own_price(monkeypatch: pytest.MonkeyPatch) -> None:
+    prices = _kit(monkeypatch, {"AI_READ_MODEL": "claude-sonnet-5-5"})["USAGE"]["PRICES"]
+    haiku, sonnet = (prices[f"anthropic:claude-{m}-5-5"] for m in ("haiku", "sonnet"))
+    assert (haiku["input"], haiku["output"]) == ("0.10", "0.50")
+    assert (sonnet["input"], sonnet["output"]) == ("2", "10")

@@ -7,12 +7,17 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from decimal import Decimal
+from typing import Any, Protocol
 
 from sandcorp_kit.ai import budget, prompts
 from sandcorp_kit.ai import service as ai
+from sandcorp_kit.ai.llm import THINKING_RESERVE, LlmRequest, output_ceiling
+from sandcorp_kit.ai.llm import Message as LlmMessage
 from sandcorp_kit.ai.models import AiRun
 from sandcorp_kit.ai.providers import JSON
 from sandcorp_kit.core.clock import now
@@ -36,6 +41,7 @@ TRUNCATED = "AI 답이 잘렸습니다."
 BAD_SHAPE = "AI 답의 꼴이 틀렸습니다."
 NO_ANSWER = "AI가 답하지 못했습니다."
 LIMITED = "이번 달 AI 한도를 넘었습니다."
+CAPPED = "이번 실행의 비용 상한에 걸려 부르지 않았습니다."
 
 
 @dataclass(frozen=True)
@@ -47,6 +53,14 @@ class Reading:
     run: AiRun | None = None
 
 
+class Meter(Protocol):
+    """실행 하나의 비용 상한. `allow` 는 다음 호출의 최대 비용을 받고, 안 되면 부르지 않는다."""
+
+    def allow(self, ceiling: Decimal) -> bool: ...
+
+    def add(self, run: AiRun) -> None: ...
+
+
 @dataclass(frozen=True)
 class Trail:
     """호출에 남기는 것. `input_ref` 는 보관 기한 일감이 AI 기록을 찾는 열쇠다."""
@@ -56,6 +70,7 @@ class Trail:
     message: Message | None = None
     purpose: str = ""  # 평가 전용 용도(비면 읽기의 용도)
     prompt_key: str = ""
+    meter: Meter | None = None
 
 
 @dataclass(frozen=True)
@@ -233,23 +248,49 @@ _SHOW_ITEMS = (
 )
 _TEXT = "<글>\n{{ text }}\n</글>"
 
-for _key, _system, _template, _schema in (
-    (CASE, _CASE_RULES, _SHOW_CUSTOMERS + _TEXT, _cases({})),
-    (ITEMS, _ITEM_RULES, _SHOW_ITEMS + _TEXT, _ITEMS_SCHEMA),
-    (
-        ONCE,
-        _CASE_RULES + _ITEM_RULES + "lines 는 그 품목이 든 건에 담는다.\n",
-        _SHOW_CUSTOMERS + _SHOW_ITEMS + _TEXT,
-        _cases({"lines": _array(_LINE)}),
-    ),
-):
+
+def _prompts(common: str, case: str, items: str) -> dict[str, tuple[str, str, dict[str, JSON]]]:
+    """호출 → (system, template, 출력 꼴)."""
+    return {
+        CASE: (common + case, _SHOW_CUSTOMERS + _TEXT, _cases({})),
+        ITEMS: (common + items, _SHOW_ITEMS + _TEXT, _ITEMS_SCHEMA),
+        ONCE: (
+            common + case + items + "lines 는 그 품목이 든 건에 담는다.\n",
+            _SHOW_CUSTOMERS + _SHOW_ITEMS + _TEXT,
+            _cases({"lines": _array(_LINE)}),
+        ),
+    }
+
+
+def _register(key: str, system: str, template: str, schema: dict[str, JSON]) -> None:
     prompts.default_prompt(
-        _key,
-        system=_COMMON + _system,
-        template=_template,
+        key,
+        system=system,
+        template=template,
         params={"max_tokens": MAX_TOKENS},
-        output_schema=_schema,
+        output_schema=schema,
     )
+
+
+for _key, _parts in _prompts(_COMMON, _CASE_RULES, _ITEM_RULES).items():
+    _register(_key, *_parts)
+
+TRIAL_PARTS = ("common", "case", "items")
+
+
+def trial_prompts(rules: Mapping[str, str]) -> dict[str, str]:
+    """평가에서 쓸 프롬프트 키(호출 → 키). `rules` 는 `TRIAL_PARTS` 가운데 바꿔 볼 것만.
+
+    키에 내용 지문이 들어 운영 판을 바꾸지 않고, 같은 내용은 같은 판을 다시 쓴다.
+    """
+    texts = {"common": _COMMON, "case": _CASE_RULES, "items": _ITEM_RULES, **rules}
+    out = {}
+    for call, (system, template, schema) in _prompts(**texts).items():
+        body = json.dumps([system, template, schema, MAX_TOKENS], ensure_ascii=False)
+        key = f"{call}.eval.{hashlib.sha256(body.encode()).hexdigest()[:12]}"
+        _register(key, system, template, schema)
+        out[call] = key
+    return out
 
 
 def _numbered(text: str, first: int = 1, last: int | None = None) -> str:
@@ -306,6 +347,23 @@ def _item_variables(basis: ItemBasis) -> dict[str, str]:
 # ── 호출 ─────────────────────────────────────────────────────────────────────────────────
 
 
+def _ceiling(purpose: str, key: str, variables: Mapping[str, str], thinking: str) -> Decimal:
+    """이 호출에 들 수 있는 가장 큰 비용 — 키트가 한도에서 예약하는 값과 같은 셈이다."""
+    version = prompts.active(key)
+    target = budget.route(purpose)[0]
+    reserve = budget.ai_settings().get("THINKING_RESERVE", THINKING_RESERVE)
+    request = LlmRequest(
+        model=target.model,
+        system=version.system,
+        messages=[LlmMessage("user", prompts.render(version.template, variables))],
+        max_tokens=output_ceiling(MAX_TOKENS, thinking, int(str(reserve)))
+        if target.provider == "anthropic"
+        else MAX_TOKENS,
+        response_schema=version.output_schema if isinstance(version.output_schema, dict) else None,
+    )
+    return budget.max_amounts(budget.price(target), request).cost_usd
+
+
 def _call(
     principal: Principal,
     purpose: str,
@@ -316,15 +374,22 @@ def _call(
     purpose = trail.purpose or purpose
     # Haiku 는 생각을 끄고, Sonnet 은 끄기를 받지 않아 얕게 켠다
     small = "haiku" in budget.route(purpose)[0].model
+    thinking, effort = ("off", None) if small else ("adaptive", "low")
+    if trail.meter is not None and not trail.meter.allow(
+        _ceiling(purpose, trail.prompt_key or purpose, variables, thinking)
+    ):
+        return Reading(failure=CAPPED)
     run = ai.run(
         principal,
         purpose,
         variables=variables,
         input_ref=trail.input_ref,
         prompt_key=trail.prompt_key or None,
-        thinking="off" if small else "adaptive",
-        effort=None if small else "low",
+        thinking=thinking,
+        effort=effort,
     )
+    if trail.meter is not None:
+        trail.meter.add(run)
     if run.status == AiRun.Status.BUDGET_EXCEEDED:
         return Reading(failure=LIMITED, run=run)  # 부르지 않았다 — 비용이 없다
     answer = run.output.get("json") if isinstance(run.output, dict) else None

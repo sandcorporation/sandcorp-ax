@@ -78,6 +78,8 @@ SANDCORP_KIT = {
             "orders.read_case": ["fake:test-model"],
             "orders.read_items": ["fake:test-model"],
             "orders.read_once": ["fake:test-model"],
+            "orders.eval.claude-haiku-5-5": ["fake:test-model"],
+            "orders.eval.claude-sonnet-5-5": ["fake:test-model"],
         },
     },
     "USAGE": {"PRICES": {"fake:test-model": {"input": "1", "output": "1", "cached": "1"}}},

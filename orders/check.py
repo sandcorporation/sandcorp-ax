@@ -180,7 +180,8 @@ def _quote(data: object, rows: Sequence[str], span: tuple[int, int] | None = Non
     return _Quote(line, quote)
 
 
-def _span(case: Mapping[str, Any], rows: Sequence[str]) -> tuple[int, int]:
+def span_of(case: Mapping[str, Any], rows: Sequence[str]) -> tuple[int, int]:
+    """건의 첫 줄·끝 줄(1부터) — 글의 줄 안으로 맞춘다."""
     first = min(max(int(case.get("first") or 1), 1), len(rows))
     return first, min(max(int(case.get("last") or len(rows)), first), len(rows))
 
@@ -269,7 +270,7 @@ def customer_of(
 ) -> tuple[CustomerPick, str]:
     """(거래처, 표시). 품목 읽기 앞에서 그 거래처의 맥락을 고를 때도 쓴다."""
     rows = lines_of(text)
-    span = _span(case, rows)
+    span = span_of(case, rows)
     if "customer" in known.skip:
         return CustomerPick(None), ""
     said = _quote(case.get("customer"), rows, span)
@@ -901,7 +902,7 @@ def check(
     `text` 는 읽기에 보낸 묶음의 원문 전체다. 한 번에 읽은 답은 `case` 를 `items` 로도 넘긴다.
     """
     rows = lines_of(text)
-    span = _span(case, rows)
+    span = span_of(case, rows)
     body = "\n".join(rows[span[0] - 1 : span[1]])
     kind: Kind = next((k for k in get_args(Kind) if k == case.get("kind")), "order")
     draft = Draft(

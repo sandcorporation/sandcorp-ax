@@ -11,7 +11,8 @@ from connector import mapping
 from connector.common_model import FIELDS
 from connector.models import ColumnMap
 from orders import parser, wordmap
-from orders.models import Customer, Product, VagueWord
+from orders.draft import key_of
+from orders.models import Customer, Product, VagueWord, Word
 
 
 def current() -> parser.Reference:
@@ -65,9 +66,27 @@ def _create_customer(c: parser.Customer) -> None:
     )
 
 
+def _create_word(row: Mapping[str, Any]) -> None:
+    """`{kind, word, code, customer?, item?, ratio?, source?}` — 출처가 없으면 직원이 올린 말."""
+    Word.objects.create(
+        kind=row["kind"],
+        word=row["word"],
+        key=key_of(row["word"]),
+        code=row["code"],
+        customer=row.get("customer", ""),
+        item=row.get("item", ""),
+        ratio=row.get("ratio"),
+        source=row.get("source", Word.Source.STAFF),
+    )
+
+
 @transaction.atomic
 def replace(data: dict[str, Any]) -> parser.Reference:
-    """문맥 테넌트의 기준 자료를 JSON 꼴 자료로 통째로 바꾼다."""
+    """문맥 테넌트의 기준 자료를 JSON 꼴 자료로 통째로 바꾼다.
+
+    `words` 칸이 있으면 단어지도도 그것(과 단가표의 다른 이름)으로 통째로 바꾸고, 없으면 쌓인
+    말을 그대로 둔다.
+    """
     ref = parser.reference_from_dict(data)
     Customer.objects.all().delete()
     Product.objects.all().delete()
@@ -85,6 +104,10 @@ def replace(data: dict[str, Any]) -> parser.Reference:
         VagueWord.objects.create(
             position=i, pattern=v.pattern, candidates=list(v.candidates), why=v.why
         )
+    if "words" in data:
+        Word.objects.all().delete()
+        for row in data["words"]:
+            _create_word(row)
     wordmap.set_sheet(_sheet_words(ref))
     return ref
 
