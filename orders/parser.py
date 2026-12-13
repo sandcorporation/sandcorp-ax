@@ -2446,9 +2446,9 @@ def _beside(ref: Reference, text: str) -> str:
     found = _BESIDE.match(text := text.strip())
     if not found or find_aliases(ref, found[1]):
         return ""
-    # 「총무과 복사지, 영업과 볼펜」 — 이음말 음절까지가 부서·곳 이름이면 품목이 아니다
+    # 「총무과 복사지, 영업과 볼펜」 — 이음말로 읽은 「과」까지가 부서 이름이다
     joined = text[: found.start(2)].split()
-    if joined and _NO_ITEM_WORD.fullmatch(joined[-1].rstrip(",/+&")):
+    if joined and _DEPT_WORD.match(joined[-1]):
         return ""
     after = found[2] + (found[3] or "" if _MODIFIER.fullmatch(found[2]) else "")
     if not find_aliases(ref, after):
