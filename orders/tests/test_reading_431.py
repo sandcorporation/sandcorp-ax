@@ -109,10 +109,20 @@ def test_an_unclear_lone_row_is_told(row: str, name: str) -> None:
     assert [n for n in _maybe(draft) if name in n]
 
 
-# 이름표 줄은 막지 않는다 — 값이 날짜뿐이면 이름표가 품목일 수 있어 알린다(이슈 2).
-# 「납기」는 「장갑」과 꼴이 같아 함께 알린다
+# 이름표 줄은 막지 않는다 — 값이 날짜뿐이면 이름표가 품목일 수 있어 알린다(이슈 2)
 @pytest.mark.parametrize(
-    "row", ["- 장갑: 내일", "장갑: 내일", "* 호미: 모레", "납기: 내일", "* 납기: 내일"]
+    "row",
+    [
+        "- 장갑: 내일",
+        "장갑: 내일",
+        "* 호미: 모레",
+        # 배송 말 표에도 맞는 꼴에도 없는 이름표는 「장갑: 내일」과 같다
+        "날짜: 내일",
+        "일정: 모레",
+        "기한: 내일",
+        "시간: 내일 오전",
+        "희망: 모레",
+    ],
 )
 def test_a_labelled_thing_with_only_a_date_is_told(row: str) -> None:
     draft = _draft(f"상토 10포\n{row}")
@@ -121,7 +131,16 @@ def test_a_labelled_thing_with_only_a_date_is_told(row: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "row", ["- 배송일: 내일", "- 희망일: 내일", "- 받는날: 모레", "- 수령일: 12/15"]
+    "row",
+    [
+        "- 배송일: 내일",
+        "- 희망일: 내일",
+        "- 받는날: 모레",
+        "- 수령일: 12/15",
+        "납기: 내일",
+        "- 납기: 내일",
+        "* 납기: 내일",
+    ],
 )
 def test_a_date_label_is_quiet(row: str) -> None:
     draft = _draft(f"상토 10포\n{row}")
@@ -393,12 +412,15 @@ def _notes(text: str) -> list[str]:
 )
 def test_each_row_says_where_it_goes(text: str, wheres: list[str]) -> None:
     notes = _notes(text)
-    assert [note.split("곳: ")[-1] for note in notes] == wheres
+    said = f"상토 {wheres[0]} / 고토 {wheres[1]}"
+    assert _draft(text).note.startswith(said)
+    # 카드의 비고 그대로가 배차표에 간다 — 뒤에 따로 붙이지 않는다
+    assert notes == [_draft(text).note] * 2
 
 
 @pytest.mark.parametrize("text", ["2층 상토 10포, 고토 5포", "상토 10포 2층\n고토 5포 2층"])
 def test_one_shared_place_is_not_repeated(text: str) -> None:
-    assert not [note for note in _notes(text) if "곳: " in note]
+    assert "상토 2층" not in _draft(text).note
 
 
 def _without(text: str, code: str) -> str:
@@ -411,5 +433,209 @@ def _without(text: str, code: str) -> str:
 
 def test_words_between_a_dropped_and_a_kept_item_stand_apart() -> None:
     note = _without("상토 10포 편옥자네 고토 3포", "S1")
-    assert note.endswith("뺀 줄: 상토 10포 / 편옥자네")
+    assert note.endswith("편옥자네 / 뺀 줄: 상토 10포")
     assert "고토" not in note
+
+
+# ── PR 433 리뷰 ──────────────────────────────────────────────────────────────────────────
+# 1. 팀이 낀 진짜 둘째 곳
+@pytest.mark.parametrize(
+    "text",
+    [
+        "상토 10포씩 디자인팀 마케팅팀",
+        "상토 10포 영업팀 생산팀",
+        "영업팀 상토 10포씩 창고도",
+        "영업팀 상토 10포 3층 회의실도",
+        "영업팀 상토 10포 그리고 창고",
+        "영업팀 상토 10포\n3층 회의실에도 같이",
+        "상토 10포 3층 회의실 영업팀도",
+    ],
+)
+def test_a_team_beside_a_second_place_asks(text: str) -> None:
+    draft = _draft(text)
+    assert [a for a in draft.asks or () if a.kind == "places"]
+    assert _blocked(draft)
+
+
+# 2. 곳 이름표가 아닌 배송 이름표의 값은 품목일 수 있다
+@pytest.mark.parametrize(
+    "row",
+    ["- 납품내역: 장갑", "배송내역: 장갑", "- 배송물건: 장갑", "납품내역: 장갑"],
+)
+def test_a_thing_under_a_delivery_label_is_blocked_or_told(row: str) -> None:
+    draft = _draft(f"상토 10포\n{row}")
+    assert [n for n in _items(draft) + _maybe(draft) if "장갑" in n]
+
+
+@pytest.mark.parametrize(
+    "row", ["- 배송지: 푸른빌라", "납품처: 푸른상사", "- 도착지: 큰나무 옆", "배송 장소: 본관"]
+)
+def test_a_place_label_is_quiet(row: str) -> None:
+    draft = _draft(f"상토 10포\n{row}")
+    assert not _items(draft)
+    assert not _maybe(draft)
+
+
+# 3. 배송일로 쓴 「내일모래」만 비고에서 뺀다
+@pytest.mark.parametrize(
+    ("text", "note"),
+    [
+        ("상토 10포\n입금은 내일모래까지 하겠습니다", "입금은 내일모래까지 하겠습니다"),
+        ("상토 10포 12/15 배송, 잔금은 내일모래", "배송, 잔금은 내일모래"),
+        ("상토 10포 모레 보내주세요\n내일모래 비온대요", "모레 / 내일모래 비온대요"),
+        ("상토 10포 내일 보내주세요\n내일모래는 문 닫아요", "내일 / 내일모래는 문 닫아요"),
+        ("상토 10포 내일모래 보내주세요", ""),
+        ("상토 10포\n내일모래까지 부탁해요", "까지 부탁해요"),
+    ],
+)
+def test_only_the_asked_two_day_word_leaves_the_note(text: str, note: str) -> None:
+    got = _draft(text).note
+    if note.startswith("까지"):
+        assert "모래" not in got
+    else:
+        assert got == note
+
+
+# 5. 곳 요약은 카드의 비고에 있고, 직원이 고친 글만 나간다
+def test_an_edited_note_is_the_only_note_on_the_board() -> None:
+    draft = _draft("상토 10포 2층\n고토 5포 3층")
+    assert draft.note == "상토 2층 / 고토 3층"
+    draft.note = "둘 다 1층으로 변경"
+    added = P.confirm(AGRI, draft, P.State(ledger=[])).added
+    assert [row.note for row in added] == ["둘 다 1층으로 변경"] * 2
+
+
+def test_the_same_item_to_two_places_says_how_many_go_where() -> None:
+    assert _draft("상토 10포 2층\n상토 5포 3층").note == "상토 10포 2층 / 상토 5포 3층"
+
+
+def test_a_floor_no_item_owns_stays_in_the_note() -> None:
+    assert "1층은 잠겨 있어요" in _draft("상토 10포 2층\n고토 5포 3층\n1층은 잠겨 있어요").note
+
+
+# 6. 거래처 이름이 품목 이름으로 끝나도 달라는 품목은 읽는다
+FERT = P.reference_from_dict(
+    {
+        "products": [*PRICE_LISTS["agri"], {"code": "T1", "name": "퇴비", "unit": "포"}],
+        "vague": VAGUE,
+        "customers": [{"code": "C001", "name": "박말순"}, {"code": "C009", "name": "푸른퇴비"}],
+    }
+)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["상토 3포\n푸른퇴비도 주세요", "상토 3포 푸른퇴비 주세요", "상토 3포\n푸른퇴비를 주세요"],
+)
+def test_a_thing_that_is_also_a_customer_name_is_not_lost(text: str) -> None:
+    assert "T1" in [line.code for line in _draft(text, FERT).lines]
+
+
+def test_a_customer_name_before_a_quantity_is_the_thing() -> None:
+    assert [(x.code, x.qty) for x in _draft("푸른퇴비 10포 주세요", FERT).lines] == [("T1", 10)]
+
+
+@pytest.mark.parametrize(
+    "text", ["푸른퇴비\n상토 10포", "푸른퇴비 상토 10포", "푸른퇴비입니다 상토 10포"]
+)
+def test_a_customer_name_alone_is_still_not_a_line(text: str) -> None:
+    assert [line.code for line in _draft(text, FERT).lines] == ["S1"]
+
+
+# 7. 다른 것이 필요 없다는 말은 새 주문이다
+@pytest.mark.parametrize(
+    "text",
+    [
+        "상토 10포\n포장 필요없습니다",
+        "상토 10포\n전화 필요없어요",
+        "상토 10포\n지게차 필요없어요",
+        "상토 10포 포장 필요없어요",
+        "상토 10포\n답장은 따로 필요 없어요",
+        "상토 10포\n사다리차 필요 없습니다",
+    ],
+)
+def test_no_other_thing_needed_is_a_new_order(text: str) -> None:
+    draft = _draft(text)
+    assert draft.kind == "order"
+    assert [(x.code, x.qty) for x in draft.lines] == [("S1", 10)]
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        "상토 필요없어요",
+        "어제 주문 필요없습니다",
+        "전부 필요없어요",
+        "다 필요없어요",
+        "그거 필요없어요",
+        "아까 시킨거 필요없어요",
+        "물건 필요없어요",
+        "이제 필요없어요",
+        "그냥 필요없어요",
+        "이번에는 필요없어요",
+        "보내실 필요 없어요",
+        "올 필요 없어요",
+        "필요없어요",
+    ],
+)
+def test_the_order_not_needed_is_still_a_cancel(row: str) -> None:
+    for text in (row, f"상토 10포\n{row}"):
+        assert _draft(text).kind == "cancel"
+
+
+# 낱말로 가를 수 없는 것은 주문으로 읽되 알린다
+def test_an_unknown_thing_not_needed_is_told() -> None:
+    assert [n for n in _maybe(_draft("상토 10포\n지게차 필요없어요")) if "지게차" in n]
+
+
+# 8. 띄어 써도 붙여 쓴 것과 같다
+@pytest.mark.parametrize("row", ["지게차 불러 주세요", "계좌번호 알려 주세요", "차 세워 주세요"])
+def test_a_spaced_verb_does_not_block(row: str) -> None:
+    draft = _draft(f"상토 10포\n{row}")
+    assert not _items(draft)
+    assert not _blocked(draft)
+
+
+# 9. 다음 줄의 「전화」는 이 줄의 날을 바꾸지 않는다
+def test_a_day_before_a_line_about_calling_is_still_asked() -> None:
+    draft = _draft("상토 10포 내일모래\n전화 주세요")
+    assert draft.date_ask and _blocked(draft)
+
+
+def test_a_day_before_a_line_about_calling_is_still_the_delivery_day() -> None:
+    assert _draft("상토 10포 12/20\n전화 주세요").delivery_date == "2026-12-20"
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["상토 10포 내일 전화 주세요", "오늘\n주문합니다\n상토 10포", "상토 10포 오늘 주문합니다"],
+)
+def test_a_day_of_calling_or_ordering_is_not_the_delivery_day(text: str) -> None:
+    assert _draft(text).date_flag == P.DATE_GUESSED
+
+
+# 11. 곳 이름에 조사가 붙지 않는다
+@pytest.mark.parametrize(
+    "text",
+    [
+        "상토 10포는 2층으로, 고토 5포는 3층으로 보내주세요",
+        "상토 10포만 2층, 고토 5포만 3층",
+        "상토 10포는 2층, 고토 5포는 창고",
+    ],
+)
+def test_a_place_name_has_no_particle(text: str) -> None:
+    second = "창고" if "창고" in text else "3층"
+    assert _draft(text).note.startswith(f"상토 2층 / 고토 {second}")
+
+
+def test_a_day_before_a_line_about_the_weather_is_as_before() -> None:
+    assert _draft("상토 10포 오늘\n날씨 좋네요").date_flag == P.DATE_GUESSED
+
+
+@pytest.mark.parametrize("tail", ["오전 중으로", "꼭요"])
+def test_a_time_after_the_asked_two_day_word_leaves_with_it(tail: str) -> None:
+    assert "모래" not in _draft(f"상토 10포 내일모래 {tail}").note
+
+
+def test_a_row_named_by_a_place_makes_no_summary() -> None:
+    assert "3층 3층" not in _draft("복사지 2층 1박스, 3층 2박스", OFFICE).note
