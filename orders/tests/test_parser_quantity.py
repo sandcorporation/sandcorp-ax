@@ -171,8 +171,8 @@ CASES = [
     ("agri", "상토 26포 매주 월요일 10시에", [("S1", None, None)], BLOCKED),
     ("agri", "상토 10포씩 보내주세요\n302호", [("S1", None, None)], BLOCKED),
     ("agri", "상토 10포 매주 화요일", [("S1", None, None)], BLOCKED),
-    ("office", "볼펜 10EA 301호, 302호", [("B1", None, None)], BLOCKED),
-    ("office", "볼펜 10EA 2층, 3층", [("B1", None, None)], BLOCKED),
+    ("office", "볼펜 10EA 301호, 302호", [("B1", 10, "EA")], BLOCKED),
+    ("office", "볼펜 10EA 2층, 3층", [("B1", 10, "EA")], BLOCKED),
     ("agri", "상토 10포 화요일 목요일에", [("S1", 10, "포")], OK),
     ("office", "볼펜 10EA 12월 20일까지, 27일까지", [("B1", 10, "EA")], OK),
     ("office", "볼펜 10EA 301호 2층", [("B1", 10, "EA")], OK),
@@ -181,12 +181,12 @@ CASES = [
     ("agri", "상토 10포 오후 3시까지", [("S1", 10, "포")], OK),
     ("agri", "상토 10포 5일에, 비료 5포 5일에", [("S1", 10, "포"), ("N1", 5, "포")], OK),
     # 호·층 앞의 쉼표는 천 단위가 아니라 늘어놓기다(#348)
-    ("office", "볼펜 10EA 301,302호", [("B1", None, None)], BLOCKED),
-    ("office", "볼펜 10EA 301,302호로 보내주세요", [("B1", None, None)], BLOCKED),
-    ("agri", "상토 10포 301,302호", [("S1", None, None)], BLOCKED),
-    ("agri", "상토 10포 301호,302호", [("S1", None, None)], BLOCKED),
-    ("agri", "상토 10포 101,102,103호에", [("S1", None, None)], BLOCKED),
-    ("agri", "상토 10포 2,3층", [("S1", None, None)], BLOCKED),  # 2 는 층 번호다
+    ("office", "볼펜 10EA 301,302호", [("B1", 10, "EA")], BLOCKED),
+    ("office", "볼펜 10EA 301,302호로 보내주세요", [("B1", 10, "EA")], BLOCKED),
+    ("agri", "상토 10포 301,302호", [("S1", 10, "포")], BLOCKED),
+    ("agri", "상토 10포 301호,302호", [("S1", 10, "포")], BLOCKED),
+    ("agri", "상토 10포 101,102,103호에", [("S1", 10, "포")], BLOCKED),
+    ("agri", "상토 10포 2,3층", [("S1", 10, "포")], BLOCKED),  # 2 는 층 번호다
     ("office", "볼펜 1,000EA 302호", [("B1", 1000, "EA")], OK),
     # 곳은 토막마다 하나, 이름은 앞 낱말까지다 — 둘 이상이면 막는다(#350)
     ("agri", "상토 13포 B101,B102호로", ANY, BLOCKED),
@@ -227,7 +227,8 @@ CASES = [
     ("agri", "상토 301, 302호", ANY, BLOCKED),
     ("agri", "상토 2, 3층", ANY, BLOCKED),
     ("agri", "상토 9, 10층", ANY, BLOCKED),
-    ("agri", "본관 3층에 상토 10포\n별관 3층에 비료 5포", ANY, BLOCKED),
+    # 곳마다 제 수량이 있으면 나눠 가질 수량이 없다(#357)
+    ("agri", "본관 3층에 상토 10포\n별관 3층에 비료 5포", [("S1", 10, "포"), ("N1", 5, "포")], OK),
     # 품목 뒤의 단위 없는 수는 수량이지 곳 토막이 아니다(#352)
     ("agri", "상토 10\n3층으로 보내주세요", [("S1", 10, "포")], OK),
     ("agri", "상토 5\n3층으로 보내주세요", [("S1", 5, "포")], OK),
@@ -293,11 +294,12 @@ CASES = [
 @pytest.mark.parametrize(("who", "text", "expected", "blocked"), CASES, ids=[c[1] for c in CASES])
 def test_order_text(who: str, text: str, expected: list[tuple[object, ...]], blocked: bool) -> None:
     ref = P.reference_from_dict({"products": PRICE_LISTS[who], "vague": VAGUE})
-    lines = P.build_lines(ref, text)
-    found = [(line.code, line.qty, line.unit if line.qty is not None else None) for line in lines]
+    got = P.read(ref, text, "2026-12-12")
+    found = [(x.code, x.qty, x.unit if x.qty is not None else None) for x in got.lines]
     assert expected == ANY or found == expected
-    assert blocked == any(
-        not line.code or line.qty is None or P.unit_issue(ref, line, line.code) for line in lines
+    asked = any(a.kind == "places" for a in got.asks)  # 곳마다인지 고르기 전에는 막힌다(#357)
+    assert blocked == (
+        asked or any(not x.code or x.qty is None or P.unit_issue(ref, x, x.code) for x in got.lines)
     )
 
 
@@ -320,7 +322,8 @@ def test_two_joined_places_are_blocked(first: str, second: str, unit: str) -> No
         place = f"{first}{sep}{second}{unit}"
         for text in (f"상토 10포 {place}", f"상토 10포 {place}로 보내주세요", f"{place} 상토 10포"):
             lines = P.build_lines(ref, text)
-            if all(line.code and line.qty is not None for line in lines):
+            read = all(line.code and line.qty is not None for line in lines)
+            if read and len(P.places(ref, text)) < 2:
                 passed.append(text)
     assert passed == []
 

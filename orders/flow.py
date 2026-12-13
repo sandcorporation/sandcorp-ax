@@ -43,16 +43,13 @@ class Answer:
     round: str
 
 
-QTY_LIMIT = 999_999_999  # `OrderLine.qty`(12,3)에 담기는 크기
-
-
 def _number(raw: str) -> parser.Number | None:
     """수량 칸 글 → 수. 비었거나 수가 아니거나 장부에 담기지 않으면 빈 수량(#397)."""
     text = raw.strip()
     if not text:
         return None
     value = parser.number(uncomma(text))  # 못 읽는 글은 NaN
-    return value if abs(value) < QTY_LIMIT else None  # NaN 은 어떤 비교도 거짓이다
+    return value if abs(value) < parser.QTY_LIMIT else None  # NaN 은 어떤 비교도 거짓이다
 
 
 MAX_LINES = 20
@@ -613,6 +610,8 @@ class OrderFlow(flows.Flow):
             qty = ""
             if line.qty is not None and not said:
                 qty = f" {qty_text(line.qty)}{line.unit or ''}"
+                if draft.times > 1:
+                    qty += f" × {draft.times}곳"
             part = f"{name}{qty}"
             # 원문 한 문장에서 나온 품목 미정 줄들은 같은 문구 — 요약엔 한 번만(#162).
             if not product and part in parts:

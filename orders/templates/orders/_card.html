@@ -96,6 +96,14 @@
 </fieldset>
 {% endif %}
 
+{% with ask=d.places_ask %}{% if ask %}
+<fieldset class="ax-box" data-kinds="order change"{% if d.kind != "order" and d.kind != "change" %} hidden disabled{% endif %}{% if "ask.places" in card.missing %} aria-invalid="true"{% endif %}>
+<legend class="sc-field-label">수량 확인</legend>
+<label class="ax-opt" for="{{ m.id }}-ask-places-each"><input type="radio" id="{{ m.id }}-ask-places-each" name="ask-places" value="each"{% if ask.answer == "each" %} checked{% endif %}><span style="min-width: 0"><span class="ax-opt-l">곳마다 이 수량</span><span class="ax-opt-n">{{ ask.words|length }}곳: {{ ask.words|join:" · " }}</span></span></label>
+<label class="ax-opt" for="{{ m.id }}-ask-places-total"><input type="radio" id="{{ m.id }}-ask-places-total" name="ask-places" value="total"{% if ask.answer == "total" %} checked{% endif %}><span style="min-width: 0"><span class="ax-opt-l">합쳐서 이 수량</span></span></label>
+</fieldset>
+{% endif %}{% endwith %}
+
 {% with ask=d.date_ask %}{% if ask %}
 <fieldset class="ax-box" data-kinds="order"{% if d.kind != "order" %} hidden disabled{% endif %}{% if "ask.date" in card.missing %} aria-invalid="true"{% endif %}>
 <legend class="sc-field-label">배송일 확인</legend>

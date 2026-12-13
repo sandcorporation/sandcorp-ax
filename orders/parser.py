@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import itertools
 import re
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
@@ -337,6 +338,16 @@ class Draft:
     @property
     def split_ask(self) -> Ask | None:
         return next((a for a in self.asks or () if a.kind == "split"), None)
+
+    @property
+    def places_ask(self) -> Ask | None:
+        return next((a for a in self.asks or () if a.kind == "places"), None)
+
+    @property
+    def times(self) -> int:
+        """칸의 수량이 곱해지는 곳 수 — 「곳마다」를 고른 건만 1 보다 크다."""
+        ask = self.places_ask
+        return len(ask.words) if ask and ask.answer == "each" else 1
 
     @property
     def date_guessed(self) -> bool:
@@ -1901,7 +1912,8 @@ def _duplicates(
         return []
     out = []
     for i, (line, wanted) in enumerate(zip(draft.lines, codes, strict=True)):
-        keys = {c: found for c in wanted if (found := qty_keys(ref, line.qty, line.unit, c))}
+        qty = ordered_qty(draft, line)
+        keys = {c: found for c in wanted if (found := qty_keys(ref, qty, line.unit, c))}
         if not keys:
             continue
         rows = [
@@ -2364,44 +2376,271 @@ def _joined(ref: Reference, text: str) -> bool:
     return False
 
 
-def _two_places(ref: Reference, text: str) -> bool:
-    """「301,302호」「본관 3층, 별관 3층」「3층 회의실, 3층 휴게실」 — 곳이 둘 이상인가."""
+_PLACE_MARK = re.compile(r"\s?[층호]")  # 바로 뒤에 오면 그 수는 수량이 아니라 곳이다
+# ── 곳 ──────────────────────────────────────────────────────────────────────────────────
+# 곳은 층·호, 곳 낱말, 그리고 나눔표로 늘어놓은 이름이다(#357). 여기 한 곳에서 끝까지 모은다.
+
+# 층 수 없이 혼자 쓴 「지하」. 「지하철」「지하수」는 아니다
+_BASEMENT = re.compile(r"(?<![가-힣])지하(?!\s?\d)(?=$|[^가-힣]|에|로|랑|이랑|하고|[과와도])")
+# 곳 낱말. 갈래가 같은 둘이 붙어 있으면(「본관 별관」「본사 부산공장」) 두 곳이다
+_PLACE_WORD = re.compile(
+    r"(?P<wing>[본별신구]관)|(?P<dong>(?:[A-Za-z]|[가-마]|\d+)동)"
+    r"|(?P<room>(?:제?\d+)?[가-힣]*(?:회의|휴게|사무|탕비|교무|행정|관리|경비|당직|상담|전산|자료|비품|원장|사장|"
+    r"보건|숙직|기계|준비)실|[가-힣]*(?:창고|매장|식당)|로비|라운지|강당|현관|옥상|(?!스팀)[가-힣]+팀)"
+    r"|(?P<site>(?:제?\d+)?[가-힣]*(?:지점|공장|지사)|본사|"
+    r"(?!(?:장|단|문제|시|요|관|초|거|만|반|이|원|정|약|채|감|득|평|중|기|허|맹)점)[가-힣]+점)"
+)
+# 혼자서는 어느 곳인지 모르는 말 — 앞 낱말까지가 이름이다(「서울 지점」)
+_BARE_PLACE = re.compile(r"지점|지사|공장|창고|매장|식당|사무실|팀")
+_PLACE_TOKEN = re.compile(
+    r"(?:[A-Za-z]|\d+)동(?![가-힣])|제?\d+(?:공장|창고|매장|지점|식당)|[A-Za-z가-힣]+"
+)
+_JOINED_TAIL = re.compile(r"(?<=..)(?:이랑|랑|하고|이나)$|(?<=[관동실점팀장사비고당])(?:과|와|나)$")
+_PLACE_TAIL = re.compile(
+    r"(?<=..)(?:으로|에서|에는|에도|까지|이요|입니다|이에요|이며|이고)$|(?<=..)(?:로|에|의|은|는|도|요|이|을|를)$"
+)
+# 두 낱말 사이 — 붙어 있음(띄어쓰기·괄호·자리말)과 늘어놓음(나눔표·이음말)
+_NEXT_TO = re.compile(r"(?:\s|[(\[]|앞|옆|뒤|안|쪽|으로|에서|에는|에도|로|에|의)*")
+_LIST_MARK = r"[,·ㆍ・/&、，~∼～〜+:;|-]|\.(?!\s)|이?랑|이?나|하고|및|과|와|또는|또|그리고"
+_LISTED = re.compile(rf"(?:\s|[()\[\]]|{_LIST_MARK}|으로|에서|에|로|도|요)*")
+_HAS_MARK = re.compile(_LIST_MARK)
+_RANGE = re.compile(r"\s*(?:[~∼～〜]|부터|에서)\s*")
+# 늘어놓은 낱말이 거기서 끝난다 — 「문 앞에」의 「문」은 아니다
+_LIST_END = re.compile(r"\s*(?:$|\n|[^\w\s]|보내|배송|배달|부탁|갖다|가져|내려|놓|두)")
+# 길 이름·지번의 번호는 곳이 아니다(「중앙로 12, 3층」「진안리 12-3, 2층」)
+_STREET_NO = re.compile(
+    r"(?<![가-힣])(?:[가-힣\d]*[가-힣](?:(?<!으)로|길)\s?(?:\d+번길\s?)?(?P<no>\d+(?:-\d+)?)"
+    r"|(?:[가-힣]+[리동가]|산)\s?\d+-\d+|\d+(?:-\d+)?번지)(?![-\d]|\s?[층호])"
+)
+# 층 뒤에 늘어놓아도 곳이 아니라 받는 사람인 말(「3층 사무실, 김과장」)
+_PERSON = re.compile(r"(?:과장|대리|주임|계장|차장|부장|팀장|실장|사장|원장|선생|님|씨)$")
+# 「복사지 A4」의 A4 는 종이 크기다
+_PAPER = re.compile(r"(?<![A-Za-z])(?:A[3-5]|B[45])(?![-\d]|\s?[층호동]|\s?[,·~/]\s?[A-Z]?\d)")
+# 물건을 맡기거나 전화하는 곳은 받는 곳이 아니다(「부재 시 경비실에 맡겨 주세요」)
+_LEFT_AT = re.compile(r"(?:에|에다)?\s?(?:맡|전화|연락)")
+
+
+@dataclass
+class _Atom:
+    start: int
+    end: int
+    kind: str  # "f" 층·호, "x" 이름, 그 밖은 곳 낱말의 갈래
+    name: str
+    unit: str = ""
+
+
+def _blank(text: str, spans: Sequence[tuple[int, int]]) -> str:
+    for lo, hi in spans:
+        text = text[:lo] + "#" * (hi - lo) + text[hi:]
+    return text
+
+
+def _counted_qtys(ref: Reference, text: str) -> list[Qty]:
+    """아는 단위를 적은 수량. 곳 번호(「302호」)와 단위 칸에 든 뒤 낱말(「301 그리고」)은 뺀다."""
+    return [
+        q
+        for q in find_qtys(text, ref)
+        if _has_unit(ref, q, text[q.end :]) and not _PLACE_MARK.match(text, q.end)
+    ]
+
+
+def _placeless(ref: Reference, text: str) -> str:
+    """곳이 아닌 것(전화·길 번호·날짜·수량·품목·거래처)을 같은 길이로 가린 글."""
+    counted = [(q.index, q.end) for q in _counted_qtys(ref, text)]
+    text = _mask_item_numbers(ref, PHONE.sub(lambda m: "#" * len(m[0]), text))
+    text = _PAPER.sub(lambda m: "#" * len(m[0]), text)
+
+    def street(m: re.Match[str]) -> str:
+        if m["no"]:  # 「회의실로 301, 302호」의 301 은 호수다
+            more = re.match(r"\s*[,·~/]\s*(\d+)\s?호", m.string[m.end() :])
+            if more and len(more[1]) == len(m["no"]):
+                return m[0]
+        return "#" * len(m[0])
+
+    text = _STREET_NO.sub(street, text)
+    text = _blank(text, [(m.start(), _date_end(text, m)) for m, _ in _said_dates(text)])
+    text = _without_quantities(ref, text, find_qtys(text, ref), unknown=True)
+    text = _blank(text, counted)
+    names = {n for c in ref.customers for n in (c.name, c.base, c.contact) if len(n) > 1}
+    for name in sorted(names, key=len, reverse=True):
+        text = text.replace(name, "#" * len(name))
+    named = [r"\s*".join(map(re.escape, a.word)) for a in ref.aliases if a.word]
+    spans = [m.span() for w in named for m in re.finditer(w, text, re.IGNORECASE)]
+    spans += [m.span() for v in ref.vague for m in v.regex.finditer(text)]
+    return _blank(text, spans)
+
+
+def _floors(text: str) -> list[_Atom]:
+    """층·호마다 하나. 「301~303호」는 셋이고 「101-1201호」(동·호)는 하나다."""
+    out = [_Atom(*m.span(), "f", "지하", "층") for m in _BASEMENT.finditer(text)]
+    for m in _PLACES.finditer(text):
+        if not m[2]:
+            continue
+        unit, at = m[2][-1], m.start()
+        before = _WORD_BEFORE.search(text, max(0, at - 30), at)
+        lead = before[1] if before else ""
+        bare = _JOINED_TAIL.sub("", lead)  # 「로비랑 4층」의 로비는 앞 곳이다
+        joiner = re.fullmatch(_JOINERS, lead) or _PLACE_WORD.fullmatch(bare)
+        if joiner or not re.fullmatch(r"[^\W\d_]+", lead):
+            lead = ""
+        parts = list(re.finditer(_SEGMENT, m[1]))
+        atoms: list[_Atom] = []
+        for i, part in enumerate(parts):
+            word = "".join(part[0].split()).upper()
+            start, end = at + part.start(), at + part.end()
+            joint = m[1][parts[i - 1].end() : part.start()] if i else ""
+            last = atoms[-1] if atoms else None
+            if last and word.isdecimal() and last.name.isdecimal():
+                a, b = int(last.name), int(word)
+                if _RANGE.fullmatch(joint) and 0 < b - a <= 30:
+                    atoms += [_Atom(start, end, "f", str(n), unit) for n in range(a + 1, b)]
+                elif joint == "-" and a >= 100 and b >= 100 and not 0 < b - a <= 20:
+                    last.name, last.end = f"{a}-{b}", end
+                    continue
+            atoms.append(_Atom(start, end, "f", word, unit))
+        if atoms:
+            atoms[-1].end = m.end()
+            if lead and not _SPEECH.fullmatch(lead) and not _STOP.search(lead):
+                atoms[0].name = f"{lead} {atoms[0].name}"
+        out += atoms
+    return sorted(out, key=lambda a: a.start)
+
+
+def _name_like(ref: Reference, word: str) -> bool:
     units = "|".join(map(re.escape, {*_WRITTEN, *_LATIN, *_UNITS.split("|"), *ref.units}))
     times = "|".join(w for w in _NOT_COUNT if w not in ("층", "호"))
     amount = re.compile(rf"(?i)\d+\s?(?:{units}|{times})?{_TAIL.pattern}")  # 곳 이름이 아닌 앞 낱말
+    other = amount.fullmatch(word) or _SPEECH.fullmatch(word) or _STOP.search(word)
+    return not (other or _A_PLACE.fullmatch(word) or find_aliases(ref, word))
 
-    qtys = find_qtys(text, ref)
 
-    def name(pair: re.Match[str], group: int) -> bool:
-        word, start = pair[group], pair.start(group)
-        if any(start < q.end and q.index < pair.end(group) for q in qtys):  # 「열 포」의 「포」
-            return False
-        other = amount.fullmatch(word) or _SPEECH.fullmatch(word) or _STOP.search(word)
-        return not (other or _A_PLACE.fullmatch(word) or find_aliases(ref, word))
+def _surely_name(ref: Reference, word: str) -> bool:
+    """층·호에 붙지 않은 이름 — 곳·사람·때·돈·인사 말이 아닌 것만."""
+    others = (_NO_ITEM_WORD, _NOT_ITEM, _WHEN_WORD, _ASKING_WORD, _SENTENCE, _ONLY_SMALL_TALK)
+    return len(word) > 1 and _name_like(ref, word) and not any(p.fullmatch(word) for p in others)
 
-    places = _without_quantities(ref, text, qtys)
-    found: dict[str, set[str]] = {"층": set(), "호": set()}
-    last: dict[str, int] = {}  # 층·호마다 앞 것이 끝난 자리
-    for m in _PLACES.finditer(places):
-        if not m[2]:
+
+def _gap(text: str, a: _Atom, b: _Atom) -> str:
+    between = text[a.end : b.start]
+    if _NEXT_TO.fullmatch(between):
+        return "next"
+    return "list" if _LISTED.fullmatch(between) and _HAS_MARK.search(between) else "far"
+
+
+def _atoms(ref: Reference, text: str) -> list[_Atom]:
+    """곳이 될 수 있는 토막: 층·호, 곳 낱말, 그리고 그것과 늘어놓은 이름."""
+    floors = _floors(text)
+    rest = _blank(text, [(a.start, a.end) for a in floors])
+    words: list[_Atom] = []
+    for m in _PLACE_TOKEN.finditer(rest):
+        word = m[0]
+        if _ONLY_SMALL_TALK.fullmatch(word) or _SENTENCE.fullmatch(word) or word == "지하":
             continue
-        unit, start = m[2][-1], m.start()
-        if unit in last:
-            between = text[last[unit] : start]
-            counted = any(last[unit] <= q.index < start for q in qtys)
-            if _WORD.search(between) and not _STOP.search(between) and not counted:
-                return True
-        last[unit] = m.end()
-        near = max(0, start - 30)
-        pair = _NAME_PAIR.search(places, near, start)
-        if pair and name(pair, 1 if pair[1] else 2) and name(pair, 3):
-            return True
-        before = _WORD_BEFORE.search(places, near, start)
-        word = before[1] if before else ""
-        if amount.fullmatch(word) or find_aliases(ref, word):
-            word = ""
-        found[unit].update("".join((word + s).split()).upper() for s in re.findall(_SEGMENT, m[1]))
-    return any(len(spots) > 1 for spots in found.values())
+        if not _PLACE_WORD.fullmatch(word):
+            for tail in (_JOINED_TAIL, _PLACE_TAIL):
+                word = tail.sub("", word)
+        found = _PLACE_WORD.fullmatch(word)
+        kind = (found.lastgroup or "x") if found else "x"
+        start, end = m.start(), m.start() + len(word)
+        if _BARE_PLACE.fullmatch(word) and words and words[-1].kind == "x":
+            lead = words[-1]
+            if text[lead.end : start].isspace() and _name_like(ref, lead.name):
+                start, word = words.pop().start, f"{lead.name} {word}"
+        words.append(_Atom(start, end, kind, word))
+    atoms = sorted(
+        [*floors, *(w for w in words if w.kind != "x" and not _LEFT_AT.match(text, w.end))],
+        key=lambda a: a.start,
+    )
+    names: dict[int, _Atom] = {}
+    for first, second in itertools.pairwise(words):
+        if _gap(text, first, second) != "list":
+            continue
+        pair = (first, second)
+        floored = any(f.start >= second.end and _gap(text, second, f) == "next" for f in floors)
+        headed = any(f.end <= first.start and _gap(text, f, first) == "next" for f in floors)
+        if floored:  # 「본관, 별관 3층」「김과장, 본관 3층」
+            if all(w.kind != "x" or _name_like(ref, w.name) for w in pair):
+                names.update({w.start: w for w in pair if w.kind == "x"})
+        elif (
+            (headed or any(w.kind != "x" for w in pair))
+            and _LIST_END.match(text, second.end)
+            and all(w.kind != "x" or _surely_name(ref, w.name) for w in pair)
+            and not (headed and any(_PERSON.search(w.name) for w in pair))
+        ):
+            names.update({w.start: w for w in pair if w.kind == "x"})
+    return sorted([*atoms, *names.values()], key=lambda a: a.start)
+
+
+def _named(group: Sequence[_Atom]) -> set[str]:
+    return {a.name for a in group if a.kind != "f"}
+
+
+def _floored(group: Sequence[_Atom]) -> set[tuple[str, str]]:
+    return {(a.unit, a.name) for a in group if a.kind == "f"}
+
+
+def _groups(text: str, atoms: Sequence[_Atom]) -> list[list[_Atom]]:
+    """토막을 곳으로 묶는다. 붙어 있으면 한 곳이고, 같은 갈래가 또 오면 다음 곳이다."""
+    groups: list[list[_Atom]] = []
+    for atom in atoms:
+        last = groups[-1] if groups else []
+        same = any(a.kind == atom.kind and a.unit == atom.unit for a in last if a.kind != "x")
+        if last and not same and _gap(text, last[-1], atom) == "next":
+            last.append(atom)
+        else:
+            groups.append([atom])
+    merged: list[list[_Atom]] = []
+    for group in groups:
+        head = merged[-1] if merged else []
+        if head and _gap(text, head[-1], group[0]) == "list":
+            units = {u for u, _ in _floored(head)}, {u for u, _ in _floored(group)}
+            # 「본관, 3층 302호」「3층, 휴게실」「3층, 302호」는 한 곳이다
+            lone = (not _floored(head) and not _named(group)) or (
+                not _named(head) and not _floored(group)
+            )
+            split = not (_named(head) and _named(group)) and all(units) and not units[0] & units[1]
+            if lone or split:
+                head += group
+                continue
+        merged.append(group)
+    return merged
+
+
+def _own_quantities(groups: Sequence[Sequence[_Atom]], at: Sequence[int]) -> bool:
+    """곳마다 제 수량이 있다(「2층 10포, 3층 5포」) — 수량 하나를 나눠 갖지 않는다."""
+    between = all(
+        any(a[-1].end <= q < b[0].start for q in at) for a, b in itertools.pairwise(groups)
+    )
+    return between and any(q < groups[0][0].start or q >= groups[-1][-1].end for q in at)
+
+
+def places(ref: Reference, text: str) -> list[str]:
+    """수량을 나눠 가질 수 있는 곳 — 둘 이상이면 곳마다인지 합친 수인지 알 수 없다."""
+    masked = _placeless(ref, text)
+    qtys = [q.index for q in find_qtys(text, ref)]
+    found: list[list[_Atom]] = []
+    for group in _groups(masked, _atoms(ref, masked)):
+        for seen in found:
+            between = text[seen[-1].end : group[0].start]
+            # 사이에 낱말만 있으면 늘어놓은 두 곳. 문장이 끝났거나 수량이 있으면 다시 부른 것(#352)
+            apart = (
+                _WORD.search(between)
+                and not _STOP.search(between)
+                and not any(seen[-1].end <= q < group[0].start for q in qtys)
+            )
+            known, more = _named(seen), _named(group)
+            if _floored(group):
+                again = _floored(group) <= _floored(seen) and (known <= more or more <= known)
+                again = again and not apart
+            else:
+                again = more <= known
+            if again:
+                break
+        else:
+            found.append(group)
+    if len(found) > 1 and _own_quantities(found, [q.index for q in _counted_qtys(ref, text)]):
+        return []
+    return [" ".join(a.name + a.unit for a in group) for group in found]
 
 
 def _repeats(ref: Reference, text: str) -> bool:
@@ -2410,7 +2649,7 @@ def _repeats(ref: Reference, text: str) -> bool:
     if _EVERY.search(masked):
         weekday = any(re.search("요일|욜", m[0]) for m, _ in _said_dates(masked))
         return weekday or bool(_COUNTED.search(masked) or _HOUR.search(masked))
-    return _joined(ref, masked) or _two_places(ref, masked)
+    return _joined(ref, masked)
 
 
 def _many_days(text: str) -> bool:
@@ -2571,6 +2810,8 @@ def read(ref: Reference, text: str, day: str) -> Reading:
     """주문 글의 줄·배송일·물음. 새 해석·종류 바꾸기·옛 초안 열기가 같이 쓴다."""
     said = _mask_item_numbers(ref, PHONE.sub(lambda m: "#" * len(m[0]), text))
     delivery, flag, asks = delivery_from(said, day)
+    if len(found := places(ref, text)) > 1:
+        asks.append(Ask("places", found, ["each", "total"]))
     if owners := mixed_owners(ref, text):
         asks.append(Ask("split", owners, ["one"]))
     return Reading(build_lines(ref, text), delivery, flag, asks)
@@ -2647,6 +2888,7 @@ def parse(
             found = re.search(r"[가-힣]*비닐|[가-힣]*약|[가-힣]*비료", body_text)
             item_text = found[0] if found else ""
         unsure = _repeats(ref, no_photo) or _many_days(no_photo) or _dropped(ref, no_photo)
+        unsure = unsure or len(places(ref, no_photo)) > 1
         line = make_line(ref, body_text, item_text, None if unsure else q)
         line.from_qty = qtys[0].raw if len(qtys) > 1 else ""
         draft.lines = [line]
@@ -2703,6 +2945,14 @@ def set_kind(ref: Reference, draft: Draft, kind: Kind, ledger: Sequence[Row]) ->
 # ── 확인 전 검사 ─────────────────────────────────────────────────────────────────────────
 
 
+QTY_LIMIT = 999_999_999  # `OrderLine.qty`(12,3)에 담기는 크기
+
+
+def ordered_qty(draft: Draft, line: Line) -> Number:
+    """장부에 넣고 장부와 견주는 수량. 「곳마다」의 곱하기는 여기 한 곳뿐이다."""
+    return _n(round(_num(line.qty) * draft.times, 3))
+
+
 _ASK_MSG = {
     "date": "배송일({})",
     "places": "수량({} 곳마다인지)",
@@ -2721,7 +2971,7 @@ def validate(ref: Reference, draft: Draft, ledger: Sequence[Row] | None = None) 
         for i, line in enumerate(draft.lines):
             if not line.code:
                 miss.append({"field": f"line{i}.code", "msg": f"{i + 1}줄 품목"})
-            if not _num(line.qty) > 0:
+            if not 0 < ordered_qty(draft, line) < QTY_LIMIT:
                 miss.append({"field": f"line{i}.qty", "msg": f"{i + 1}줄 수량"})
             if not line.unit:
                 miss.append({"field": f"line{i}.unit", "msg": f"{i + 1}줄 단위"})
@@ -2730,10 +2980,7 @@ def validate(ref: Reference, draft: Draft, ledger: Sequence[Row] | None = None) 
         asked_date = any(a.kind == "date" for a in draft.asks or ())
         if not draft.delivery_date and not asked_date:
             miss.append({"field": "deliveryDate", "msg": "배송일"})
-        for ask in draft.asks or ():
-            if not (ask.answer or (ask.kind == "date" and draft.delivery_date)):
-                msg = _ASK_MSG[ask.kind].format("·".join(ask.words))
-                miss.append({"field": f"ask.{ask.kind}", "msg": msg})
+        miss += _unanswered(draft, draft.asks or ())
         if ledger is not None:
             for dup in find_duplicates(ref, draft, ledger):
                 ok = draft.lines[dup.line].dup_ok
@@ -2752,8 +2999,10 @@ def validate(ref: Reference, draft: Draft, ledger: Sequence[Row] | None = None) 
         if len(draft.lines) > 1:  # 첫 줄만 반영하므로 나머지를 말없이 버리지 않는다
             miss.append({"field": "lines", "msg": "바꿀 품목은 1줄"})
         first = draft.lines[0] if draft.lines else None
-        if first is None or not _num(first.qty) > 0:
+        if first is None or not 0 < ordered_qty(draft, first) < QTY_LIMIT:
             miss.append({"field": "line0.qty", "msg": "바꿀 수량"})
+        # 새 주문으로 읽은 건을 변경으로 바꿔도 곳 물음은 남는다
+        miss += _unanswered(draft, [a for a in (draft.places_ask,) if a])
         link = next(
             (x for x in draft.links if draft.selected_links and x.id == draft.selected_links[0]),
             None,
@@ -2762,6 +3011,14 @@ def validate(ref: Reference, draft: Draft, ledger: Sequence[Row] | None = None) 
         if first and (issue := unit_issue(ref, first, code)):
             miss.append({"field": "line0.unit", "msg": f"바꿀 단위({issue})"})
     return miss
+
+
+def _unanswered(draft: Draft, asks: Sequence[Ask]) -> list[Missing]:
+    return [
+        {"field": f"ask.{a.kind}", "msg": _ASK_MSG[a.kind].format("·".join(a.words))}
+        for a in asks
+        if not (a.answer or (a.kind == "date" and draft.delivery_date))
+    ]
 
 
 # ── 확인: 장부·넘길 일에 반영(새 상태를 돌려준다) ────────────────────────────────────────
@@ -2841,7 +3098,7 @@ def confirm(ref: Reference, draft: Draft, state: State, *, by: str = "한") -> C
                 customer_code=cust.code,
                 item_raw=line.line_text or line.raw,
                 code=line.code,
-                qty=_n(_num(line.qty)),
+                qty=ordered_qty(draft, line),
                 unit=line.unit or "",
                 price=None if line.price is None else _n(line.price),
                 delivery_date=draft.delivery_date,
@@ -2864,7 +3121,7 @@ def confirm(ref: Reference, draft: Draft, state: State, *, by: str = "한") -> C
         line = draft.lines[0]
         before = f"{_n(row.qty)}{row.unit or ''}"
         remember(line, line.code or row.code)
-        row.qty = _n(_num(line.qty))
+        row.qty = ordered_qty(draft, line)
         if line.unit:
             row.unit = line.unit
         if line.code:
