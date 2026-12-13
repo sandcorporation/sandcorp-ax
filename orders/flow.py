@@ -74,8 +74,8 @@ def edits(post: QueryDict) -> services.Edits:
             for i in range(count)
             if not post.get(f"drop-{i}")
         ],
-        # 날짜 칸이 비면 물음에서 고른 날이 답이다
-        delivery_date=str(post.get("delivery_date") or post.get("ask-date", "")),
+        delivery_date=str(post.get("delivery_date", "")),
+        picked=str(post.get("ask-date", "")),
         note=str(post.get("note", "")).strip(),
         selected_links=post.getlist("link"),
         dup_ok={at[i]: post.getlist(f"dup-{i}") for i in range(count)},
@@ -411,13 +411,23 @@ class OrderFlow(flows.Flow):
         return form
 
     def missing(self, message: Message) -> list[dict[str, str]]:
-        """`confirm` 이 낼 빈 칸과 같다(장부 중복 포함) — 아무것도 저장하지 않는다."""
+        """카드를 안 보고 확인할 때(Slack)의 빈 칸 — 아무것도 저장하지 않는다.
+
+        `confirm` 이 낼 것(장부 중복 포함)에, 「품목일 수 있음」 알림이 있는 주문은 카드에서
+        확인하게 그 알림을 더한다(#428)."""
         draft = services.apply_edits(
             services.current_draft(message), edits(self.confirm_form(message))
         )
         ref, draft = services.with_pending(reference.current(), draft, _pending(message))
         found = parser.validate(ref, draft, services.draft_ledger())
-        return [{"field": m["field"], "msg": m["msg"]} for m in found]
+        miss = [{"field": m["field"], "msg": m["msg"]} for m in found]
+        if draft.kind in ("order", "change"):
+            miss += [
+                {"field": "lines", "msg": w}
+                for w in draft.warnings
+                if w.startswith(parser.MAYBE_ITEM)
+            ]
+        return miss
 
     def headline(self, message: Message) -> str:
         """「보낸 사람 · 본문」 — 원문의 날짜 줄·[이름] [시각] 머리는 뺀다."""
@@ -644,7 +654,10 @@ class OrderFlow(flows.Flow):
         out = [flows.Alert("중복 등록 의심.", w, "danger") for w in draft.dup_warn]
         if card.extra.get("resent"):
             out.append(flows.Alert("중복 의심.", "같은 글이 확인 전에 또 있습니다", "warning"))
-        out += [flows.Alert("확인하세요.", w, "warning") for w in draft.warnings]
+        out += [
+            flows.Alert("확인하세요.", w, "warning", at_ok=w.startswith(parser.MAYBE_ITEM))
+            for w in draft.warnings
+        ]
         return out
 
     def evidence(self, card: flows.Card) -> list[str]:

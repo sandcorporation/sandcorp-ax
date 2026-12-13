@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -96,6 +97,9 @@ def test_staff_takes_an_order(page: Page, live_server: LiveServer, staff: Seat) 
     button = page.locator('button[name="action"][value="confirm"]')
     button.click()
     expect(button).to_have_count(0)
+    page.get_by_role("link", name=re.compile("^쓰기 상태")).first.click()
+    writes = page.get_by_role("list", name="쓰기").get_by_role("listitem")
+    expect(writes).to_contain_text("볼펜")
 
 
 def test_staff_downloads_and_closes_it(

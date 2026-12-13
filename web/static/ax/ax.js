@@ -43,12 +43,19 @@ document.addEventListener("change", (event) => {
   if (!(input instanceof HTMLInputElement) || !input.form) return;
   const date = input.form.querySelector('input[name="delivery_date"]');
   if (!date) return;
-  if (input.name === "ask-date") date.value = input.value;
+  // 되살리기(아래)는 안 고른 보기에도 change 를 보낸다 — 고른 것만 날짜 칸에 적는다
+  if (input.name === "ask-date" && input.checked) date.value = input.value;
   else if (input === date) {
     for (const radio of input.form.querySelectorAll('input[name="ask-date"]')) {
       radio.checked = radio.value === date.value;
     }
   }
+  // 날이 들어가면 못 읽은 말의 경고를 거두고 물음과의 연결도 끊는다
+  const note = input.form.querySelector('[id$="-date-ask-w"]');
+  if (!note) return;
+  note.hidden = Boolean(date.value);
+  if (date.value) note.closest("fieldset").removeAttribute("aria-describedby");
+  else note.closest("fieldset").setAttribute("aria-describedby", note.id);
 });
 
 // 처리 바꾸기 단추(data-set-kind): 처리 칸을 그 값으로 바꾼다(위 change 처리가 칸·단추 글을 맞춘다).

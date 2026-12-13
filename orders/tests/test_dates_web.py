@@ -16,7 +16,7 @@ from intake.models import Message
 from orders import parser as P
 from orders import services
 from orders.models import OrderLine
-from orders.tests.test_customers import _card, _fresh, _load, _page, _paste
+from orders.tests.test_customers import _card, _fresh, _load, _page, _paste, _screen
 from slack import cards
 
 SEOUL = ZoneInfo("Asia/Seoul")
@@ -116,3 +116,53 @@ def test_old_draft_keeps_the_date_a_person_typed(seat_a: Seat) -> None:
     draft = _old(seat_a, m, delivery_date=later, date_flag="")
     assert draft.delivery_date == later
     assert not [x for x in P.validate(P.reference_from_dict({}), draft) if "ask." in x["field"]]
+
+
+# ── 고른 날의 확인 길(#428) ───────────────────────────────────────────────────────────────
+
+
+def test_a_picked_day_that_differs_from_the_date_box_blocks(seat_a: Seat) -> None:
+    (m,) = _paste(seat_a, ASKED + "내일 아니면 모레 오전")
+    blocked = _post(seat_a, m, **{"ask-date": "2026-12-14", "delivery_date": "2026-12-13"})
+    assert blocked.status_code == 400
+    assert "배송일(고른 날과 날짜 칸이 다름)" in blocked.content.decode()
+    assert not _delivered(seat_a, m)
+    # 다시 그린 화면은 날짜 칸 한 값이라 그대로 보내면 확인된다
+    again = _screen(blocked.content.decode()) | {"action": "confirm"}
+    assert seat_a.client.post(seat_a.url(f"m/{m.pk}/"), again).status_code == 303
+    assert _delivered(seat_a, m) == ["2026-12-13"]
+
+
+@pytest.mark.parametrize("value", ["abc", "2099-01-01"])
+def test_a_day_that_was_not_offered_is_refused_and_not_saved(seat_a: Seat, value: str) -> None:
+    (m,) = _paste(seat_a, ASKED + "내일 아니면 모레 오전")
+    blocked = _post(seat_a, m, **{"ask-date": value})
+    assert blocked.status_code == 400 and "배송일(" in blocked.content.decode()
+    assert not _delivered(seat_a, m)
+    saved = _card(seat_a, m) | {"ask-date": value, "action": "add_line"}
+    assert seat_a.client.post(seat_a.url(f"m/{m.pk}/"), saved).status_code == 303
+    assert not _fresh(seat_a, m).draft["delivery_date"]
+
+
+def test_a_picked_day_is_refused_when_nothing_was_asked(seat_a: Seat) -> None:
+    (m,) = _paste(seat_a, ASKED + "내일")
+    assert _post(seat_a, m, **{"ask-date": "2099-01-01"}).status_code == 400
+    assert not _delivered(seat_a, m)
+
+
+def test_the_date_warning_goes_away_once_a_day_is_in(seat_a: Seat) -> None:
+    (m,) = _paste(seat_a, ASKED + "12월 초")
+    note = f'id="{m.pk}-date-ask-w"'
+    page = _page(seat_a, m)
+    assert f'{note} class="sc-tone-warning">「12월 초」 — 날짜를 확인하세요' in page
+    assert f'aria-describedby="{m.pk}-date-ask-w"' in page
+    saved = _card(seat_a, m) | {"delivery_date": "2026-12-18", "action": "add_line"}
+    assert seat_a.client.post(seat_a.url(f"m/{m.pk}/"), saved).status_code == 303
+    page = _page(seat_a, m)
+    assert f'{note} class="sc-tone-warning" hidden>' in page
+    assert f'aria-describedby="{m.pk}-date-ask-w"' not in page
+
+
+def test_the_date_question_says_the_day_is_for_every_item(seat_a: Seat) -> None:
+    (m,) = _paste(seat_a, ASKED + "내일 아니면 모레 오전")
+    assert "모든 품목에 적용 · 날이 다르면 따로 붙여 넣기" in _page(seat_a, m)

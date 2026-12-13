@@ -16,9 +16,9 @@
 </div>
 
 {% with ask=d.split_ask %}{% if ask %}
-<fieldset class="ax-box" data-kinds="order"{% if d.kind != "order" %} hidden disabled{% endif %}{% if "ask.split" in card.missing %} aria-invalid="true"{% endif %}>
+<fieldset class="ax-box" data-kinds="order"{% if d.kind != "order" %} hidden disabled{% endif %}{% if "ask.split" in card.missing %} aria-invalid="true"{% endif %}{% if not ask.answer %} aria-describedby="{{ m.id }}-split-w"{% endif %}>
 <legend class="sc-field-label">손님 확인 · {{ ask.words|join:", " }}</legend>
-{% if not ask.answer %}<p class="sc-tone-warning">손님마다 빈 줄로 띄우세요</p>{% endif %}
+{% if not ask.answer %}<p id="{{ m.id }}-split-w" class="sc-tone-warning">손님마다 빈 줄로 띄우세요</p>{% endif %}
 <label class="ax-opt" for="{{ m.id }}-ask-split"><input type="radio" id="{{ m.id }}-ask-split" name="ask-split" value="one"{% if ask.answer == "one" %} checked{% endif %}><span style="min-width: 0"><span class="ax-opt-l">한 손님 주문</span></span></label>
 </fieldset>
 {% endif %}{% endwith %}
@@ -105,10 +105,11 @@
 {% endif %}{% endwith %}
 
 {% with ask=d.date_ask %}{% if ask %}
-<fieldset class="ax-box" data-kinds="order"{% if d.kind != "order" %} hidden disabled{% endif %}{% if "ask.date" in card.missing %} aria-invalid="true"{% endif %}>
+<fieldset class="ax-box" data-kinds="order"{% if d.kind != "order" %} hidden disabled{% endif %}{% if "ask.date" in card.missing %} aria-invalid="true"{% endif %}{% if ask.unread and not d.delivery_date %} aria-describedby="{{ m.id }}-date-ask-w"{% endif %}>
 <legend class="sc-field-label">배송일 확인</legend>
+<p class="ax-hint">모든 품목에 적용 · 날이 다르면 따로 붙여 넣기</p>
 {% for day, word in ask.choices %}<label class="ax-opt" for="{{ m.id }}-ask-date-{{ forloop.counter0 }}"><input type="radio" id="{{ m.id }}-ask-date-{{ forloop.counter0 }}" name="ask-date" value="{{ day }}"{% if day == d.delivery_date %} checked{% endif %}><span style="min-width: 0"><span class="ax-opt-l">{{ day|day_label }}</span><span class="ax-opt-n">「{{ word }}」</span></span></label>
-{% endfor %}{% if ask.unread %}<p class="sc-tone-warning">「{{ ask.unread|join:"」 「" }}」 — 날짜를 확인하세요</p>{% endif %}
+{% endfor %}{% if ask.unread %}<p id="{{ m.id }}-date-ask-w" class="sc-tone-warning"{% if d.delivery_date %} hidden{% endif %}>「{{ ask.unread|join:"」 「" }}」 — 날짜를 확인하세요</p>{% endif %}
 </fieldset>
 {% endif %}{% endwith %}
 {% if d.kind == "order" or d.kind == "change" %}

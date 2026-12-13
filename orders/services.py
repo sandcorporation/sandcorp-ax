@@ -197,6 +197,7 @@ class Edits:
     lines_posted: bool = True  # 줄 칸을 보냈나(뺀 줄 빼고 남은 것이 `lines`)
     dropped: tuple[int, ...] = ()  # 「줄 빼기」를 고른 줄 번호
     answers: Mapping[str, str] = field(default_factory=dict)  # 물음 종류 → 고른 답
+    picked: str = ""  # 배송일 물음에서 고른 날. 날짜 칸이 비었을 때 답이다
 
 
 def current_draft(
@@ -241,10 +242,11 @@ def apply_edits(draft: parser.Draft, edits: Edits) -> parser.Draft:
     dropped = [draft.lines[at] for at in edits.dropped if at < len(draft.lines)]
     if edits.lines_posted:
         draft.lines = kept
+    day = edits.delivery_date or (edits.picked if _offered(draft, edits.picked) else "")
     # 채운 날과 값이 같아도 변경에 실려 온 날짜는 사람이 넣은 것이다(화면이 채운 날은 비운다)
-    if edits.kind == "change" or edits.delivery_date != draft.delivery_date:
+    if edits.kind == "change" or day != draft.delivery_date:
         draft.date_flag = ""
-    draft.delivery_date = edits.delivery_date
+    draft.delivery_date = day
     draft.note = edits.note
     for ask in draft.asks or ():  # 답 칸이 없는 폼은 저장한 답을 지우지 않는다
         if (answer := edits.answers.get(ask.kind, "")) in ask.options:
@@ -252,6 +254,24 @@ def apply_edits(draft: parser.Draft, edits: Edits) -> parser.Draft:
     parser.keep_dropped(draft, dropped, ref)
     draft.selected_links = [x for x in edits.selected_links if x in linkable]
     return draft
+
+
+def _offered(draft: parser.Draft, day: str) -> bool:
+    ask = draft.date_ask
+    return bool(ask and day in ask.options)
+
+
+def _picked_issue(draft: parser.Draft, edits: Edits) -> list[parser.Missing]:
+    """고른 날이 보기에 없거나 날짜 칸과 다르면 확인하지 않는다(#428)."""
+    if draft.kind not in ("order", "change") or not edits.picked:
+        return []
+    if not _offered(draft, edits.picked):
+        why = "보기에 없는 날"
+    elif edits.delivery_date and edits.delivery_date != edits.picked:
+        why = "고른 날과 날짜 칸이 다름"
+    else:
+        return []
+    return [{"field": "ask.date", "msg": f"배송일({why})"}]
 
 
 def _to_date(ymd: str) -> date | None:
@@ -314,6 +334,8 @@ def confirm(
     """
     ref, rows = reference.current(), draft_ledger()
     draft = apply_edits(current_draft(message), edits)
+    if issue := _picked_issue(draft, edits):
+        raise parser.MissingFields(issue)
     message.draft = parser.draft_to_dict(draft)
     ref, draft = with_pending(ref, draft, pending)
     state = parser.State(ledger=rows, unit_memory=unit_memory())

@@ -21,14 +21,17 @@ def test_picking_a_day_fills_the_date_and_confirms(
 ) -> None:
     who = seat("alpha")
     _load(who)
-    (m,) = _paste(who, HEAD + "[박말순] [오전 9:00] 상토 10포 내일 아니면 모레 오전")
+    (m,) = _paste(who, HEAD + "[박말순] [오전 9:00] 상토 10포 내일 아니면 모레 아니면 12월 초")
     page.set_viewport_size({"width": width, "height": 800})
     _open(page, live_server, who, m)
     date = page.get_by_label("배송일", exact=True)
     expect(date).to_have_value("")
+    warning = page.get_by_text("「12월 초」 — 날짜를 확인하세요")
+    expect(warning).to_be_visible()
 
     page.get_by_role("radio", name="4/16(목) 「모레」").check()
     expect(date).to_have_value("2026-04-16")
+    expect(warning).to_be_hidden()
     # 날짜 칸을 고치면 고른 표시가 따라간다
     date.fill("2026-04-20")
     expect(page.get_by_role("radio", name="4/16(목) 「모레」")).not_to_be_checked()
