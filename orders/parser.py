@@ -2997,12 +2997,20 @@ _SOFT_ASK = re.compile(r"좀(?![가-힣])|필요(?!\s?없)|부탁")
 MAYBE_ITEM = "품목일 수 있음: "
 
 
+# 표 머리 줄(「품명 수량」)과 받는 사람을 적은 줄(「받는사람 ○○○」) — 품목이 아니다
+_HEADER = re.compile(
+    r"(?:(?:no|번호|순번|품명|품목|상품명?|수량|단위|규격|비고)(?![가-힣A-Za-z])|[\s/|])+",
+    re.IGNORECASE,
+)
+_RECIPIENT = re.compile(r"\s*(?:(?:받는|보내는)\s?(?:사람|분)|수령인)(?![가-힣])")
+
+
 def _lone_name(ref: Reference, row: str, piece: str) -> str:
-    """수량 없이 홀로 선 글 줄의 모르는 품목 이름. 인사·서명·곳·때 말이면 ""."""
-    if not _unnamed(ref, row) or _small_talk(row.strip(), (), set()):
+    """수량 없이 홀로 선 글 줄의 모르는 품목 이름. 인사·서명·곳·때 말·머리 줄이면 ""."""
+    if not _unnamed(ref, row) or _small_talk(row.strip(), (), set()) or _RECIPIENT.match(row):
         return ""
     name = _unnamed(ref, piece)
-    return "" if _PLACE_WORD.fullmatch(name) else name
+    return "" if _PLACE_WORD.fullmatch(name) or _HEADER.fullmatch(name) else name
 
 
 def build_lines(ref: Reference, text: str, maybe: list[str] | None = None) -> list[Line]:

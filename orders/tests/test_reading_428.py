@@ -349,3 +349,17 @@ def test_a_two_letter_name_ending_in_do_is_not_read_as_a_particle(name: str) -> 
 @pytest.mark.parametrize("unit", ["3층 로비, ", "3층 회의실에 두고 4층 로비, "])
 def test_a_long_run_of_places_is_read_in_time(unit: str) -> None:
     assert P.places(AGRI, (unit * 500)[:3000])
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "품명 수량\n상토 10포",
+        "품목 / 수량\n상토 10포",
+        "NO 품명 수량\n상토 10포",
+        "상토 10포\n받는사람 편옥자",
+    ],
+)
+def test_a_header_row_or_a_recipient_label_is_not_told_as_an_item(text: str) -> None:
+    draft = _draft(text)
+    assert not [w for w in draft.warnings if w.startswith(P.MAYBE_ITEM)]
