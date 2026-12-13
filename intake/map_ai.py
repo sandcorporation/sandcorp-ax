@@ -38,7 +38,7 @@ from intake.ai import (
     usage_recorded,
 )
 from intake.models import LedgerEntry
-from orders.parser import norm
+from orders.catalog import norm
 
 PURPOSE = "intake.map_fill"
 # 프롬프트 판은 첫 실행 때 DB 에 저장돼 코드의 기본값을 고쳐도 닿지 않는다 — 고치면 키도 바꾼다.

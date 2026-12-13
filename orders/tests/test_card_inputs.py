@@ -19,7 +19,7 @@ from orders.tests.test_customers import (
 )
 from orders.tests.test_stale_card import _press
 
-pytestmark = pytest.mark.usefixtures("old_drafts")
+pytestmark = pytest.mark.usefixtures("recorded_drafts")
 
 NOTE = "후문에 내려 주세요"
 

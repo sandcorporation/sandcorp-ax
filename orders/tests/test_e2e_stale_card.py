@@ -16,7 +16,7 @@ from orders.tests.test_ledger_writes import NEW_ROW, _copy, _ready, _report
 pytestmark = [
     pytest.mark.e2e,
     pytest.mark.timeout(3, func_only=True),
-    pytest.mark.usefixtures("old_drafts"),
+    pytest.mark.usefixtures("recorded_drafts"),
 ]
 
 

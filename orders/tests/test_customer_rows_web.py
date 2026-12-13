@@ -17,7 +17,7 @@ from orders.models import OrderLine
 from orders.tests.test_customers import _card, _fresh, _load, _page, _paste
 from slack import cards
 
-pytestmark = pytest.mark.usefixtures("old_drafts")
+pytestmark = pytest.mark.usefixtures("recorded_drafts")
 
 NOON = datetime(2026, 12, 12, 12, 0, tzinfo=ZoneInfo("Asia/Seoul"))
 THREE = "김영수 상토 10포\n박말순 고토 5포\n편옥자 복합비료 3포"

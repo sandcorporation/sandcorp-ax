@@ -35,7 +35,7 @@ from slack import cards, expiry
 from slack.cards import CASE, WRITE
 from slack.models import SlackChannels
 
-pytestmark = pytest.mark.usefixtures("old_drafts")
+pytestmark = pytest.mark.usefixtures("recorded_drafts")
 
 DATA = Path(__file__).parents[2] / "orders" / "tests" / "data" / "reference.json"
 T0 = datetime(2026, 4, 14, 0, 0, tzinfo=UTC)
@@ -288,6 +288,8 @@ def _confirm(who: Seat, m: Message) -> None:
         data[f"code-{i}"] = line["code"] or ""
         data[f"qty-{i}"] = "" if line["qty"] is None else str(line["qty"])
         data[f"unit-{i}"] = line["unit"] or ""
+    with with_tenant(who.tenant):
+        data["draft-version"] = flows.version(Message.objects.get(pk=m.pk))
     with use_clock(_at(2)):
         assert who.client.post(who.url(f"m/{m.id}/"), data).status_code == 303
 

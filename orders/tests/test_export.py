@@ -34,7 +34,7 @@ from intake.tests.test_ledger_upload import send, xlsx
 from orders import dispatch, prices, reference, services
 from orders.models import OrderLine
 
-pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.usefixtures("old_drafts")]
+pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.usefixtures("recorded_drafts")]
 
 DATA = Path(__file__).parent / "data" / "reference.json"
 EXPORT = "w/orders/writes/export/"

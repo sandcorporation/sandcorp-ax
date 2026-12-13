@@ -18,7 +18,7 @@ from orders.tests.test_customers import HEAD, _load, _paste, _two
 pytestmark = [
     pytest.mark.e2e,
     pytest.mark.timeout(3, func_only=True),
-    pytest.mark.usefixtures("old_drafts"),
+    pytest.mark.usefixtures("recorded_drafts"),
 ]
 
 

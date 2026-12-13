@@ -12,11 +12,12 @@ from sandcorp_kit.core.context import with_tenant
 from accounts.testing import Seat, assert_closed, assert_isolated
 from connector import snapshots
 from connector.testing import bind_all
+from intake import flows
 from intake.models import Message
 from orders import reference, services
 from orders.models import UnitMemory
 
-pytestmark = pytest.mark.usefixtures("old_drafts")
+pytestmark = pytest.mark.usefixtures("recorded_drafts")
 
 DATA = Path(__file__).parent / "data" / "reference.json"
 T0 = datetime(2026, 4, 14, 0, 0, tzinfo=UTC)
@@ -69,6 +70,8 @@ def _confirm(seat: Seat, m: Message, at: timedelta, **extra: str) -> int:
     for i, line in enumerate(d["lines"]):
         form |= {f"code-{i}": line["code"] or "", f"qty-{i}": str(line["qty"] or "")}
         form |= {f"unit-{i}": line["unit"] or ""}
+    with with_tenant(seat.tenant):
+        form["draft-version"] = flows.version(m)
     form |= extra
     with use_clock(FixedClock(T0 + at)):
         return int(seat.client.post(seat.url(f"m/{m.id}/"), form).status_code)

@@ -27,8 +27,9 @@ from intake import flows, korean
 from intake import services as intake_services
 from intake.card_hooks import card_changed
 from intake.models import Handoff, Message
+from orders import confirming, intake_read, judge, reference, reread, services
 from orders import draft as drafting
-from orders import intake_read, judge, parser, reference, reread, services
+from orders.draft import Draft
 from orders.models import Customer, OrderLine
 from proposals import services as proposals
 from proposals.models import CustomerProposal, ProposalMessage
@@ -62,7 +63,7 @@ def name_of(proposal: CustomerProposal) -> str:
 # ── 제안 만들기 ──────────────────────────────────────────────────────────────────────────
 
 
-def _party(message: Message, draft: parser.Draft) -> tuple[judge.Party, list[str]]:
+def _party(message: Message, draft: Draft) -> tuple[judge.Party, list[str]]:
     """AI 가 뽑은 칸(새 초안은 읽은 주문처)이 먼저, 없으면 보낸 사람과 본문의 전화번호. AI 근거
     문장도 돌려준다."""
     ai = message.ai if isinstance(message.ai, dict) else {}
@@ -124,7 +125,7 @@ def consider(message: Message) -> CustomerProposal | None:
     """거래처를 모르는 주문이면 제안을 만들거나 같은 손님의 열린 제안에 묶는다."""
     if ProposalMessage.objects.filter(message=message).exists():
         return None
-    draft = services.load(message.draft)
+    draft = drafting.draft_from_dict(message.draft)
     if draft.kind != "order" or draft.customer.code:
         return None
     party, said = _party(message, draft)
@@ -240,7 +241,7 @@ def release(
         held = _held(message)
         if message.state not in Message.OPEN and not held.exists():
             continue  # 버렸거나, 거래처를 기다리지 않고 끝난 건
-        draft = services.load(message.draft)
+        draft = drafting.draft_from_dict(message.draft)
         before = draft.customer.code
         open_ = message.state in Message.OPEN
         again: tuple[str, ...] = ()
@@ -248,13 +249,13 @@ def release(
             if open_:
                 reread.pick_customer(ref, new, code, rows)
             else:
-                parser.set_customer(ref, draft, code, rows)
+                confirming.set_customer(ref, draft, code, rows)
             drafting.unmark(new, "customer")
             if open_ and principal and before != code:
                 again = intake_read.queue_again(message, new, principal)
         else:
-            parser.set_customer(ref, draft, code, rows)
-        message.draft = services.dump(draft)
+            confirming.set_customer(ref, draft, code, rows)
+        message.draft = drafting.draft_to_dict(draft)
         flows.save_draft(message, again)
         # 거래처를 기다리던 건의 넘길 일은 코드 없이 만들어졌다.
         Handoff.objects.filter(message=message, customer_code="").update(

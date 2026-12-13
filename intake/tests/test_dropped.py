@@ -15,7 +15,7 @@ from intake.models import MailHead, Message
 from intake.tests import test_mail_in
 from intake.tests.test_mail_in import KEY, T0, _mail, _post
 
-pytestmark = pytest.mark.usefixtures("old_drafts")
+pytestmark = pytest.mark.usefixtures("recorded_drafts")
 
 desk = test_mail_in.desk
 

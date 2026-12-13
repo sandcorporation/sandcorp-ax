@@ -12,7 +12,7 @@ from datetime import date, timedelta
 from typing import TypedDict
 
 from intake import korean
-from orders import parser
+from orders import catalog as parser
 
 SENDER_MEMORY = timedelta(days=90)
 

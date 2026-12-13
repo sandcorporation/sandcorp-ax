@@ -13,7 +13,7 @@ from orders.tests.test_e2e_stale_card import _open
 pytestmark = [
     pytest.mark.e2e,
     pytest.mark.timeout(3, func_only=True),
-    pytest.mark.usefixtures("old_drafts"),
+    pytest.mark.usefixtures("recorded_drafts"),
 ]
 
 

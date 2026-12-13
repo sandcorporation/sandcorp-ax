@@ -11,7 +11,7 @@ from accounts.testing import Seat
 from intake.models import Handoff, Message
 from orders.tests.test_confirm_box import BATCH, T0, _form, _load, _messages
 
-pytestmark = pytest.mark.usefixtures("old_drafts")
+pytestmark = pytest.mark.usefixtures("recorded_drafts")
 
 
 def test_held_message_goes_to_handoffs_and_can_be_marked_done(

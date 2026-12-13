@@ -1,17 +1,25 @@
 """초안의 자료형: 건(`Draft`)과 품목 줄(`Line`). DB·AI·Django 를 모른다.
 
-칸 이름은 저장된 옛 초안(`orders.parser.draft_to_dict`)과 같고, 새 칸은 모두 기본값이 있다 —
+칸 이름은 저장된 옛 초안(`questions` 칸이 없는 dict)과 같고, 새 칸은 모두 기본값이 있다 —
 옛 초안도 이 자료형으로 열리고, 모르는 칸은 버려 뒤 판이 저장한 초안도 열린다.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
 from typing import Any, Literal
 
 Kind = Literal["order", "change", "cancel", "inquiry", "other"]
 type Number = int | float
+
+KIND_LABEL: dict[str, str] = {
+    "order": "새 주문",
+    "change": "기존 주문 변경",
+    "cancel": "기존 주문 취소",
+    "inquiry": "기존 주문 확인 요청",
+    "other": "주문 아님",
+}
 
 DATE_GUESSED = "날짜 말이 없어 다음날로 채움"
 
@@ -23,6 +31,28 @@ MARK_SENDER = "보낸 사람"
 
 GREETING = "인사"  # 쓰이지 않은 원문 가운데 이 까닭만 Slack 확인을 막지 않는다
 UNUSED_LABEL = "쓰이지 않은 원문"
+# 저장된 옛 초안의 `warnings` 머리 — 막지 않고 알리는 말. 카드를 안 보는 확인 길은 이 건을 뺀다
+MAYBE_ITEM = "품목일 수 있음: "
+
+
+def tidy(value: Number) -> Number:
+    """정수로 떨어지는 값은 int 로(시제품의 JS 수와 같은 글자로 보이게)."""
+    return int(value) if float(value).is_integer() else value
+
+
+def as_float(value: object) -> float:
+    """빈 값은 0, 수가 아닌 글은 nan."""
+    if isinstance(value, bool) or value is None or value == "":
+        return 0.0
+    try:
+        return float(str(value))
+    except ValueError:
+        return float("nan")
+
+
+def number(value: object) -> Number:
+    """Decimal·문자열 수 → 장부의 수(정수면 int)."""
+    return tidy(as_float(value))
 
 
 def key_of(word: str) -> str:
@@ -149,12 +179,22 @@ class Consult:
 
 @dataclass
 class Ask:
-    """옛 초안의 물음(배송일·곳·나누기). 새 읽기는 `questions` 를 쓴다."""
+    """옛 초안의 물음(배송일·곳·나누기). 답 전까지 확인을 막는다. 새 읽기는 `questions` 를 쓴다."""
 
     kind: str
-    words: list[str]
+    words: list[str]  # 글에 적힌 말 — 화면과 Slack 에 그대로
     options: list[str]
-    answer: str = ""
+    answer: str = ""  # 배송일 물음은 `delivery_date` 가 답이다
+
+    @property
+    def choices(self) -> list[tuple[str, str]]:
+        """(고를 값, 그 값을 말한 말)."""
+        return list(zip(self.options, self.words, strict=False))
+
+    @property
+    def unread(self) -> list[str]:
+        """고를 값으로 못 읽은 말."""
+        return self.words[len(self.options) :]
 
 
 @dataclass
@@ -194,24 +234,41 @@ class Draft:
     evidence: dict[str, list[Source]] = field(default_factory=dict)
     questions: list[Question] = field(default_factory=list)
     unused: list[Unused] = field(default_factory=list)
-
-    # 아래는 확인 검사(`orders.parser`)가 옛 초안에 묻는 것 — 새 초안은 그 물음이 `questions` 다.
-    @property
-    def date_ask(self) -> None:
-        return None
-
-    split_ask = places_ask = date_ask
+    legacy: bool = False  # 저장 dict 에 `questions` 칸이 없던 옛 초안
 
     @property
-    def date_guessed(self) -> bool:
-        return self.date_flag == DATE_GUESSED
+    def date_ask(self) -> Ask | None:
+        return next((a for a in self.asks or () if a.kind == "date"), None)
+
+    @property
+    def split_ask(self) -> Ask | None:
+        return next((a for a in self.asks or () if a.kind == "split"), None)
+
+    @property
+    def places_ask(self) -> Ask | None:
+        return next((a for a in self.asks or () if a.kind == "places"), None)
+
+    def times(self, line: Line) -> int:
+        """칸의 수량이 곱해지는 곳 수 — 「곳마다」를 고른 건의 그 줄만 1 보다 크다."""
+        ask = self.places_ask
+        return line.places if ask and ask.answer == "each" else 1
 
     @property
     def each_results(self) -> list[tuple[Line, Number]]:
-        return []
+        """「곳마다」를 고를 때 줄마다 나갈 수량."""
+        if not (ask := self.places_ask):
+            return []
+        picked = replace(self, asks=[replace(ask, answer="each")])
+        return [
+            (x, tidy(round(as_float(x.qty) * picked.times(x), 3)))
+            for x in self.lines
+            if x.qty is not None
+        ]
 
-    def times(self, line: Line) -> int:
-        return 1
+    @property
+    def date_guessed(self) -> bool:
+        """글에 날짜 말이 없어 저절로 채운 배송일. 새 주문에만 쓴다(#372)."""
+        return self.date_flag == DATE_GUESSED
 
 
 def screen_marks(draft: Draft) -> list[str]:
@@ -234,7 +291,11 @@ def unmark(target: Draft | Line, name: str) -> None:
 
 
 def draft_to_dict(draft: Draft) -> dict[str, Any]:
-    return asdict(draft)
+    """옛 초안은 `questions` 칸 없이 — 다시 열어도 옛 초안이다."""
+    data = asdict(draft)
+    if data.pop("legacy"):
+        del data["questions"]
+    return data
 
 
 def _known[T](cls: type[T], data: Mapping[str, Any]) -> T:
@@ -262,6 +323,7 @@ def _line(data: Mapping[str, Any]) -> Line:
 
 def draft_from_dict(data: Mapping[str, Any]) -> Draft:
     d = dict(data)
+    d["legacy"] = "questions" not in d
     d["customer"] = _known(CustomerPick, d.get("customer") or {})
     d["lines"] = [_line(x) for x in d.get("lines") or []]
     d["removed"] = _each(Source, d.get("removed"))

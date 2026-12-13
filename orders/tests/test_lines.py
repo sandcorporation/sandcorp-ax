@@ -9,7 +9,7 @@ from intake.models import Message
 from orders.models import OrderLine
 from orders.tests.test_confirm_box import T0, _form, _load, _messages
 
-pytestmark = pytest.mark.usefixtures("old_drafts")
+pytestmark = pytest.mark.usefixtures("recorded_drafts")
 
 DAY = "--------------- 2026년 4월 14일 화요일 ---------------\n"
 

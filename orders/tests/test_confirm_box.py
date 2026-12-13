@@ -9,13 +9,14 @@ from sandcorp_kit.core.clock import FixedClock, use_clock
 from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat, assert_closed, assert_isolated
+from intake import flows
 from intake import services as intake_services
 from intake.models import LedgerEntry, Message
 from orders import reference
+from orders.ledger import Row
 from orders.models import OrderLine
-from orders.parser import Row
 
-pytestmark = pytest.mark.usefixtures("old_drafts")
+pytestmark = pytest.mark.usefixtures("recorded_drafts")
 
 DATA = Path(__file__).parent / "data" / "reference.json"
 T0 = datetime(2026, 4, 14, 0, 0, tzinfo=UTC)
@@ -49,6 +50,7 @@ def _form(m: Message, **extra: str) -> dict[str, str | list[str]]:
         "note": d["note"],
         "link": d["selected_links"],
     }
+    data["draft-version"] = flows.version(m)
     for i, line in enumerate(d["lines"]):
         data[f"code-{i}"] = line["code"] or ""
         data[f"qty-{i}"] = "" if line["qty"] is None else str(line["qty"])

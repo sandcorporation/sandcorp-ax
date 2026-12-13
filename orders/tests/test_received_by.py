@@ -8,7 +8,7 @@ from intake.models import Message
 from orders.models import OrderLine
 from orders.tests import test_confirm_box as box
 
-pytestmark = pytest.mark.usefixtures("old_drafts")
+pytestmark = pytest.mark.usefixtures("recorded_drafts")
 
 ORDER = "[선우길] [오전 9:00] 상토 10포"
 

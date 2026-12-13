@@ -8,12 +8,12 @@ from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat
 from intake.models import Message
-from orders import parser
+from orders import draft as drafting
 from orders.tests.test_customers import _confirm, _fresh, _page, _step
 from orders.tests.test_ledger_writes import NEW_ROW, _drafted, _report
 from slack.tests.test_cards import _fake, _paste, _posted, _work, a  # noqa: F401  (fixture)
 
-pytestmark = pytest.mark.usefixtures("old_drafts")
+pytestmark = pytest.mark.usefixtures("recorded_drafts")
 
 ASK: dict[str, Any] = {
     "kind": "date",
@@ -44,7 +44,7 @@ def _spoil(who: Seat, *messages: Message) -> None:
 
 
 def test_unknown_fields_are_dropped_and_known_values_kept() -> None:
-    draft = parser.Draft(
+    draft = drafting.Draft(
         original="원문",
         text="상토 10포",
         sender="들녘농원",
@@ -52,18 +52,18 @@ def test_unknown_fields_are_dropped_and_known_values_kept() -> None:
         date="2026-04-14",
         kind="order",
         kind_reason="",
-        customer=parser.CustomerPick("C007", ["C007"], "전화"),
-        lines=[parser.Line(raw="상토 10포", code="P1", qty=10)],
-        past_orders=[parser.PastOrder("o1", "P1", 5, "포", "2026-04-01", "상토 5포")],
-        links=[parser.Link("o1", "상토 5포", "P1", "선우길")],
-        consult=parser.Consult(True, "상담"),
-        handoffs=[parser.Handoff("담당", "사유")],
-        unit_memory={"P1": parser.UnitMemo("포", 1)},
+        customer=drafting.CustomerPick("C007", ["C007"], "전화"),
+        lines=[drafting.Line(raw="상토 10포", code="P1", qty=10)],
+        past_orders=[drafting.PastOrder("o1", "P1", 5, "포", "2026-04-01", "상토 5포")],
+        links=[drafting.Link("o1", "상토 5포", "P1", "선우길")],
+        consult=drafting.Consult(True, "상담"),
+        handoffs=[drafting.Handoff("담당", "사유")],
+        unit_memory={"P1": drafting.UnitMemo("포", 1)},
     )
-    stored = parser.draft_to_dict(draft)
-    assert parser.draft_from_dict(stored) == draft
-    asked = replace(draft, asks=[parser.Ask(**ASK, answer="")])
-    assert parser.draft_from_dict(_later(stored)) == asked
+    stored = drafting.draft_to_dict(draft)
+    assert drafting.draft_from_dict(stored) == draft
+    asked = replace(draft, asks=[drafting.Ask(**ASK, answer="")])
+    assert drafting.draft_from_dict(_later(stored)) == asked
 
 
 def test_list_case_and_write_state_screens_open(db: None, a: Seat) -> None:  # noqa: F811

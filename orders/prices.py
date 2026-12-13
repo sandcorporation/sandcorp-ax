@@ -15,7 +15,17 @@ from django.db import transaction
 
 from connector import jobs, mapping, snapshots, writes
 from connector.models import Helper, Job
-from orders import flow, parser, reference, services
+from orders import flow, reference, services
+from orders.catalog import short_customer_label
+from orders.draft import number
+from orders.ledger import (
+    Row,
+    needs_price,
+    row_customer_label,
+    row_customer_name,
+    row_item_label,
+    row_origin,
+)
 from orders.models import OrderLine
 
 PURPOSE = "price"  # 단가 칸만 쓰는 일감의 표지(payload)
@@ -103,20 +113,18 @@ def items() -> list[Item]:
     sent = sending()
     typed = writes.hand_priced(services.SHEET)  # 손으로 넣은 단가 — 다음 사본까지 다시 묻지 않는다
     rows = [
-        r
-        for r in services.ledger_rows()
-        if r.id in sent or (parser.needs_price(r) and r.id not in typed)
+        r for r in services.ledger_rows() if r.id in sent or (needs_price(r) and r.id not in typed)
     ]
     refs = [r.id for r in rows]
     typed_before = dict(OrderLine.objects.filter(ref__in=refs).values_list("ref", "price"))
     return [
         Item(
             id=r.id,
-            customer=parser.row_customer_label(ref, r),
-            item=parser.row_item_label(ref, r),
-            qty=f"{parser.number(r.qty)}{r.unit or ''}",
+            customer=row_customer_label(ref, r),
+            item=row_item_label(ref, r),
+            qty=f"{number(r.qty)}{r.unit or ''}",
             sending=sent.get(r.id),
-            origin=parser.row_origin(r),
+            origin=row_origin(r),
             list_price=product.price if (product := ref.product(r.code)) else None,
             typed=None if r.id in sent else typed_before.get(r.id),
         )
@@ -129,7 +137,7 @@ def set_price(line_id: str, price: int) -> None:
     if no_price_column():
         raise NotPriceable(line_id)
     rows, sheet = services.ledger()
-    row = next((r for r in rows if r.id == line_id and parser.needs_price(r)), None)
+    row = next((r for r in rows if r.id == line_id and needs_price(r)), None)
     if row is None:
         raise NotPriceable(line_id)
     if line_id in sheet and not snapshots.writable(services.SHEET, line_id):
@@ -154,11 +162,11 @@ def set_price(line_id: str, price: int) -> None:
         )
 
 
-def _what(row: parser.Row) -> str:
+def _what(row: Row) -> str:
     """일감에 적어 두는 글 — 일감은 보관 기한 뒤에도 남아 거래처는 이름만."""
     ref = reference.current()
-    customer, item = parser.row_customer_name(ref, row), parser.row_item_label(ref, row)
-    return f"{customer} · {item} {parser.number(row.qty)}{row.unit or ''}"
+    customer, item = row_customer_name(ref, row), row_item_label(ref, row)
+    return f"{customer} · {item} {number(row.qty)}{row.unit or ''}"
 
 
 def shown_whats(jobs_: Sequence[Job]) -> dict[str, str]:
@@ -172,7 +180,7 @@ def shown_whats(jobs_: Sequence[Job]) -> dict[str, str]:
         for line_id, what in (job.payload.get("what") or {}).items():
             c = ref.customer(who.get(line_id))
             if c and what.startswith(f"{c.name} · "):
-                what = parser.short_customer_label(ref, c) + what.removeprefix(c.name)
+                what = short_customer_label(ref, c) + what.removeprefix(c.name)
             out[line_id] = what
     return out
 

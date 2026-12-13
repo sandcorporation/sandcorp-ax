@@ -317,10 +317,9 @@ SANDCORP_KIT: dict[str, Any] = {
         "STATUS_FILE": env.text("BACKUP_STATUS_FILE"),
         "DESTINATION": env.text("BACKUP_DESTINATION"),
     },
-    # 파서가 비운 칸의 후보(orders.ai). 월 한도는 키트 규칙 `ai.monthly.cost`(테넌트별 값).
+    # 월 한도는 키트 규칙 `ai.monthly.cost`(테넌트별 값).
     "AI": {
         "ROUTES": {
-            "orders.fill": [f"anthropic:{_AI_MODEL}"],
             "intake.config_fill": [f"anthropic:{_AI_MODEL}"],
             "intake.map_fill": [f"anthropic:{_AI_MODEL}"],
             "orders.suggest_words": [f"anthropic:{_AI_MODEL}"],
@@ -329,7 +328,6 @@ SANDCORP_KIT: dict[str, Any] = {
             **{f"orders.eval.{m}": [f"anthropic:{m}"] for m in _AI_PRICES},
         },
         # 판 params 에 max_tokens 가 없을 때의 기본.
-        # 호출별 한도·생각과의 관계는 orders.ai.ANSWER_TOKENS.
         "MAX_TOKENS": 1024,
     },
     "USAGE": {

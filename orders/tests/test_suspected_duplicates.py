@@ -11,7 +11,7 @@ from intake.models import Message
 from orders import flow
 from orders.tests import test_confirm_box as box
 
-pytestmark = pytest.mark.usefixtures("old_drafts")
+pytestmark = pytest.mark.usefixtures("recorded_drafts")
 
 SAME_TEXT = "같은 글이 확인 전에 또 있습니다"
 FLAG = "중복 의심"

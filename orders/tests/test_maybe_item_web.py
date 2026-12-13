@@ -12,7 +12,7 @@ from intake import confirming, slack_cases
 from intake.models import Message
 from orders.tests.test_customers import HEAD, _card, _fresh, _load, _page, _paste
 
-pytestmark = pytest.mark.usefixtures("old_drafts")
+pytestmark = pytest.mark.usefixtures("recorded_drafts")
 
 NOTICE = "품목일 수 있음: 장갑"
 

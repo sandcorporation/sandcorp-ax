@@ -16,11 +16,12 @@ from axhelper.loop import Helper
 from connector.fake_helper import LocalServer
 from connector.models import Job, Write
 from connector.testing import bind, job_of
+from intake import flows
 from intake.models import LedgerEntry, Message
 from orders import reference
 from orders.models import OrderLine
 
-pytestmark = pytest.mark.usefixtures("old_drafts")
+pytestmark = pytest.mark.usefixtures("recorded_drafts")
 
 DATA = Path(__file__).parents[2] / "orders" / "tests" / "data" / "reference.json"
 T0 = datetime(2026, 4, 14, 0, 0, tzinfo=UTC)
@@ -57,6 +58,8 @@ def _say(seat: Seat, line: str, at: timedelta) -> Message:
     }
     for i, x in enumerate(d["lines"]):
         form |= {f"code-{i}": x["code"], f"qty-{i}": str(x["qty"]), f"unit-{i}": x["unit"]}
+    with with_tenant(seat.tenant):
+        form["draft-version"] = flows.version(m)
     with use_clock(FixedClock(T0 + at + timedelta(seconds=10))):
         assert seat.client.post(seat.url(f"m/{m.id}/"), form).status_code == 303
     return m
@@ -157,6 +160,8 @@ def test_link_and_dup_fields_with_other_tenant_ids_touch_nothing(
     }
     for i, x in enumerate(d["lines"]):
         form |= {f"code-{i}": x["code"], f"qty-{i}": str(x["qty"]), f"unit-{i}": x["unit"]}
+    with with_tenant(b.tenant):
+        form["draft-version"] = flows.version(m)
     assert b.client.post(b.url(f"m/{m.id}/"), form).status_code == 400  # 고를 기존 주문이 없다
     with with_tenant(a.tenant):
         assert OrderLine.objects.values_list("ref", "qty").get() == (theirs, before)

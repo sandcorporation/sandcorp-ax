@@ -38,7 +38,7 @@ from web.tests.test_logout import _returning_to, _sign_in
 pytestmark = [
     pytest.mark.e2e,
     pytest.mark.timeout(3, func_only=True),
-    pytest.mark.usefixtures("old_drafts"),
+    pytest.mark.usefixtures("recorded_drafts"),
 ]
 
 SHOTS = os.environ.get("AX_SHOTS", "")

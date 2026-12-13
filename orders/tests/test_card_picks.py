@@ -28,7 +28,7 @@ from orders.tests.test_customers import (
 from orders.tests.test_stale_card import _press
 from proposals.models import CustomerProposal, ProposalMessage
 
-pytestmark = pytest.mark.usefixtures("old_drafts")
+pytestmark = pytest.mark.usefixtures("recorded_drafts")
 
 
 def _bundle(who: Seat) -> set[tuple[str, str]]:

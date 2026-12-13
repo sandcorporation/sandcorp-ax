@@ -22,7 +22,7 @@ from orders.tests.test_customers import (
 )
 from orders.tests.test_ledger_writes import NEW_ROW, _copy, _ready, _report
 
-pytestmark = pytest.mark.usefixtures("old_drafts")
+pytestmark = pytest.mark.usefixtures("recorded_drafts")
 
 TWO = PHONED + "\n석회고토 3포"
 STALE = "초안이 그 사이 바뀌어 저장하지 않았습니다"

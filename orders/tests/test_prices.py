@@ -16,7 +16,7 @@ from connector.testing import bind
 from orders.models import OrderLine
 from orders.tests.test_hints import SHEET_ROW, T0, _confirm, _load, _paste, _sheet
 
-pytestmark = pytest.mark.usefixtures("old_drafts")
+pytestmark = pytest.mark.usefixtures("recorded_drafts")
 
 ORDERS = SheetMap(
     tab="주문장부",

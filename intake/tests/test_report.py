@@ -22,11 +22,11 @@ from sandcorp_kit.usage.limits import set_limit
 from accounts.testing import Seat, assert_closed, assert_isolated, seat
 from connector import clients
 from connector.testing import HELPER_IDP
-from intake import report
+from intake import flows, report
 from intake.models import LedgerEntry, Message
 from orders import reference
 
-pytestmark = pytest.mark.usefixtures("old_drafts")
+pytestmark = pytest.mark.usefixtures("recorded_drafts")
 
 DATA = Path(__file__).parents[2] / "orders" / "tests" / "data" / "reference.json"
 T0 = datetime(2026, 4, 14, 0, 0, tzinfo=UTC)
@@ -62,6 +62,8 @@ def _confirm(s: Seat, m: Message, at: timedelta) -> None:
     }
     for i, x in enumerate(d["lines"]):
         form |= {f"code-{i}": x["code"] or "", f"qty-{i}": str(x["qty"]), f"unit-{i}": x["unit"]}
+    with with_tenant(s.tenant):
+        form["draft-version"] = flows.version(m)
     with use_clock(FixedClock(T0 + at)):
         assert s.client.post(s.url(f"m/{m.id}/"), form).status_code == 303
 

@@ -21,7 +21,7 @@ from proposals.models import CustomerProposal, ProposalMessage
 pytestmark = [
     pytest.mark.e2e,
     pytest.mark.timeout(3, func_only=True),
-    pytest.mark.usefixtures("old_drafts"),
+    pytest.mark.usefixtures("recorded_drafts"),
 ]
 
 # 동명 거래처(김영수 둘)의 두 줄 주문 — 고르고, 줄을 빼고, 비고를 적는다.

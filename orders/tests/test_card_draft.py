@@ -11,12 +11,12 @@ from sandcorp_kit.core.context import with_tenant
 from accounts.testing import Seat
 from intake import confirming, flows, slack_card, slack_cases
 from intake.models import Message
+from orders import dispatch, reference, services
 from orders import draft as drafting
-from orders import parser, reference, services
 from orders.models import OrderLine, Word
 from orders.tests.test_confirm_box import _load, _messages
 
-pytestmark = pytest.mark.usefixtures("old_drafts")
+pytestmark = pytest.mark.usefixtures("recorded_drafts")
 
 T0 = datetime(2026, 4, 14, 0, 0, tzinfo=UTC)
 TEXT = "천기봉입니다\n복합 열포 내일 부탁해요\n늘 고맙습니다"
@@ -137,7 +137,7 @@ def test_screen_confirm_needs_the_current_version_and_learns(
     with with_tenant(a.tenant):
         assert Word.objects.filter(key="복합", code="F01", customer="C004").exists()
         # 새 초안의 비고(원문 인용)도 배차표에서 받은 날 기준으로 날이 풀린다
-        [row] = parser.dispatch_rows(reference.current(), services.ledger_rows(), "2026-04-15")
+        [row] = dispatch.dispatch_rows(reference.current(), services.ledger_rows(), "2026-04-15")
     assert "내일(4/15)" in row["note"]
 
 

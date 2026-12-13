@@ -9,7 +9,7 @@ from intake.models import Message
 from orders.tests.test_customers import PHONED, _card, _load, _page, _paste, _step
 from orders.tests.test_stale_card import _press
 
-pytestmark = pytest.mark.usefixtures("old_drafts")
+pytestmark = pytest.mark.usefixtures("recorded_drafts")
 
 
 def _mark(page: str, name: str) -> str:

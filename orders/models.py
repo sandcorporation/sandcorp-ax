@@ -53,7 +53,7 @@ class OrderLine(TenantScoped):
 
 
 class UnitMemory(TenantScoped):
-    """환산 기억: 거래처·품목·말 단위 → 사람이 정한 단위와 배수(확인 때 해석기가 남긴다)."""
+    """환산 기억: 거래처·품목·말 단위 → 사람이 정한 단위와 배수(확인 때 남긴다)."""
 
     key = models.CharField(max_length=200)
     unit = models.CharField(max_length=16)
@@ -68,7 +68,7 @@ class UnitMemory(TenantScoped):
         return self.key
 
 
-# ── 기준 자료: 해석기가 쓰는 테넌트별 거래처·품목·애매한 말 ─────────────────────────────
+# ── 기준 자료: 대조와 확인에 쓰는 테넌트별 거래처·품목·애매한 말 ─────────────────────────────
 
 
 class Customer(TenantScoped):

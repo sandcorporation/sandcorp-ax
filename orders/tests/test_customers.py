@@ -19,7 +19,7 @@ from orders import reference
 from orders.models import OrderLine
 from proposals.models import CustomerProposal, ProposalMessage
 
-pytestmark = pytest.mark.usefixtures("old_drafts")
+pytestmark = pytest.mark.usefixtures("recorded_drafts")
 
 DATA = Path(__file__).parent / "data" / "reference.json"
 HEAD = "--------------- 2026년 4월 14일 화요일 ---------------\n"
@@ -72,6 +72,8 @@ def _confirm(who: Seat, m: Message):  # type: ignore[no-untyped-def]
         data[f"code-{i}"] = line["code"] or ""
         data[f"qty-{i}"] = str(line["qty"])
         data[f"unit-{i}"] = line["unit"] or ""
+    with with_tenant(who.tenant):
+        data["draft-version"] = flows.version(m)
     return who.client.post(who.url(f"m/{m.pk}/"), data)
 
 

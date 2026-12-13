@@ -7,20 +7,20 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from orders import check, parser
+from orders import check, confirming
+from orders.catalog import Reference
 from orders.draft import MARK_PAST, Draft, Line, Question, Source, key_of
+from orders.ledger import Row
 from orders.models import Word
 
 # ── 거래처 바꾸기 ────────────────────────────────────────────────────────────────────────
 
 
-def pick_customer(
-    ref: parser.Reference, draft: Draft, code: str, rows: Sequence[parser.Row]
-) -> None:
+def pick_customer(ref: Reference, draft: Draft, code: str, rows: Sequence[Row]) -> None:
     """초안의 거래처를 `code` 로 바꾼다. 직원이 정한 수량은 그대로 둔다."""
     before = draft.customer.code
     kept = [(x, x.qty, x.unit, x.conversion) for x in draft.lines if "qty" in x.fixed]
-    parser.set_customer(ref, draft, code, rows)  # type: ignore[arg-type]
+    confirming.set_customer(ref, draft, code, rows)
     for line, qty, unit, conversion in kept:
         line.qty, line.unit, line.conversion = qty, unit, conversion
     forget(draft, before)

@@ -16,7 +16,7 @@ from orders.models import Customer
 from orders.tests.test_confirm_box import _form
 from orders.tests.test_customers import HEAD, _confirm, _fresh, _load, _paste, _step
 
-pytestmark = pytest.mark.usefixtures("old_drafts")
+pytestmark = pytest.mark.usefixtures("recorded_drafts")
 
 OTHER = {"kind": "other", "customer": "", "lines": "0", "delivery_date": "", "note": ""}
 

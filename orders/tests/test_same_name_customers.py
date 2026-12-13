@@ -14,15 +14,14 @@ from connector.testing import bind_all
 from intake import flows, retention
 from intake import services as intake_services
 from intake.models import Handoff, LedgerEntry, Message, Paste, PrintMark, Printout
-from orders import ai, dispatch, reference
-from orders import parser as P
+from orders import catalog, dispatch, ledger, reference
 from orders.flow import OrderFlow
 from orders.models import Customer, OrderLine
 from orders.tests import test_confirm_box as box
 from orders.tests.test_hints import SHEET_ROW, T0, _confirm, _paste, _sheet
 from orders.tests.test_prices import _load_orders
 
-pytestmark = pytest.mark.usefixtures("old_drafts")
+pytestmark = pytest.mark.usefixtures("recorded_drafts")
 
 CUSTOMERS: list[dict[str, Any]] = [
     {"code": "A1", "name": "김영수", "phone": "010-0000-0001", "address": "가람면 1길"},
@@ -31,12 +30,12 @@ CUSTOMERS: list[dict[str, Any]] = [
 ]
 
 
-def _ref(customers: list[dict[str, Any]] = CUSTOMERS, **roles: str) -> P.Reference:
-    return P.reference_from_dict({"customers": customers, "products": [], "roles": roles})
+def _ref(customers: list[dict[str, Any]] = CUSTOMERS, **roles: str) -> catalog.Reference:
+    return catalog.reference_from_dict({"customers": customers, "products": [], "roles": roles})
 
 
-def _labels(ref: P.Reference) -> list[str]:
-    return [P.customer_label(ref, c) for c in ref.customers]
+def _labels(ref: catalog.Reference) -> list[str]:
+    return [catalog.customer_label(ref, c) for c in ref.customers]
 
 
 def test_without_a_role_same_names_are_told_apart_by_address() -> None:
@@ -54,32 +53,17 @@ def test_with_a_role_its_value_is_used() -> None:
     assert _labels(_ref(twin="마을"))[0] == "김영수 · 010-0000-0001"
 
 
-def test_the_choose_reason_names_what_tells_them_apart() -> None:
-    pick = P.resolve_customer(_ref(), "김영수")
-    assert (pick.reason, pick.warn) == ("「김영수」 동명 2곳 — 주소·전화로 고르세요", "")
-    same = [c | {"address": "가람면 1길"} for c in CUSTOMERS]
-    assert P.resolve_customer(_ref(same), "김영수").warn == "후보끼리 주소가 같음 — 전화번호로 구분"
-    bare = [c | {"address": ""} for c in CUSTOMERS]
-    assert P.resolve_customer(_ref(bare), "김영수").reason.endswith("— 전화로 고르세요")
-
-
 def test_ledger_rows_tell_same_names_apart_and_keep_other_names_bare() -> None:
     ref = _ref()
     rows = [
-        P.Row(id=c, received_at="2026-04-14", customer_code=c, customer_name=n, qty=1)
+        ledger.Row(id=c, received_at="2026-04-14", customer_code=c, customer_name=n, qty=1)
         for c, n in (("A2", "김영수"), ("B1", "박말순"))
     ]
-    assert [P.row_customer_label(ref, r) for r in rows] == [
+    assert [ledger.row_customer_label(ref, r) for r in rows] == [
         "김영수 · 청계면 2길 · 010-0000-0002",
         "박말순",
     ]
-    assert "김영수 · 청계면 2길 · 010-0000-0002 · " in P.row_summary(ref, rows[0])
-
-
-def test_the_address_does_not_change_which_customers_the_ai_is_offered() -> None:
-    ref = _ref()
-    draft = P.parse(ref, "청계면 2길로 상토 10포", today="2026-04-14")
-    assert ai.shortlist(ref, draft, ["customer"]).customers == []
+    assert "김영수 · 청계면 2길 · 010-0000-0002 · " in ledger.row_summary(ref, rows[0])
 
 
 def _title(who: Seat, m: Message) -> str:
@@ -167,8 +151,8 @@ def test_stored_text_has_the_name_only_and_the_screens_still_tell_them_apart(
     assert "청계면" not in kept and "010-0000-1012" not in kept
 
 
-def _board_row(code: str, name: str) -> P.Row:
-    return P.Row(
+def _board_row(code: str, name: str) -> ledger.Row:
+    return ledger.Row(
         id=code,
         received_at="2026-04-14",
         customer_code=code,
@@ -199,7 +183,7 @@ def _board_row(code: str, name: str) -> P.Row:
 def test_board_rows_tell_same_names_apart(change: dict[str, str], apart: list[str]) -> None:
     ref = _ref([c | change if c["name"] == "김영수" else c for c in CUSTOMERS])
     rows = [_board_row(c.code, c.name) for c in ref.customers]
-    got = {x["id"]: x["apart"] for x in P.dispatch_rows(ref, rows, "2026-04-15")}
+    got = {x["id"]: x["apart"] for x in dispatch.dispatch_rows(ref, rows, "2026-04-15")}
     assert got == {"A1": apart[0], "A2": apart[1], "B1": ""}
 
 

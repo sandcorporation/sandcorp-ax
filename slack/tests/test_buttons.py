@@ -48,7 +48,7 @@ TEAM = "T0ALPHA"
 STAFF = "U0STAFF"
 _triggers = itertools.count(1)
 
-pytestmark = pytest.mark.usefixtures("_fake", "old_drafts")
+pytestmark = pytest.mark.usefixtures("_fake", "recorded_drafts")
 
 
 @pytest.fixture

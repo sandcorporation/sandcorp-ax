@@ -18,7 +18,7 @@ from orders.tests.test_export import DATA, _download, _paste
 TEXT = "[편옥자] [오전 9:00] 편옥자 원예용 상토 10포 지우개"
 MOVED = "뺀 줄: 지우개"
 
-pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.usefixtures("old_drafts")]
+pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.usefixtures("recorded_drafts")]
 
 
 def test_a_dropped_item_is_named_once_after_a_blocked_confirm_and_reopen() -> None:

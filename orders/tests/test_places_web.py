@@ -20,7 +20,7 @@ from orders.tests.test_export import DATA, _confirm, _download
 from orders.tests.test_export import _paste as _paste_one
 from slack import cards
 
-pytestmark = pytest.mark.usefixtures("old_drafts")
+pytestmark = pytest.mark.usefixtures("recorded_drafts")
 
 PLACES = "상토 10포 2층 회의실, 3층 로비, 5층 탕비실"
 THREE = HEAD + f"[박말순] [오전 9:00] {PLACES}"

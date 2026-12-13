@@ -11,10 +11,11 @@ from sandcorp_kit.core.context import with_tenant
 from accounts.testing import Seat
 from intake.models import Message
 from intake.tests.test_ledger_copy import FARM_BOOK, FARM_MAP, OFFICE_BOOK, OFFICE_MAP, Choices
-from orders import parser, services
+from orders import draft as drafting
+from orders import services
 from orders.tests.test_export import _filed, _paste
 
-pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.usefixtures("old_drafts")]
+pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.usefixtures("recorded_drafts")]
 
 
 def _with_who(
@@ -30,7 +31,7 @@ def _with_who(
     }
 
 
-def _draft(who: Seat, message: Message) -> parser.Draft:
+def _draft(who: Seat, message: Message) -> drafting.Draft:
     with with_tenant(who.tenant):
         return services.current_draft(message)
 

@@ -6,7 +6,7 @@ from sandcorp_kit.core.clock import FixedClock, use_clock
 from accounts.testing import Seat
 from orders.tests.test_confirm_box import BATCH, T0, _form, _load, _messages
 
-pytestmark = pytest.mark.usefixtures("old_drafts")
+pytestmark = pytest.mark.usefixtures("recorded_drafts")
 
 
 def test_split_message_summary_starts_with_who_and_what(
