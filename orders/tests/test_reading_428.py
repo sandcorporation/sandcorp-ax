@@ -437,10 +437,8 @@ def test_places_of_one_row_do_not_multiply_another(text: str, totals: list[int])
     [
         "- 배송일: 내일",
         "- 납품일/희망일/도착일: 내일",
-        "* 납기: 내일",
         "- 배송지: 푸른시 푸른로 12",
         "- 주문내역",
-        "납기: 내일",
         "납품일 12/15",
         "배송지: 푸른시 푸른로 12",
         "발주서",

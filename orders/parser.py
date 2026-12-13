@@ -2342,10 +2342,15 @@ _ADVERBIAL = re.compile(
 # 품목 아닌 낱말에 붙는 조사(「밭으로」「전에」)
 _ON_NO_ITEM = re.compile(r"(.+?)(?:으로|로|에는|에|은|는|이|가|도|만|의|을|를|과|와|요|입니다|분)")
 _PARTICLE = re.compile(r"(?<=..)(?:까지|부터|이랑|랑|하고|을|를|도)$|(?<=.)(?:이요|요)$")
+# 「주세요」 앞의 풀이말 — 물건을 건네는 말과, 물건이 아니어도 되는 다른 일
+_BRING = (
+    "넣어|챙겨|보내|갖다|갔다|가져다|실어|담아|덮어|내려|놓아|놔|올려|맡겨|배달해|배송해|주문해|추가해"
+    "|포장해"
+)
+_DO = "해|끊어|뽑아|적어|써|붙여|묶어|돌려|바꿔|확인해|알려|연락|전화|도와"
 # 부탁 말부터 뒤는 품목이 아니다
 _ORDERING = re.compile(
-    r"(?:(?:넣어|챙겨|보내|갖다|갔다|가져다|실어|담아|덮어|내려|놓아|놔|올려|맡겨|배달해|배송해|주문해|추가해"
-    r"|포장해|해|끊어|뽑아|적어|써|붙여|묶어|돌려|바꿔|확인해|알려|연락|전화|도와)\s?)?"
+    rf"(?:(?:{_BRING}|{_DO})\s?)?"
     r"(?:주[세셰새][요여용]|주셔요|주시고|주시면|주실래요|주십시오|줘요?(?![가-힣])|드려요)"
     r"|(?:부탁|필요|주문|추가)(?:드립니다|드려요|드릴게요|해요|합니다|할게요|요)"
     r"|(?:부탁|보내|필요해)(?![가-힣])"
@@ -3115,8 +3120,9 @@ MAYBE_ITEM = "품목일 수 있음: "
 
 
 # 표 머리 줄(「품명 수량」)과 받는 사람을 적은 줄(「받는사람 ○○○」) — 품목이 아니다
+_ITEM_HEAD = "품명|품목|상품명?"
 _HEADER = re.compile(
-    r"(?:(?:no|번호|순번|품명|품목|상품명?|수량|단위|규격|비고)(?![가-힣A-Za-z])|[\s/|])+",
+    rf"(?:(?:no|번호|순번|{_ITEM_HEAD}|수량|단위|규격|비고)(?![가-힣A-Za-z])|[\s/|])+",
     re.IGNORECASE,
 )
 _RECIPIENT = re.compile(r"\s*(?:(?:받는|보내는)\s?(?:사람|분)|수령인)(?![가-힣])")
@@ -3124,8 +3130,10 @@ _RECIPIENT = re.compile(r"\s*(?:(?:받는|보내는)\s?(?:사람|분)|수령인)
 
 # 「배송일」「발주서」「주문내역」 — 주문·배송 말에 한두 글자가 붙은 이름표
 _LABEL_WORD = re.compile(rf"(?:{_ORDER_WORDS})[가-힣]{{1,2}}|(?:{_DELIVER_WORDS})[가-힣]")
-# 「납기: 내일」「배송지: … 12」 — 값이 다른 칸에 읽히는 줄
-_LABELLED = re.compile(r"[^:：]+[:：](?P<value>.+)")
+# 「배송일: 내일」「배송지: …」 — 이름표와 값을 적은 줄
+_LABELLED = re.compile(r"(?P<label>[^:：]+)[:：](?P<value>.+)")
+# 「배송지」「납품장소」 — 배송 말로 시작하는 이름표의 값은 품목이 아니다(「배송품」은 품목이다)
+_DELIVERY_LABEL = re.compile(rf"(?:{_DELIVER_WORDS})\s?(?:(?![품목])[가-힣])*")
 
 
 def _label_word(word: str) -> bool:
@@ -3174,24 +3182,61 @@ def _asked(ref: Reference, piece: str) -> str:
     return ""
 
 
-def _lone_name(ref: Reference, row: str, piece: str) -> str:
-    """수량 없이 홀로 선 글 줄의 모르는 품목 이름. 인사·서명·곳·때 말·머리·이름표 줄이면 ""."""
+# 「주세요」를 붙여 쓴 앞말이 「열어·불러·세워」처럼 끝나면 풀이말이다
+_VERB_END = re.compile(r"[어아여워러려춰눠쳐겨펴켜져와봐놔둬줘해]$")
+_DO_ASKED = re.compile(rf"(?:{_DO})\s?(?=주|줘)")
+# 「밭에도」「이대로」「거기에라도」 — 곳·방법 말이지 달라는 물건이 아니다
+_AIMED = re.compile(r".+(?:대로|에서|에게|한테|으로|에|께)(?:도|만|라도)?")
+_SO_STILL = re.compile(r"(?:[그이저]|아무)래")  # 「그래도」「아무래도」
+_EVEN = re.compile(r".+라도|..+래도")  # 「…라도」 — 「모래도」의 모래는 이름이다
+
+
+def _unclear(body: str, name: str) -> bool:
+    """「주세요」가 그 이름을 달라는 말인지 글의 꼴로 가를 수 없는가."""
+    give = _ORDERING.search(body)
+    if give and _DO_ASKED.match(give[0]):  # 「알려 주세요」「해 주세요」
+        return True
+    if any(f"{w}도" in body and _EVEN.fullmatch(f"{w}도") for w in name.split()):
+        return True
+    if not give or give[0][0] not in "주줘" or not re.search(r"[가-힣]$", body[: give.start()]):
+        return False
+    # 앞말에 붙여 쓴 「…주세요」(「지게차 불러주세요」「열어주세요」)
+    return len(name.split()) > 1 or bool(_VERB_END.search(body[: give.start()]))
+
+
+def _lone_name(ref: Reference, row: str, piece: str) -> tuple[str, bool]:
+    """수량 없이 홀로 선 글 줄의 모르는 품목 이름과, 그 이름을 달라는 것이 분명해 막는지.
+    인사·서명·곳·때 말·머리·이름표 줄이면 이름이 없다."""
+    nothing = "", False
     if _small_talk(row.strip(), (), set()) or _RECIPIENT.match(row):
-        return ""
+        return nothing
     body = _LEAD_BULLET.sub("", piece)
     asks = _WANTED.search(body) or _SOFT_ASK.search(body)
+    label = ""
     if not asks and (field := _LABELLED.fullmatch(body)):
-        value = field["value"]
+        label, value = field["label"].strip(), field["value"]
+        if _DELIVERY_LABEL.fullmatch(label) or _ADDRESS.search(value):
+            return nothing
+        # 「희망일: 내일」은 날짜 칸에 담겼다. 「장갑: 내일」은 장갑일 수 있다
         dated = _said_dates(value) and not _leftover(ref, value)[0]
-        if dated or _ADDRESS.search(value):
-            return ""
+        if dated and (label.endswith(("일", "날", "때")) or all(map(_label_word, label.split()))):
+            return nothing
     name = _unnamed(ref, row) and _unnamed(ref, piece)
     if not name and (soft := _SOFT_END.search(body)):
         name = _unnamed(ref, body[: soft.start()])
     name = name or _asked(ref, piece)
+    name = " ".join(
+        w
+        for w in name.split()
+        if not _AIMED.fullmatch(w) and not (_SO_STILL.fullmatch(w) and f"{w}도" in body)
+    )
     if not asks and all(map(_label_word, name.split())):
-        return ""
-    return "" if _PLACE_WORD.fullmatch(name) or _HEADER.fullmatch(name) else name
+        return nothing
+    if not name or _PLACE_WORD.fullmatch(name) or _HEADER.fullmatch(name):
+        return nothing
+    if label and not re.search(_ITEM_HEAD, label):  # 「X: 값」은 알리기만 한다
+        return name, False
+    return name, bool(_WANTED.search(row)) and not _unclear(body, name)
 
 
 def build_lines(ref: Reference, text: str, maybe: list[str] | None = None) -> list[Line]:
@@ -3254,9 +3299,10 @@ def build_lines(ref: Reference, text: str, maybe: list[str] | None = None) -> li
                     add(make_line(ref, src[lo:hi], name, None, whole), lo)
             elif ordered:
                 row = src[src.rfind("\n", 0, lo) + 1 : eol if eol >= 0 else len(src)]
-                if not (name := _lone_name(ref, row, seg)):
+                name, wanted = _lone_name(ref, row, seg)
+                if not name:
                     continue
-                if _WANTED.search(row):
+                if wanted:
                     add(make_line(ref, src[lo:hi], name, None, whole), lo)
                 # 이름만 선 사람 이름 꼴은 서명·받는 사람이라 알리지 않는다
                 elif maybe is not None and (
