@@ -554,7 +554,7 @@ class OrderFlow(flows.Flow):
         return sum(1 for r in services.ledger_rows() if parser.needs_price(r))
 
     def title(self, card: flows.Card) -> str:
-        """확인한 주문은 그 거래처, 확인 전은 거래처 후보(파서·AI) 첫째, 없으면 보낸 사람."""
+        """정해진 거래처, 정해지기 전은 거래처 후보(파서·AI) 첫째의 이름, 없으면 보낸 사람."""
         return self.customer(card) or super().title(card)
 
     def customer(self, card: flows.Card) -> str:
@@ -569,10 +569,9 @@ class OrderFlow(flows.Flow):
             )
             found = ref.customer(code)
             if found is not None:
-                twins = sum(1 for c in ref.customers if c.name == found.name)
-                return (
-                    parser.customer_label(ref, found) if twins > 1 else found.name
-                )  # 동명은 구분 값까지
+                # 고르기 전에 동명의 구분 값·전화를 붙이면 정해진 것처럼 읽힌다(#302).
+                chosen = draft.customer.code
+                return parser.short_customer_label(ref, found) if chosen else found.name
         return ""
 
     def delivery(self, card: flows.Card) -> str | None:

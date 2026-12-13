@@ -1,5 +1,5 @@
-"""동명 거래처 표시 규칙 하나(#404·#304): 구분 값은 동명 구분 역할의 칸, 역할이 없으면
-동명일 때만 주소."""
+"""동명 거래처 표시 규칙 하나(#404·#302·#304): 구분 값은 동명 구분 역할의 칸, 역할이 없으면
+동명일 때만 주소. 정해지기 전 제목은 이름만."""
 
 from typing import Any
 
@@ -12,6 +12,8 @@ from intake import services as intake_services
 from intake.models import Handoff, Message
 from orders import ai
 from orders import parser as P
+from orders.flow import OrderFlow
+from orders.models import Customer
 from orders.tests import test_confirm_box as box
 
 CUSTOMERS: list[dict[str, Any]] = [
@@ -70,6 +72,30 @@ def test_the_address_does_not_change_which_customers_the_ai_is_offered() -> None
     ref = _ref()
     draft = P.parse(ref, "청계면 2길로 상토 10포", today="2026-04-14")
     assert ai.shortlist(ref, draft, ["customer"]).customers == []
+
+
+def _title(who: Seat, m: Message) -> str:
+    """화면 목록·Slack 카드가 함께 쓰는 거래처 제목."""
+    with with_tenant(who.tenant):
+        found = Message.objects.get(pk=m.pk)
+        return OrderFlow().customer(flows.Card(found, found.draft))
+
+
+def test_the_title_has_no_address_or_phone_until_one_is_chosen(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    a, _ = two_tenants
+    box._load(a)  # 「김영수」 둘(C011·C012)
+    with with_tenant(a.tenant):
+        Customer.objects.filter(code="C012").update(address="청계면 2길")
+    assert a.client.post(a.url(), {"text": "[김영수] [오전 9:00] 상토 10포"}).status_code == 303
+    (m,) = box._messages(a)
+    assert _title(a, m) == "김영수"
+    page = a.client.get(a.url()).content.decode()
+    assert 'aria-label="1번 김영수, ' in page
+
+    assert a.client.post(a.url(f"m/{m.pk}/"), box._form(m, customer="C012")).status_code == 303
+    assert _title(a, m) == "김영수 · 청계면 2길 · 010-0000-1012"
 
 
 def test_a_long_reason_is_cut_to_the_column(two_tenants: tuple[Seat, Seat]) -> None:
