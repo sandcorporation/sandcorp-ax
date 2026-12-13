@@ -10,7 +10,7 @@ from django.db import models, transaction
 from connector import mapping
 from connector.common_model import FIELDS
 from connector.models import ColumnMap
-from orders import parser
+from orders import parser, wordmap
 from orders.models import Customer, Product, VagueWord
 
 
@@ -49,6 +49,11 @@ def current() -> parser.Reference:
     )
 
 
+def _sheet_words(ref: parser.Reference) -> list[tuple[str, str]]:
+    """올린 단가표의 다른 이름 → 단어지도 전체 층(옛 열에도 그대로 쓴다)."""
+    return [(word, p.code) for p in ref.products for word in p.aliases]
+
+
 def _create_customer(c: parser.Customer) -> None:
     Customer.objects.create(
         code=c.code,
@@ -80,6 +85,7 @@ def replace(data: dict[str, Any]) -> parser.Reference:
         VagueWord.objects.create(
             position=i, pattern=v.pattern, candidates=list(v.candidates), why=v.why
         )
+    wordmap.set_sheet(_sheet_words(ref))
     return ref
 
 
@@ -118,5 +124,6 @@ def replace_part(part: str, rows: list[dict[str, Any]]) -> None:
                 pack_per=p.pack.per if p.pack else None,
                 pack_piece=p.pack.piece if p.pack else "",
             )  # fmt: skip
+        wordmap.set_sheet(_sheet_words(ref))
     else:
         raise ValueError(part)

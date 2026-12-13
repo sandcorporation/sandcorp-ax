@@ -1,4 +1,4 @@
-"""주문 흐름의 모델: 확인한 주문 줄, 환산 기억, 기준 자료. 모두 `TenantScoped`.
+"""주문 흐름의 모델: 확인한 주문 줄, 환산 기억, 기준 자료, 단어지도. 모두 `TenantScoped`.
 
 붙여넣기·건·원장·넘길 일·출력 표시는 틀(`intake.models`)에 있다. 정본은 고객사의 엑셀이다.
 """
@@ -122,3 +122,45 @@ class VagueWord(TenantScoped):
 
     def __str__(self) -> str:
         return self.pattern
+
+
+class Word(TenantScoped):
+    """단어지도 한 줄: 적힌 말 → 코드. 찾고 배우는 길은 `orders.wordmap` 하나다.
+
+    `customer` 가 비면 전체가 쓰는 말, 있으면 그 거래처가 쓰는 말이다. 거래처를 부르는 말은
+    층 없이(`customer` 빈 글) 쌓는다. 단위 줄은 `item` 품목에서 말 단위 `word` 하나가
+    `ratio` × 단위 `code`.
+    """
+
+    class Kind(models.TextChoices):
+        CUSTOMER = "customer", "거래처"
+        ITEM = "item", "품목"
+        UNIT = "unit", "단위"
+
+    class Source(models.TextChoices):  # 전체 층에서 앞서는 차례
+        STAFF = "staff", "직원"
+        SHEET = "sheet", "단가표"
+        AI = "ai", "AI"
+
+    id = models.CharField(primary_key=True, max_length=26, default=new_ulid, editable=False)
+    kind = models.CharField(max_length=8, choices=Kind.choices)
+    word = models.CharField(max_length=200)  # 적힌 그대로
+    key = models.CharField(max_length=200)  # 띄어쓰기·대소문자를 접은 말
+    code = models.CharField(max_length=32)
+    customer = models.CharField(max_length=32, blank=True)
+    item = models.CharField(max_length=32, blank=True)  # 단위 줄의 품목
+    ratio = models.FloatField(null=True, blank=True)  # 단위 줄의 배수
+    source = models.CharField(max_length=8, choices=Source.choices)
+    deleted = models.BooleanField(default=False)  # 지운 말 — 단가표·AI 가 되살리지 않는다
+
+    class Meta:
+        constraints = [  # noqa: RUF012 — Django Meta
+            models.UniqueConstraint(
+                fields=["tenant", "kind", "key", "code", "customer", "item", "ratio", "source"],
+                name="orders_word_one",
+                nulls_distinct=False,
+            )
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.word} → {self.code}"
