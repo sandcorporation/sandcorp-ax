@@ -10,7 +10,7 @@
 본문보다 먼저 돌아야 해서 여기에 둔다.
 
 그 앞에, 표시가 바뀐 것을 본 화면은 BroadcastChannel 로 알린다 — Chrome 은 메시지를 받은 보존 화면을 버려, 옛
-화면이 한 프레임도 나가지 않는다. 로그인한 화면은 채널을 열어 두되 받은 것에는 아무것도 하지 않는다(보이는 탭의
+화면이 한 프레임도 나가지 않는다. 로그인한 화면은 채널을 열어 두되 받아도 화면은 건드리지 않는다(보이는 탭의
 고치던 값이 남아야 한다). 아는 표시(localStorage)와 다를 때만 알려, 평소의 뒤로 가기는 그대로 되살아난다.
 채널·저장소가 없는 브라우저에는 가리고 다시 받기만 남는다.
 
@@ -20,7 +20,7 @@
 
 답이 오기 전에 [멈춤]을 누르면(`navigateerror`) 가린 채로 남는다. 본문을 로그아웃 폼만 남긴 화면
 (`#ax-halted`)으로 갈아 끼운 뒤 가림을 푼다 — 옛 업무 화면은 문서에서 없어져 다시 비치지 않는다.{% endcomment %}<style>html[data-ax-veil], html[data-ax-veil] * { visibility: hidden !important }</style>
-<script data-mark="{{ login_mark }}"{% if request.method == "POST" %} data-posted{% endif %}>
+<script data-mark="{{ login_mark }}" data-tenant="{{ tenant.slug }}"{% if request.method == "POST" %} data-posted{% endif %}>
 (() => {
   const { mark, posted } = document.currentScript.dataset;
   const root = document.documentElement;
@@ -37,7 +37,8 @@
   let channel;
   if (window.BroadcastChannel) {
     channel = new BroadcastChannel("ax-login");
-    channel.onmessage = () => {};
+    // ax.js 는 탭에 남겨 둔 고치던 값을 버린다(#422).
+    channel.onmessage = () => dispatchEvent(new Event("ax-login"));
     try {
       if (localStorage.axMark !== mark) {
         localStorage.axMark = mark;
