@@ -1336,19 +1336,63 @@ def order_note(
     return " / ".join(filter(None, [extract_note("\n".join(used)), *rest, *asked]))
 
 
-def keep_dropped(draft: Draft, dropped: Sequence[Line]) -> None:
+def keep_dropped(draft: Draft, dropped: Sequence[Line], ref: Reference | None = None) -> None:
     """사람이 뺀 줄의 원문은 「뺀 줄: …」로 비고 끝에 싣는다 — 어떤 꼴이든 잃지 않는다(#374).
 
     글 줄의 다른 품목이 남으면 뺀 조각만 적는다(줄 전체는 남는 줄의 「받은 품목 글」에 있다).
     """
     kept = {line.line_text for line in draft.lines}
     texts = dict.fromkeys(
-        line.raw if line.line_text in kept else line.line_text or line.raw for line in dropped
+        _without_kept(ref, draft, line) if line.line_text in kept else line.line_text or line.raw
+        for line in dropped
     )
     for text in filter(None, texts):
         moved = f"뺀 줄: {text}"
         if f" / {moved} / " not in f" / {draft.note} / ":
             draft.note = " / ".join(filter(None, [draft.note, moved]))
+
+
+def _without_kept(ref: Reference | None, draft: Draft, dropped: Line) -> str:
+    """뺀 품목과 남는 품목이 한 조각이면 남는 품목의 「이름 수량」만 잘라 낸 나머지(#423).
+
+    남는 품목마다 그 자리가 꼭 하나로 짚이지 않으면 조각 전체를 돌려준다.
+    """
+    raw = dropped.raw
+    mates = [x for x in draft.lines if (x.raw, x.line_text) == (raw, dropped.line_text)]
+    if ref is None or not mates:
+        return raw
+    buyer = ref.customer(draft.customer.code)
+    own = {buyer.name, buyer.base, buyer.contact} if buyer else set()
+    names = {a.word for a in ref.aliases}
+    qtys = find_qtys(raw, ref)
+    cuts: list[tuple[int, int]] = []
+    for line in mates:
+        found = []
+        for q in qtys:
+            if (q.value, q.unit) != (line.qty_raw, line.unit_raw):
+                continue
+            words = list(re.finditer(r"\S+", raw[: q.index]))
+            for i, word in enumerate(words):  # 가장 긴 품목 이름부터
+                if norm(raw[word.start() : q.index]) in names:
+                    # 조각 앞머리의 거래처 이름은 그 줄의 거래처 칸에 있다
+                    lead = all(w[0] in own for w in words[:i])
+                    found.append((0 if lead else word.start(), q.end))
+                    break
+        if len(found) != 1:
+            return raw
+        cuts += found
+    left, done = [], 0
+    for start, end in sorted(cuts):
+        if start < done:
+            return raw
+        left.append(raw[done:start].strip())
+        done = end
+    left.append(raw[done:].strip())
+    rest = list(filter(None, left))
+    # 남은 글을 이어 붙이지 않는다 — 원문 한 덩이일 때만 뺀 품목의 글로 본다
+    if len(rest) == 1 and dropped.item and dropped.item in rest[0]:
+        return rest[0]
+    return raw
 
 
 DATE_GUESSED = "날짜 말이 없어 다음날로 채움"

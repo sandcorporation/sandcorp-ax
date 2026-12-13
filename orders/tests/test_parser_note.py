@@ -159,3 +159,40 @@ def test_a_dropped_line_moves_to_the_note_whole(ref: P.Reference, first: str, li
 def test_a_dropped_piece_of_a_kept_line_is_named_alone() -> None:
     note = _drop(REF, "석회고토 2포, 복합비료 1포", lambda x: x.raw == "복합비료 1포")
     assert note.endswith("뺀 줄: 복합비료 1포")
+
+
+def _drop_item(text: str, item: str) -> str:
+    """품목 낱말이 `item` 인 줄을 빼고 난 비고(#423). 기준 자료를 넘겨 조각을 잘라 낸다."""
+    draft = P.parse(REF, text, today="2026-04-20")
+    dropped = [x for x in draft.lines if x.item.endswith(item)]
+    assert len(dropped) == 1
+    draft.lines = [x for x in draft.lines if x is not dropped[0]]
+    P.keep_dropped(draft, dropped, REF)
+    return draft.note.split("뺀 줄: ", 1)[1]
+
+
+@pytest.mark.parametrize(
+    ("text", "item", "moved"),
+    [
+        ("편옥자 원예용 상토 10포 지우개", "지우개", "지우개"),
+        ("편옥자님 원예용 상토 10포 지우개", "지우개", "지우개"),
+        ("상토 10포 지우개 2개는 경비실에", "지우개", "지우개 2개는 경비실에"),
+        ("석회고토 2포 복합비료 1포", "복합비료", "복합비료 1포"),
+        ("석회고토 2포 복합비료 1포", "석회고토", "석회고토 2포"),
+        # 남는 품목의 글을 확실히 잘라 낼 수 없으면 줄 전체를 남긴다
+        ("상토 10포 지우개", "상토", "상토 10포 지우개"),
+        ("석회고토 3포 비닐 덮어 주세요", "석회고토", "석회고토 3포 비닐 덮어 주세요"),
+        ("경비실에 두고 상토 10포 지우개", "지우개", "경비실에 두고 상토 10포 지우개"),
+    ],
+)
+def test_a_dropped_item_of_a_shared_piece_is_named_without_the_kept_one(
+    text: str, item: str, moved: str
+) -> None:
+    assert _drop_item(text, item) == moved
+
+
+def test_dropping_every_item_of_a_text_line_names_the_whole_line() -> None:
+    draft = P.parse(REF, "석회고토 3포\n상토 10포 지우개", today="2026-04-20")
+    gone, draft.lines = draft.lines[1:], draft.lines[:1]
+    P.keep_dropped(draft, gone, REF)
+    assert draft.note == "뺀 줄: 상토 10포 지우개"
