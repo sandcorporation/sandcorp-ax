@@ -431,3 +431,35 @@ def test_a_spaced_korean_number_is_one_number(who: str, words: str, qty: int) ->
 def test_an_estimate_is_not_a_quantity(words: str) -> None:
     ref = P.reference_from_dict({"products": PRICE_LISTS["agri"], "vague": VAGUE})
     assert [(line.code, line.qty) for line in P.build_lines(ref, f"상토 {words}")] == [("S1", None)]
+
+
+# 길 번호·지번의 번호는 수량이 아니다(#335 리뷰)
+@pytest.mark.parametrize(
+    ("who", "words", "qtys"),
+    [
+        ("office", "복사지 세종대로 110으로 보내주세요", [None]),
+        ("agri", "상토 은행로 37, 2층", [None]),
+        ("office", "복사지 필요합니다 주소 중앙로 12 3층", [None]),
+        ("agri", "상토 청송리 123", [None]),
+        ("agri", "상토 청송리 123-4", [None]),
+        ("agri", "고토 5포 솔내리 산 12", [5]),
+        ("agri", "상토 10포 솔내읍 중앙로 123", [10]),
+        ("agri", "상토 10포 보내주세요 주소는 은행로 37 2층입니다", [10]),
+        ("agri", "석회고토 11포 보내주세요. 주소는 가람면 가람길 12-3 입니다", [11]),
+        ("agri", "상토 10포 고토 5포 은행로12길 37", [10, 5]),
+        ("agri", "상토 10포요\n주소 솔내읍 청송리 123-4", [10]),
+        ("office", "복사지 3박스\n세종대로 110번길 5", [3]),
+        # 길 이름이 아닌 말 뒤의 수는 그대로 수량이다
+        ("agri", "상토 추가로 10", [10]),
+        ("agri", "상토 바로 10", [10]),
+        ("agri", "상토 하우스로 10", [10]),
+        ("agri", "상토로 10", [10]),
+        ("office", "복사지 탕비실로 10", [10]),
+        ("agri", "상토 은행로 10포", [10]),
+    ],
+)
+def test_a_street_or_lot_number_is_not_a_quantity(
+    who: str, words: str, qtys: list[int | None]
+) -> None:
+    ref = P.reference_from_dict({"products": PRICE_LISTS[who], "vague": VAGUE})
+    assert [line.qty for line in P.build_lines(ref, words)] == qtys

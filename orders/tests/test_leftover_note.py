@@ -66,3 +66,10 @@ def test_the_words_of_a_blank_line_are_not_repeated_in_the_note() -> None:
     draft = P.parse(_ref("office"), "볼펜 10EA 지우개", today="2026-12-12")
     assert [line.code for line in draft.lines] == ["B1", None]
     assert draft.note == ""
+
+
+def test_an_address_stays_whole_in_the_note() -> None:
+    text = "석회고토 11포 보내주세요. 주소는 가람면 가람길 12-3 입니다"
+    draft = P.parse(_ref("agri"), text, today="2026-12-12")
+    assert [(line.code, line.qty) for line in draft.lines] == [("G1", 11)]
+    assert "가람면 가람길 12-3" in draft.note

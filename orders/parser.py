@@ -1044,6 +1044,36 @@ def _mask_times(text: str) -> str:
     return _CLOCK_DUE.sub(lambda m: "#" * len(m[0]), _mask_dates(text))
 
 
+# 길 이름·지번. 「추가로」「탕비실로」처럼 때·곳을 가리키는 「…로」는 길이 아니다
+_ADDRESS_NO = re.compile(
+    r"(?<![가-힣\d])(?:(?P<road>[가-힣\d]*[가-힣]{2}(?:(?<!으)로|길))\s?"
+    r"(?:\d+번?길\s?)?\d+(?:-\d+)?"
+    r"|(?P<village>[가-힣]{2,}리)\s?(?:산\s?)?\d+(?:-\d+)?)(?![-\d])"
+)
+_NOT_ROAD = re.compile(
+    r"(?:추가|별도|하우스|창고|농장|회사|학교|교회|센터|마트|가게|번호|주소|종류"
+    r"|[실팀부점관장걸거차]|[번던한말난]대)로$"
+)
+
+
+def _mask_address(ref: Reference | None, text: str, whole: bool = False) -> str:
+    """길 번호·지번의 숫자를 가린다(길이는 그대로). 뒤에 아는 단위가 오면 수량이다.
+    `whole` 이면 주소를 통째로 지운다 — 남은 낱말을 품목으로 보지 않게."""
+
+    def mask(m: re.Match[str]) -> str:
+        word = m["road"] or m["village"]
+        if m["road"] and _NOT_ROAD.search(word):
+            return m[0]
+        if ref and find_aliases(ref, word.removesuffix("로")):  # 「상토로 10」
+            return m[0]
+        after = _after_number(ref, m.string[m.end() :])
+        if after and after.name and after.listed:
+            return m[0]
+        return " " * len(m[0]) if whole else re.sub(r"\d", "#", m[0])
+
+    return _ADDRESS_NO.sub(mask, text)
+
+
 def _digits(
     ref: Reference | None, text: str, start: int, stop: int
 ) -> tuple[Number, _Unit, int] | None:
@@ -1076,6 +1106,7 @@ def find_qtys(text: str, ref: Reference | None = None) -> list[Qty]:
     # 전화번호의 숫자는 수량이 아니다(#229). 길이는 그대로 둔다.
     masked = PHONE.sub(lambda m: "#" * len(m[0]), text)
     masked = _mask_times(_unmark(masked))
+    masked = _mask_address(ref, masked)
     masked = _mask_item_numbers(ref, masked)  # 전화·기한을 먼저 가려야 「뒤의 수」에 안 든다
     units = ref.units if ref else {}
     done = 0  # 앞 수량이 먹은 자리(「1천개」의 천개, 「2x15」의 15)
@@ -2263,7 +2294,7 @@ def _beside(ref: Reference, text: str) -> str:
 
 def _leftover(ref: Reference, text: str) -> tuple[list[str], bool]:
     """`text` 에 남은 품목일 수 있는 낱말과, 품목 말이 아닌 낱말이 섞였는가."""
-    text = _TIME_SAID.sub(" ", _drop_dates(text))
+    text = _TIME_SAID.sub(" ", _drop_dates(_mask_address(ref, text, whole=True)))
     mixed = bool(_SIGNED.search(text) or _ADDRESS.search(text))
     mixed = mixed or bool(RE_CONSULT.search(text) and _ASKING.search(text))
     if asked := _ORDERING.search(text):
