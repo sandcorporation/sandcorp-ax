@@ -22,6 +22,7 @@ from accounts.models import Invite
 from intake import korean, shell
 from intake.money import usd
 from intake.ops import NOT_AI, LimitForm, flow_summary, limit_initial, set_monthly_limit
+from web import logout_notice
 
 # 키트 소셜 콜백은 시작 때 `next` 가 없으면 JSON 을 돌려준다 — 화면 링크는 늘 돌아갈 곳을 준다.
 HOME_LOGIN_URL = f"{settings.LOGIN_URL}?{urlencode({'next': '/'})}"
@@ -30,8 +31,12 @@ HOME_LOGIN_URL = f"{settings.LOGIN_URL}?{urlencode({'next': '/'})}"
 def home(request: HttpRequest) -> HttpResponse:
     user = request.user
     if not isinstance(user, User):
-        anonymous = {"tenants": [], "login_url": HOME_LOGIN_URL}
-        return render(request, "accounts/home.html", anonymous)
+        left = logout_notice.said(request)
+        anonymous = {"tenants": [], "login_url": HOME_LOGIN_URL, "left": left}
+        response = render(request, "accounts/home.html", anonymous)
+        if logout_notice.COOKIE in request.COOKIES:  # 한 번만 말한다
+            response.delete_cookie(logout_notice.COOKIE, samesite="Lax")
+        return response
     joined = members.active_tenants(user)
     invites = members.open_invites(user.email)
     operator = members.is_operator(user)
@@ -52,10 +57,15 @@ def log_out(request: HttpRequest) -> HttpResponse:
     이미 나간 뒤(두 번 누름·다른 탭)에 누르면 첫 화면이다.
 
     인증 서버 주소에는 ID 토큰이 든다 — 응답의 Location 말고는 어디에도 남기지 않는다."""
-    end_session = session.logout(request) if request.user.is_authenticated else None
+    end_session: str | None = None
+    left: logout_notice.Kind = "ended"
+    if request.user.is_authenticated:
+        end_session = session.logout(request)
+        left = "done" if end_session else "app"
     request.session[LOGGED_OUT_KEY] = True
     response = HttpResponseRedirect(end_session or "/", status=303)
     response["Cache-Control"] = "no-store"
+    logout_notice.leave(response, left)
     return response
 
 

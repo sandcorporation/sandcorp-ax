@@ -10,6 +10,7 @@ from django.urls import reverse
 from django.views import csrf as django_csrf
 from django.views import static as django_static
 
+from web import logout_notice
 from web.blocked import login_required_page, wants_page
 
 ROOT = Path(__file__).resolve().parent / "static"
@@ -41,7 +42,9 @@ def csrf_failed(request: HttpRequest, reason: str = "") -> HttpResponse:
     leaving = request.path == reverse("accounts:logout")
     if not request.user.is_authenticated:
         if leaving:  # 이미 나간 사람
-            return HttpResponseRedirect("/", status=303)
+            response = HttpResponseRedirect("/", status=303)
+            logout_notice.leave(response, "ended")
+            return response
         return login_required_page(request, status=403)
     return render(request, "web/stale.html", {"leaving": leaving}, status=403)
 

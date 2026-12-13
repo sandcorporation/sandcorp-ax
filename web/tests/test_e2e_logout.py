@@ -387,6 +387,9 @@ class _AuthServer(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), _AuthHandler)
         self.url = f"http://127.0.0.1:{self.server_address[1]}"
         self.asked: list[dict[str, str]] = []
+        self.answer = threading.Event()
+        """내려 두면 로그아웃 끝점이 답을 미룬다."""
+        self.answer.set()
 
 
 class _AuthHandler(BaseHTTPRequestHandler):
@@ -399,6 +402,7 @@ class _AuthHandler(BaseHTTPRequestHandler):
         if "post_logout_redirect_uri" not in query:
             return self._page(404, "")
         self.server.asked.append(query)
+        self.server.answer.wait(2)
         if "id_token_hint" in query:
             return self._go(query["post_logout_redirect_uri"])
         back = escape(query["post_logout_redirect_uri"])
@@ -452,6 +456,7 @@ def idp(auth_server: _AuthServer, live_server: LiveServer) -> Iterator[FakeOidcI
     )
     issuer.end_session_endpoint = f"{auth_server.url}/oauth/logout"
     auth_server.asked.clear()
+    auth_server.answer.set()
     kit = settings.SANDCORP_KIT
     local = {"ALLOW": [auth_server.url, live_server.url]}  # http 는 여기 적은 출처만
     clear_discovery_cache()
@@ -498,6 +503,7 @@ def test_logout_goes_through_the_auth_server_to_the_first_screen(
     _press_log_out(page)
 
     _first_screen(page, live_server)
+    expect(page.get_by_role("status")).to_have_text("로그아웃했습니다.")
     (asked,) = auth_server.asked
     assert asked["id_token_hint"] and asked["client_id"] == "test-client"
     _back(page)
@@ -553,3 +559,60 @@ def test_back_to_a_screen_posted_after_logout_is_not_a_browser_error(
 
     expect(page.get_by_role("heading", name="로그인이 필요합니다")).to_be_visible()
     _nothing_of_theirs(page)
+
+
+# ── 답이 오기 전의 [멈춤](#417) ─────────────────────────────────────────────────
+
+
+def _stop(page: Page) -> None:
+    """브라우저의 [멈춤]."""
+    page.context.new_cdp_session(page).send("Page.stopLoading")
+
+
+def _halted(page: Page) -> Locator:
+    """빈 화면도 옛 업무 화면도 아니다. 다시 로그아웃하는 단추."""
+    heading = page.get_by_role("heading", name="로그아웃을 마치지 못했습니다")
+    expect(heading).to_be_visible()
+    _nothing_of_theirs(page)
+    return page.get_by_role("button", name="다시 로그아웃")
+
+
+def test_stopping_logout_before_it_arrives_offers_it_again(
+    idp: FakeOidcIssuer, auth_server: _AuthServer, signed_in: Screen, live_server: LiveServer
+) -> None:
+    page = signed_in.page
+    _link(signed_in, idp)
+    held: list[object] = []
+    page.route("**/logout/", lambda route: held.append(route))  # 서버에 닿지 않게 붙잡는다
+    with page.expect_request("**/logout/"):
+        _press_log_out(page)
+
+    _stop(page)
+    again = _halted(page)
+    _shot(page, "stopped")
+    page.unroute("**/logout/")
+    again.click()
+
+    expect(page.get_by_role("button", name="로그아웃 확인")).to_be_visible()
+
+
+def test_stopping_logout_on_the_way_to_the_auth_server_does_not_claim_it_ended_there(
+    idp: FakeOidcIssuer, auth_server: _AuthServer, signed_in: Screen, live_server: LiveServer
+) -> None:
+    page = signed_in.page
+    _link(signed_in, idp)
+    client = Client()
+    _sign_in(client, idp, signed_in.who.user.email)
+    page.context.add_cookies(_cookie(client, live_server.url))  # type: ignore[arg-type]
+    page.goto(signed_in.inbox)
+    auth_server.answer.clear()  # 앱은 로그아웃을 끝냈고 인증 서버의 답이 늦다
+    with page.expect_request(f"{auth_server.url}/oauth/logout**"):
+        _press_log_out(page)
+
+    _stop(page)
+    auth_server.answer.set()
+    _halted(page).click()
+
+    _first_screen(page, live_server)
+    expect(page.get_by_role("status")).to_contain_text("로그인 서버에는 로그인이 남아 있을 수")
+    _shot(page, "ended")

@@ -12,6 +12,7 @@
 <main class="ax-home-in" id="main" aria-labelledby="home-h">
 {% if not request.user.is_authenticated %}
 <div class="ax-wordmark ax-wordmark--ink" aria-hidden="true"><span class="ax-wordmark-mark"></span>AX</div>
+{% if left %}<div class="sc-alert ax-alert" role="status" tabindex="-1" data-focus><span>{{ left }}</span></div>{% endif %}
 <h1 id="home-h" class="ax-home-title">로그인</h1>
 <a class="sc-btn" href="{{ login_url }}">로그인</a>
 {% elif not tenants and not invites and not operator %}

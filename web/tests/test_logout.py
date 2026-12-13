@@ -15,6 +15,7 @@ from urllib.parse import parse_qsl, urlsplit
 import pytest
 from django.conf import settings
 from django.contrib.auth.models import User
+from django.contrib.sessions.models import Session
 from django.template import loader
 from django.test import Client, override_settings
 from sandcorp_kit.audit.models import AuditEvent
@@ -451,3 +452,67 @@ def test_a_posted_screen_without_a_login_can_be_reopened_too(db: None) -> None:
     # 401 답은 브라우저가 저장하지 않아 403 이다.
     assert posted.status_code == 403 and LOGIN_NEEDED in posted.content.decode()
     assert "Cookie" not in posted.get("Vary", "")
+
+
+# ── 로그아웃하고 돌아온 첫 화면(#417) ──────────────────────────────────────────────
+
+LOGGED_OUT = "로그아웃했습니다."
+APP_ONLY = "AX에서 로그아웃했습니다. 로그인 서버에는 로그인이 남아 있을 수 있습니다."
+ENDED = "AX 로그인은 이미 끝나 있었습니다. 로그인 서버에는 로그인이 남아 있을 수 있습니다."
+RETRY_HINT = "끝내려면 로그인한 뒤 다시 로그아웃하세요."
+SAID = re.compile(r'role="status"[^>]*><span>([^<]*)</span>')
+
+
+def _said(client: Client) -> list[str]:
+    return [str(text) for text in SAID.findall(_page(client, "/"))]
+
+
+def test_first_screen_after_the_auth_server_says_logged_out_once(
+    idp: FakeOidcIssuer, db: None
+) -> None:
+    with _returning_to(BACK):
+        client = _logged_in_through_the_auth_server(idp)
+        _log_out(client)
+        assert _said(client) == [LOGGED_OUT]
+    assert _said(client) == []
+
+
+def test_first_screen_does_not_claim_the_auth_server_was_logged_out(db: None) -> None:
+    client = seat("alpha").client
+    client.post("/logout/")
+    assert _said(client) == [APP_ONLY]
+
+
+@pytest.mark.parametrize("configured", [True, False])
+def test_logout_on_a_tab_whose_app_session_ended_says_so(
+    idp: FakeOidcIssuer, db: None, configured: bool
+) -> None:
+    with _returning_to(BACK) if configured else nullcontext():
+        client = _logged_in_through_the_auth_server(idp)
+        Session.objects.all().delete()  # 앱 세션만 만료 — 인증 서버 쪽은 모른다
+        done = client.post("/logout/")
+        assert done["Location"] == "/"
+        assert _said(client) == [f"{ENDED} {RETRY_HINT}" if configured else ENDED]
+
+
+def test_logout_with_a_stale_csrf_value_after_the_login_ended_says_so(db: None) -> None:
+    client = Client(enforce_csrf_checks=True)
+    client.post("/logout/", {"csrfmiddlewaretoken": "x" * 64}, headers=PAGE)
+    assert _said(client) == [ENDED]
+
+
+def test_a_made_up_notice_cookie_shows_nothing(db: None) -> None:
+    client = Client()
+    client.cookies["ax_left"] = "<b>x</b>"
+    assert _said(client) == []
+
+
+def test_blocked_screen_shows_the_status_it_was_answered_with(db: None) -> None:
+    who = seat("alpha")
+    who.client.post("/logout/")
+    for response, status in (
+        (who.client.get(who.url(), headers=PAGE), 401),
+        (who.client.post(who.url(), {"text": PHONED}, headers=PAGE), 403),
+    ):
+        assert response.status_code == status
+        assert f'aria-hidden="true">{status}</span>' in response.content.decode()
