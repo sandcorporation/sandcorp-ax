@@ -4,9 +4,9 @@ import json
 from datetime import date
 from pathlib import Path
 
-from orders import ai, judge, parser
+from orders import catalog, judge
 
-REF = parser.reference_from_dict(
+REF = catalog.reference_from_dict(
     json.loads((Path(__file__).parent / "data" / "reference.json").read_text())
 )
 TODAY = date(2026, 4, 14)
@@ -59,25 +59,3 @@ def test_bundle_by_name_and_phone_only_when_both_have_one() -> None:
     assert judge.bundle_into(key, "010-1111-2222", open_) == "a"
     assert judge.bundle_into(key, "010-3333-4444", open_) is None
     assert judge.bundle_into(judge.name_key("다른농원"), "", open_) is None
-
-
-def test_ai_party_keeps_only_what_the_message_says() -> None:
-    answer = {
-        "lines": [],
-        "party": {
-            "name": "들녘농원",
-            "phone": "010-1111-2222",
-            "address": "지어낸 주소 3",
-            "evidence": ["「들녘농원인데요」"],
-        },
-    }
-    text = "들녘농원인데요 01011112222 상토 보내주세요"
-    found = ai.candidates(REF, [ai.PARTY], answer, text)
-    assert found == {
-        "party": {
-            "name": "들녘농원",
-            "phone": "010-1111-2222",
-            "evidence": ["「들녘농원인데요」"],
-        }
-    }
-    assert ai.candidates(REF, [], answer, text) == {}

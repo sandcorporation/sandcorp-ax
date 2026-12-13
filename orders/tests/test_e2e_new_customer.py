@@ -15,7 +15,11 @@ from intake.models import Message
 from orders.models import OrderLine
 from orders.tests.test_customers import HEAD, _load, _paste, _two
 
-pytestmark = [pytest.mark.e2e, pytest.mark.timeout(3, func_only=True)]
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.timeout(3, func_only=True),
+    pytest.mark.usefixtures("recorded_drafts"),
+]
 
 
 @pytest.fixture

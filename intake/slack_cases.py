@@ -49,7 +49,9 @@ def case_of(message: Message) -> slack_card.Case:
     flow = flows.of(message)
     card = flows.Card(message, message.draft)
     by, at = _decision(message)
-    miss = flow.missing(message) if message.state in Message.OPEN else []
+    open_ = message.state in Message.OPEN
+    miss = [m for m in flow.missing(message) if m["field"] != flows.SCREEN] if open_ else []
+    screen = tuple(flow.screen_marks(message)) if open_ else ()
     return slack_card.Case(
         state=str(message.state),
         customer=flow.customer(card),
@@ -65,6 +67,8 @@ def case_of(message: Message) -> slack_card.Case:
         delivery=flow.delivery(card),
         flow=flow.label,
         subject=flows.mail_subject(message),
+        screen=screen,
+        notices=tuple(f"{a.title} {a.body}" for a in flow.notices(message)) if open_ else (),
     )
 
 

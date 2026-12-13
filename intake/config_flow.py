@@ -16,6 +16,7 @@ from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.http import QueryDict
 from sandcorp_kit.ai import prompts
+from sandcorp_kit.core.principal import Principal
 
 from intake import flows
 from intake.models import FlowDef, Message
@@ -186,7 +187,9 @@ class ConfigFlow(flows.Flow):
         writes = [message.pk] if self.write_sheet or self.replies else []
         return flows.Confirmed(data=values, writes=writes)
 
-    def rework(self, message: Message, post: QueryDict, action: str) -> bool:
+    def rework(
+        self, message: Message, post: QueryDict, action: str, principal: Principal | None = None
+    ) -> bool:
         """보류: 고친 칸을 남긴다(#394). 손대지 않은 AI 후보는 초안에 넣지 않는다."""
         if action != "keep":
             return False

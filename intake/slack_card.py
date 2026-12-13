@@ -23,23 +23,25 @@ from typing import Any, Literal
 
 from django.utils import timezone
 
-Button = Literal["confirm", "hold", "fill", "open", "same", "write"]
+Button = Literal["confirm", "hold", "fill", "screen", "open", "same", "write"]
 Effect = Literal["confirm", "hold", "fill", "already"]
 
 LABELS: dict[str, str] = {
     "confirm": "확인",
     "hold": "넘길 일로 보류",  # 웹 확인함 단추와 같은 말
     "fill": "웹에서 채우기",
+    "screen": "화면에서 확인",
     "open": "웹에서 열기",
     "same": "같음",
     "write": "장부에 쓰기",
 }
-LINK_BUTTONS = ("fill", "open")  # 웹으로 가는 단추(url)
+LINK_BUTTONS = ("fill", "screen", "open")  # 웹으로 가는 단추(url)
 STATES = {"pending": "확인 필요", "held": "보류", "confirmed": "확인됨", "skipped": "버림"}
 NO_CUSTOMER = "거래처 미정"
 NO_DELIVERY = "배송일 미정"
 SHOWN_ITEMS = 3
 FILL_ON_WEB = "웹에서 채우세요"
+CHECK_ON_WEB = "웹에서 확인하세요"
 CASE_PREFIX = "ax"  # 건 카드의 kit 카드 종류 접두사
 
 
@@ -72,6 +74,8 @@ class Case:
     flow: str = ""  # 업무 이름 — 한 채널에 여러 업무 건이 올라온다
     subject: str = ""  # 메일로 받은 건의 메일 제목
     proposal: CustomerPart | None = None  # 거래처 부분(없으면 줄·단추 없음)
+    screen: Sequence[str] = ()  # 화면에서만 확인하는 표시 — 있으면 [확인] 대신 [화면에서 확인]
+    notices: Sequence[str] = ()  # 초안 값에 담기지 않은 것을 알리는 줄
 
     @property
     def special(self) -> bool:
@@ -125,15 +129,17 @@ def _buttons(case: Case) -> tuple[Button, ...]:
     part = case.proposal
     if part is None or part.button is None:
         return own
-    return (part.button, *(tuple(b for b in own if b != "fill") or ("open",)))
+    return (part.button, *(tuple(b for b in own if b not in ("fill", "screen")) or ("open",)))
 
 
 def _case_buttons(case: Case) -> tuple[Button, ...]:
-    first: Button = "fill" if case.missing else "confirm"
+    first: Button = "fill" if case.missing else "screen" if case.screen else "confirm"
+    # 「화면에서 확인」과 「웹에서 열기」는 같은 곳이라 하나만 둔다
+    rest: tuple[Button, ...] = () if first == "screen" else ("open",)
     if case.state == "pending":
-        return (first, "hold", "open")
+        return (first, "hold", *rest)
     if case.state == "held":
-        return (first, "open")
+        return (first, *rest)
     return ()
 
 
@@ -175,6 +181,8 @@ def _card(case: Case, status: str, buttons: tuple[Button, ...]) -> Shape:
         *kind,
         *items,
         *delivery,
+        *([escape("표시: " + " · ".join(case.screen))] if case.screen else []),
+        *(escape(n) for n in case.notices),
         *_customer(case.proposal),
         shown,
         f"받은 시각 {_time(case.received_at)}",
@@ -205,8 +213,8 @@ def press(case: Case, button: Button, *, by: str, at: datetime) -> Step:
     if case.state in ("confirmed", "skipped") or (case.state, button) == ("held", "hold"):
         return Step("already", "", already_card(case))
     if button == "confirm":
-        if case.missing:
-            return Step("fill", FILL_ON_WEB, case_card(case))
+        if case.missing or case.screen:
+            return Step("fill", FILL_ON_WEB if case.missing else CHECK_ON_WEB, case_card(case))
         return Step("confirm", "", case_card(replace(case, state="confirmed", by=by, at=at)))
     if button == "hold":
         return Step("hold", "", case_card(replace(case, state="held", by=by, at=at)))

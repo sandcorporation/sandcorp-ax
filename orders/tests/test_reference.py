@@ -3,13 +3,15 @@
 import json
 from pathlib import Path
 
-from django.core.management import call_command
+import pytest
+from django.core.management import CommandError, call_command
+from sandcorp_kit.ai.providers import FakeProvider
 from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat
-from intake.models import Paste
-from orders import reference, services
+from orders import evaluation, reference
 from orders.models import Product
+from orders.tests.test_intake_read import SUN, _fresh, _post, _sun_case, _two_lines, _work
 
 DATA = Path(__file__).parent / "data" / "reference.json"
 
@@ -29,12 +31,24 @@ def test_load_command_fills_only_that_tenant(two_tenants: tuple[Seat, Seat]) -> 
 
 
 def test_drafts_use_own_tenant_reference(two_tenants: tuple[Seat, Seat]) -> None:
+    """같은 글·같은 AI 답이어도 거래처·품목 코드는 그 테넌트 자료에 있는 것만 남는다."""
     a, b = two_tenants
     call_command("load_reference", a.tenant.slug, str(DATA))
-    text = "[선우길] [오전 5:50] 상토 삼십포\n[반영순] [오전 7:02] 진딧물약 세병 오늘 꼭"
+    found = []
+    for seat in (a, b):
+        fake = FakeProvider().script(_sun_case(), _two_lines())
+        m = _post(seat, fake, SUN)
+        _work(fake)
+        _work(fake)
+        draft = _fresh(seat, m).draft
+        found.append((draft["customer"]["code"], [x["code"] for x in draft["lines"]]))
+    assert found == [("C007", ["F01", "F02"]), (None, [None, None])]
+
+
+def test_load_command_refuses_words_outside_the_demo(two_tenants: tuple[Seat, Seat]) -> None:
+    a, _ = two_tenants
+    call_command("load_reference", a.tenant.slug, str(DATA))
+    with pytest.raises(CommandError, match="시연 테넌트"):
+        call_command("load_reference", a.tenant.slug, str(evaluation.REFERENCE))
     with with_tenant(a.tenant):
-        ours = services.drafts(Paste.objects.create(text=text))
-    with with_tenant(b.tenant):
-        theirs = services.drafts(Paste.objects.create(text=text))
-    assert [(d.customer.code, d.lines[0].code) for d in ours] == [("C007", "M05"), ("C010", "P02")]
-    assert [(d.customer.code, [x.code for x in d.lines]) for d in theirs] == [(None, [None])] * 2
+        assert Product.objects.count() == len(json.loads(DATA.read_text())["products"])

@@ -271,6 +271,8 @@ def _nav(
             )
         if flow.directory:
             own.append(NavItem("directory", flow.directory.label, url(flow.directory.url)))
+        if flow.words and can(request, "flow.manage"):
+            own.append(NavItem("words", flow.words.label, url(flow.words.url)))
         if own:
             groups.append(NavGroup(flow.label, own))
     admin = []

@@ -11,7 +11,11 @@ from orders.tests.test_customers import HEAD, _card, _load, _paste
 from orders.tests.test_e2e_stale_card import _open
 from orders.tests.test_stale_card import _press
 
-pytestmark = [pytest.mark.e2e, pytest.mark.timeout(3, func_only=True)]
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.timeout(3, func_only=True),
+    pytest.mark.usefixtures("recorded_drafts"),
+]
 
 WIDTHS = "(t) => [t.scrollWidth, t.parentElement.clientWidth]"
 

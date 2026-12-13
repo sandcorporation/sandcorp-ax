@@ -12,7 +12,11 @@ from orders.tests.test_e2e_inbox import BATCH, _login, staff
 
 __all__ = ["staff"]
 
-pytestmark = [pytest.mark.e2e, pytest.mark.timeout(3, func_only=True)]
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.timeout(3, func_only=True),
+    pytest.mark.usefixtures("recorded_drafts"),
+]
 
 
 def _box(target: Locator) -> tuple[float, float, float, float]:

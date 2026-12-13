@@ -20,7 +20,7 @@ from axhelper.excel import col_index
 from connector import mapping, snapshots, writes
 from connector.common_model import FIELDS
 from connector.models import ColumnMap
-from orders import flow, parser, services
+from orders import flow, ledger, services
 from orders.models import OrderLine
 
 Cell = str | int | float | date | None
@@ -47,7 +47,7 @@ def _lines(ids: Sequence[str], priced: Mapping[str, int]) -> list[tuple[dict[str
             changed["price"] = priced[ref]
         values = {**(copy or {}), **changed, "id": ref}
         entered = copy is not None or ref in done or ref not in waiting
-        cancelled = values.get("status") == parser.CANCELLED
+        cancelled = values.get("status") == ledger.CANCELLED
         if cancelled and not entered:
             continue
         out.append((values, CANCELLED if cancelled else CHANGED if entered else NEW))

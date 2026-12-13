@@ -17,12 +17,12 @@ from connector.testing import bind_all
 from intake.models import Message
 from intake.tests.test_ledger_upload import URL, send, xlsx
 from orders import reference, services
-from orders.parser import LINK_MANUAL
+from orders.ledger import LINK_MANUAL
 
 if TYPE_CHECKING:
     from django.test.client import _MonkeyPatchedWSGIResponse
 
-pytestmark = pytest.mark.django_db(transaction=True)
+pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.usefixtures("recorded_drafts")]
 
 # 탭 → (종류, 코드 열, {열 글자: 앱 칸})
 Choices = dict[str, tuple[str, str, dict[str, str]]]

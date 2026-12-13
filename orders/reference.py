@@ -1,4 +1,4 @@
-"""테넌트 기준 자료 ↔ 해석기 `Reference`."""
+"""테넌트 기준 자료 ↔ `orders.catalog.Reference`."""
 
 from __future__ import annotations
 
@@ -10,18 +10,20 @@ from django.db import models, transaction
 from connector import mapping
 from connector.common_model import FIELDS
 from connector.models import ColumnMap
-from orders import parser
-from orders.models import Customer, Product, VagueWord
+from orders import catalog, suggest, wordmap
+from orders.catalog import Reference, reference_from_dict
+from orders.draft import key_of
+from orders.models import Customer, Product, VagueWord, Word
 
 
-def current() -> parser.Reference:
+def current() -> Reference:
     """문맥 테넌트의 기준 자료. 거래처 추가 칸의 역할은 장부 맞춤에서 온다."""
     roles = mapping.customer_roles()
-    return parser.Reference(
+    return Reference(
         twin_key=roles.get(ColumnMap.Role.TWIN, ""),
         owner_key=roles.get(ColumnMap.Role.OWNER, ""),
         customers=tuple(
-            parser.Customer(
+            catalog.Customer(
                 code=c.code,
                 name=c.name,
                 contact=c.contact,
@@ -32,24 +34,29 @@ def current() -> parser.Reference:
             for c in Customer.objects.all()
         ),
         products=tuple(
-            parser.Product(
+            catalog.Product(
                 code=p.code,
                 name=p.name,
                 spec=p.spec,
                 unit=p.unit,
                 price=p.price,
                 aliases=tuple(p.aliases),
-                pack=parser.Pack(p.pack_per, p.pack_piece) if p.pack_per else None,
+                pack=catalog.Pack(p.pack_per, p.pack_piece) if p.pack_per else None,
             )
             for p in Product.objects.all()
         ),
         vague=tuple(
-            parser.Vague(v.pattern, tuple(v.candidates), v.why) for v in VagueWord.objects.all()
+            catalog.Vague(v.pattern, tuple(v.candidates), v.why) for v in VagueWord.objects.all()
         ),
     )
 
 
-def _create_customer(c: parser.Customer) -> None:
+def _sheet_words(ref: Reference) -> list[tuple[str, str]]:
+    """올린 단가표의 다른 이름 → 단어지도 전체 층(옛 열에도 그대로 쓴다)."""
+    return [(word, p.code) for p in ref.products for word in p.aliases]
+
+
+def _create_customer(c: catalog.Customer) -> None:
     Customer.objects.create(
         code=c.code,
         name=c.name,
@@ -60,10 +67,28 @@ def _create_customer(c: parser.Customer) -> None:
     )
 
 
+def _create_word(row: Mapping[str, Any]) -> None:
+    """`{kind, word, code, customer?, item?, ratio?, source?}` — 출처가 없으면 직원이 올린 말."""
+    Word.objects.create(
+        kind=row["kind"],
+        word=row["word"],
+        key=key_of(row["word"]),
+        code=row["code"],
+        customer=row.get("customer", ""),
+        item=row.get("item", ""),
+        ratio=row.get("ratio"),
+        source=row.get("source", Word.Source.STAFF),
+    )
+
+
 @transaction.atomic
-def replace(data: dict[str, Any]) -> parser.Reference:
-    """문맥 테넌트의 기준 자료를 JSON 꼴 자료로 통째로 바꾼다."""
-    ref = parser.reference_from_dict(data)
+def replace(data: dict[str, Any]) -> Reference:
+    """문맥 테넌트의 기준 자료를 JSON 꼴 자료로 통째로 바꾼다.
+
+    `words` 칸이 있으면 단어지도도 그것(과 단가표의 다른 이름)으로 통째로 바꾸고, 없으면 쌓인
+    말을 그대로 둔다.
+    """
+    ref = reference_from_dict(data)
     Customer.objects.all().delete()
     Product.objects.all().delete()
     VagueWord.objects.all().delete()
@@ -80,6 +105,11 @@ def replace(data: dict[str, Any]) -> parser.Reference:
         VagueWord.objects.create(
             position=i, pattern=v.pattern, candidates=list(v.candidates), why=v.why
         )
+    if "words" in data:
+        Word.objects.all().delete()
+        for row in data["words"]:
+            _create_word(row)
+    wordmap.set_sheet(_sheet_words(ref))
     return ref
 
 
@@ -103,13 +133,18 @@ def row_problem(part: str, key: str, values: Mapping[str, Any]) -> str:
 
 @transaction.atomic
 def replace_part(part: str, rows: list[dict[str, Any]]) -> None:
-    """거래처(`customers`)나 품목(`products`) 한쪽만 바꾼다 — 도우미가 읽은 사본에서."""
-    ref = parser.reference_from_dict({part: rows})
+    """거래처(`customers`)나 품목(`products`) 한쪽만 바꾼다 — 도우미가 읽은 사본에서.
+
+    전에 없던 코드는 부르는 말 제안 일감을 남긴다(`orders.suggest`)."""
+    ref = reference_from_dict({part: rows})
     if part == "customers":
+        known = set(Customer.objects.values_list("code", flat=True))
         Customer.objects.all().delete()
         for c in ref.customers:
             _create_customer(c)
+        suggest.queue(Word.Kind.CUSTOMER, [c.code for c in ref.customers if c.code not in known])
     elif part == "products":
+        known = set(Product.objects.values_list("code", flat=True))
         Product.objects.all().delete()
         for p in ref.products:
             Product.objects.create(
@@ -118,5 +153,7 @@ def replace_part(part: str, rows: list[dict[str, Any]]) -> None:
                 pack_per=p.pack.per if p.pack else None,
                 pack_piece=p.pack.piece if p.pack else "",
             )  # fmt: skip
+        wordmap.set_sheet(_sheet_words(ref))
+        suggest.queue(Word.Kind.ITEM, [x.code for x in ref.products if x.code not in known])
     else:
         raise ValueError(part)

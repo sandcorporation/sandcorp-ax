@@ -7,10 +7,13 @@
 - 시험은 바깥 네트워크에 나가지 않는다.
 """
 
+import json
 import os
+import re
 import resource
 import time
 from collections.abc import Generator
+from datetime import date, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -312,3 +315,58 @@ class HeldScript:
 @pytest.fixture
 def slow_js(page: Page) -> HeldScript:
     return HeldScript(page)
+
+
+RECORDED_DRAFTS = Path(__file__).parent / "orders/tests/data/drafts.json"
+_DATES = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _moved(draft: dict[str, Any], by: timedelta) -> dict[str, Any]:
+    """녹화한 날에서 붙여넣은 날까지 날짜를 민다."""
+    if not by:
+        return draft
+
+    def move(value: str) -> str:
+        return _DATES.sub(lambda m: (date.fromisoformat(m[0]) + by).isoformat(), value)
+
+    out = {**draft, "date": move(draft["date"]), "delivery_date": move(draft["delivery_date"])}
+    if asks := draft.get("asks"):
+        out["asks"] = [{**a, "options": [move(x) for x in a["options"]]} for a in asks]
+    return out
+
+
+@pytest.fixture
+def recorded_drafts(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
+    """붙여넣은 글이 녹화한 초안이 된다 — 읽기가 아니라 화면·확인 길을 보는 시험만.
+
+    녹화본은 새 초안 꼴이고, 옛 초안만 갖는 물음·알림을 보는 것은 저장된 옛 꼴(`questions` 칸 없음)
+    그대로다. 없는 글은 실패한다 — 새 글을 보는 시험은 초안을 만들어 심는다(`test_card_draft`).
+    """
+    from intake.flows import Flow
+    from orders import draft as drafting
+    from orders import ledger, reference, services, units
+    from orders.flow import OrderFlow
+
+    recorded = json.loads(RECORDED_DRAFTS.read_text())
+    mine = recorded["by_test"].get(request.module.__name__, {})
+
+    def drafts(self: OrderFlow, text: str, today: str) -> list[tuple[str, dict[str, Any]]]:
+        text = text.replace("\r\n", "\n")  # 화면의 입력칸은 CRLF 로 보낸다
+        entry = mine.get(text) or recorded["drafts"].get(text)
+        assert entry, f"녹화한 초안이 없는 글: {text!r}"
+        by = date.fromisoformat(today) - date.fromisoformat(entry["day"])
+        ref, rows, memory = reference.current(), services.draft_ledger(), services.unit_memory()
+        out = []
+        for original, saved in entry["drafts"]:
+            draft = drafting.draft_from_dict(_moved(saved, by))
+            draft.unit_memory = memory
+            units.apply_memory(ref, draft)
+            if draft.ref_past:
+                draft.past_orders = ledger.past_orders(ref, draft, rows)
+            ledger.refresh_links(ref, draft, rows)
+            out.append((original, drafting.draft_to_dict(draft)))
+        return out
+
+    monkeypatch.setattr(OrderFlow, "drafts", drafts)
+    monkeypatch.setattr(OrderFlow, "queue_read", Flow.queue_read)
+    monkeypatch.setattr(OrderFlow, "reading_state", "")

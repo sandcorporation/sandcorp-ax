@@ -16,8 +16,10 @@ from connector import mapping
 from connector.models import ColumnMap, Snapshot
 from intake import flows, shell
 from intake.models import Handoff, Message
-from orders import customers, parser, reference, services
+from orders import customers, reference, services
+from orders.catalog import md, norm
 from orders.flow import qty_text
+from orders.ledger import row_item_label
 from orders.models import Customer
 
 PAGE_SIZE = 100
@@ -46,7 +48,7 @@ def search(query: str) -> QuerySet[Customer]:
     found = Customer.objects.order_by("code")
     if not query:
         return found
-    key = parser.norm(query)
+    key = norm(query)
     match = Q(name_key__contains=key) | Q(contact_key__contains=key) | Q(code__istartswith=query)
     digits = re.sub(r"[^0-9]", "", query)
     if len(digits) >= PHONE_DIGITS:
@@ -103,7 +105,7 @@ def _customer_copy() -> Snapshot | None:
 def _day(value: str) -> str:
     """「4/14」. 빈칸은 「—」, 장부에 날짜 아닌 글이 있으면 그 글."""
     try:
-        return parser.md(value) or "—"
+        return md(value) or "—"
     except ValueError:
         return value
 
@@ -116,7 +118,7 @@ def recent_orders(code: str) -> list[dict[str, str]]:
         {
             "received": _day(r.received_at),
             "qty": f"{qty_text(r.qty)}{r.unit}",
-            "item": parser.row_item_label(ref, r),  # 원문 줄 전체가 아니라 품목 이름
+            "item": row_item_label(ref, r),  # 원문 줄 전체가 아니라 품목 이름
             "delivery": _day(r.delivery_date),
             "round": r.seq or "—",
         }

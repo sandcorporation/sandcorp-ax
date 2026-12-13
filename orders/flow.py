@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Any
@@ -15,14 +15,29 @@ from django.contrib.auth.base_user import AbstractBaseUser
 from django.http import HttpRequest, QueryDict
 from django.utils import timezone
 from sandcorp_kit.core.clock import now
+from sandcorp_kit.core.principal import Principal
 
 from axhelper.loop import norm
 from connector import snapshots, writes
 from connector.cells import uncomma
 from connector.models import Job
 from intake import flows, shell
-from intake.models import Message
-from orders import ai, customers, dispatch, ledger_writes, parser, reference, services
+from intake.models import Message, Paste
+from orders import (
+    confirming,
+    customers,
+    dispatch,
+    intake_read,
+    ledger_writes,
+    reference,
+    reread,
+    services,
+)
+from orders import draft as drafting
+from orders.catalog import Reference, customer_label, md, short_customer_label
+from orders.check import loose_lines
+from orders.draft import KIND_LABEL, MAYBE_ITEM, CustomerPick, Draft, Link, Number, number
+from orders.ledger import LINK_MANUAL, Row, needs_price, refresh_links, suspect_duplicates
 from orders.models import Customer, OrderLine
 from proposals.models import CustomerProposal, ProposalMessage
 from proposals.services import WRITE_SCOPE
@@ -43,16 +58,16 @@ class Answer:
     round: str
 
 
-def _number(raw: str) -> parser.Number | None:
+def _number(raw: str) -> Number | None:
     """수량 칸 글 → 수. 비었거나 수가 아니거나 장부에 담기지 않으면 빈 수량(#397)."""
     text = raw.strip()
     if not text:
         return None
-    value = parser.number(uncomma(text))  # 못 읽는 글은 NaN
-    return value if abs(value) < parser.QTY_LIMIT else None  # NaN 은 어떤 비교도 거짓이다
+    value = number(uncomma(text))  # 못 읽는 글은 NaN
+    return value if abs(value) < confirming.QTY_LIMIT else None  # NaN 은 어떤 비교도 거짓이다
 
 
-MAX_LINES = 20
+MAX_LINES = 500  # 폼이 보낸 줄 수의 상한. 읽은 품목 줄은 모두 저장한다(#442)
 
 
 def edits(post: QueryDict) -> services.Edits:
@@ -65,7 +80,7 @@ def edits(post: QueryDict) -> services.Edits:
     gone = {int(v) for v in post.getlist("gone") if v.isdecimal()}
     gone |= {at[i] for i in range(count) if post.get(f"drop-{i}")}
     return services.Edits(
-        kind=kind if kind in parser.KIND_LABEL else "other",  # type: ignore[arg-type]
+        kind=kind if kind in KIND_LABEL else "other",  # type: ignore[arg-type]
         customer=post.get("customer_other") or post.get("customer") or None,
         lines=[
             services.LineEdit(
@@ -127,7 +142,7 @@ def with_pick(change: services.Edits, post: QueryDict) -> tuple[services.Edits, 
         picked.add(change.customer)
     ref = reference.current()
     if len(picked) > 1:
-        names = " / ".join(parser.customer_label(ref, ref.customer(c)) or c for c in sorted(picked))
+        names = " / ".join(customer_label(ref, ref.customer(c)) or c for c in sorted(picked))
         return change, f"거래처가 서로 다름: {names}"
     (code,) = picked
     if not ref.customer(code):
@@ -136,7 +151,7 @@ def with_pick(change: services.Edits, post: QueryDict) -> tuple[services.Edits, 
 
 
 def _md(ymd: str) -> str:
-    return parser.md(ymd) if ymd else "—"
+    return md(ymd) if ymd else "—"
 
 
 def cells(line: OrderLine) -> dict[str, Any]:
@@ -231,12 +246,12 @@ def _ai_items(card: flows.Card) -> dict[int, list[str]]:
     }
 
 
-def _draft(card: flows.Card) -> parser.Draft:
+def _draft(card: flows.Card) -> Draft:
     d = card.draft
-    return d if isinstance(d, parser.Draft) else parser.draft_from_dict(d)
+    return d if not isinstance(d, Mapping) else drafting.draft_from_dict(d)
 
 
-def qty_text(qty: parser.Number) -> str:
+def qty_text(qty: Number) -> str:
     return f"{qty:g}" if isinstance(qty, float) else str(qty)
 
 
@@ -252,14 +267,14 @@ class LinkPicker:
     """
 
     shown: bool
-    links: list[tuple[str, parser.Link]]
+    links: list[tuple[str, Link]]
     pool: list[str]
     selected: list[str]
     note: str  # 보이는 후보 위의 알림(말한 품목과 맞는 주문이 없음 등)
     empty: str  # 보이는 후보가 없을 때
 
     @property
-    def rows(self) -> list[tuple[str, parser.Link, bool]]:
+    def rows(self) -> list[tuple[str, Link, bool]]:
         """(거래처 코드, 후보, 지금 보임)."""
         return [(code, link, code in self.pool) for code, link in self.links]
 
@@ -272,40 +287,40 @@ class LinkIndex:
     """확인할 건 한 번 그리는 동안의 장부: 거래처별로 한 번 묶고, 같은 (거래처, 처리, 말한 품목)
     후보는 초안이 몇이든 한 번만 만든다."""
 
-    def __init__(self, ref: parser.Reference, rows: Sequence[parser.Row]) -> None:
+    def __init__(self, ref: Reference, rows: Sequence[Row]) -> None:
         self.ref = ref
-        self.by_code: dict[str, list[parser.Row]] = {}
+        self.by_code: dict[str, list[Row]] = {}
         for r in rows:
             for code in [r.customer_code] if r.customer_code else r.customer_cands:
                 self.by_code.setdefault(code, []).append(r)
-        self._probes: dict[tuple[str, str, tuple[str, ...]], tuple[list[parser.Link], str]] = {}
+        self._probes: dict[tuple[str, str, tuple[str, ...]], tuple[list[Link], str]] = {}
 
-    def probe(self, draft: parser.Draft, code: str, kind: str) -> tuple[list[parser.Link], str]:
+    def probe(self, draft: Draft, code: str, kind: str) -> tuple[list[Link], str]:
         key = (code, kind, tuple(draft.mentioned_codes))
         if key not in self._probes:
             one = replace(
                 draft,
                 kind=kind,  # type: ignore[arg-type]
-                customer=parser.CustomerPick(code),
+                customer=CustomerPick(code),
                 selected_links=[],
                 links=[],
             )
-            probe = parser.refresh_links(self.ref, one, self.by_code.get(code, []))
+            probe = refresh_links(self.ref, one, self.by_code.get(code, []))
             self._probes[key] = (probe.links, probe.link_note)
         return self._probes[key]
 
 
-def _link_picker(index: LinkIndex, draft: parser.Draft, options: list[str]) -> LinkPicker:
+def _link_picker(index: LinkIndex, draft: Draft, options: list[str]) -> LinkPicker:
     shown = draft.kind in LINK_KINDS
     kind = draft.kind if shown else "change"
     pool = [draft.customer.code] if draft.customer.code else list(options)
     codes = dict.fromkeys([*pool, *index.by_code])
-    links: list[tuple[str, parser.Link]] = []
+    links: list[tuple[str, Link]] = []
     note = ""
     for code in codes:
         found, link_note = index.probe(draft, code, kind)
         links += [(code, link) for link in found]
-        if code in pool and link_note and (found or link_note == parser.LINK_MANUAL):
+        if code in pool and link_note and (found or link_note == LINK_MANUAL):
             note = link_note
     empty = "이 거래처의 장부 주문이 없음" if kind == "inquiry" else "연결할 미출고 주문이 없음"
     selected = draft.selected_links if shown else []
@@ -316,7 +331,7 @@ class OrderFlow(flows.Flow):
     key = "orders"
     label = "주문"
     icon = "order"
-    kinds = parser.KIND_LABEL
+    kinds = KIND_LABEL
     fields = (
         flows.Field("customer", "거래처"),
         flows.Field("item", "품목"),
@@ -331,6 +346,7 @@ class OrderFlow(flows.Flow):
     output = flows.Slot("orders:dispatch", "배차표")
     review = flows.Slot("orders:prices", "단가 확인 필요")
     directory = flows.Slot("orders:customers", "거래처")
+    words = flows.Slot("orders:words", "단어지도")
     extra_writes = flows.Slot("orders:customer_writes", "거래처")
     extra_writes_scope = WRITE_SCOPE
     card_actions_template = "orders/_card_actions.html"
@@ -339,8 +355,23 @@ class OrderFlow(flows.Flow):
     write_label = "주문장부"
     exports = True
 
+    reading_state = Message.Reading.CASE
+
     def drafts(self, text: str, today: str) -> list[tuple[str, dict[str, Any]]]:
-        return [(d.original, parser.draft_to_dict(d)) for d in services.parse(text, today)]
+        """글은 여기서 읽지 않는다 — 원문 전체를 담은 빈 건 하나. 읽기는 일감이 한다."""
+        blank = drafting.Draft(original=text, text=text, date=today)
+        return [(text, drafting.draft_to_dict(blank))]
+
+    def queue_read(self, paste: Paste, principal: Principal) -> bool:
+        intake_read.queue(paste, principal)
+        return True
+
+    def loose(self, paste: Paste) -> list[str]:
+        messages = list(paste.messages.all())
+        if any(m.reading in Message.BUSY for m in messages):
+            return []
+        drafts = [drafting.draft_from_dict(m.draft) for m in messages if m.draft.get("span")]
+        return [u.text for u in loose_lines(paste.text, drafts)] if drafts else []
 
     def page_context(self) -> dict[str, Any]:
         return {"ref": reference.current()}
@@ -358,8 +389,15 @@ class OrderFlow(flows.Flow):
                 card = failed
             else:
                 card = flows.Card(message, services.current_draft(message, ref, rows))
-            draft: parser.Draft = card.draft
+            draft: Draft = card.draft
             card.extra["ref"] = ref
+            # 읽은 건은 거래처를 고르면 화면이 바로 다시 읽기로 보낸다
+            card.extra["reread"] = bool(
+                services.fresh(draft)
+                and message.read_from
+                and message.reading == Message.Reading.DONE
+                and draft.kind != "other"
+            )
             if panel := panels.get(message.pk):
                 card.extra["customer"] = panel
                 card.extra["panel"] = "orders/_customer.html"
@@ -373,7 +411,7 @@ class OrderFlow(flows.Flow):
             card.extra["customer_options"] = list(dict.fromkeys(options))
             card.extra["picker"] = _link_picker(index, draft, card.extra["customer_options"])
             card.extra["duplicates"] = {
-                d.line: d.rows for d in parser.suspect_duplicates(ref, draft, rows, _ai_items(card))
+                d.line: d.rows for d in suspect_duplicates(ref, draft, rows, _ai_items(card))
             }
             card.extra["resent"] = message.pk in resent
             if draft.kind == "inquiry":
@@ -412,12 +450,15 @@ class OrderFlow(flows.Flow):
         return card
 
     def confirm(self, message: Message, post: QueryDict, by: AbstractBaseUser) -> flows.Confirmed:
+        # 새 초안은 화면에 그린 판을 실어 와야 한다 — 표시를 못 본 확인은 새 내용을 보인다
+        if "questions" in message.draft and not post.get("draft-version"):
+            raise flows.Stale
         change, why = with_pick(card_edits(message, post), post)
         if why:
             raise flows.Missing([{"field": "customer", "msg": "거래처"}])
         try:
             return services.confirm(message, change, by, pending=_pending(message))
-        except parser.MissingFields as e:
+        except confirming.MissingFields as e:
             raise flows.Missing([{"field": m["field"], "msg": m["msg"]} for m in e.missing]) from e
 
     def confirm_form(self, message: Message) -> QueryDict:
@@ -437,6 +478,9 @@ class OrderFlow(flows.Flow):
         for ask in draft.asks or ():
             if ask.answer:
                 form[f"ask-{ask.kind}"] = ask.answer
+        new = services.fresh(draft)
+        if new and not drafting.screen_marks(new):
+            form["draft-version"] = flows.version(message)
         for i, line in enumerate(draft.lines):
             form[f"code-{i}"] = line.code or ""
             form[f"qty-{i}"] = "" if line.qty is None else qty_text(line.qty)
@@ -453,19 +497,38 @@ class OrderFlow(flows.Flow):
             services.current_draft(message), edits(self.confirm_form(message))
         )
         ref, draft = services.with_pending(reference.current(), draft, _pending(message))
-        found = parser.validate(ref, draft, services.draft_ledger())
+        found = confirming.validate(ref, draft, services.draft_ledger())
         miss = [{"field": m["field"], "msg": m["msg"]} for m in found]
         if draft.kind in ("order", "change"):
             miss += [
-                {"field": "lines", "msg": w}
-                for w in draft.warnings
-                if w.startswith(parser.MAYBE_ITEM)
+                {"field": "lines", "msg": w} for w in draft.warnings if w.startswith(MAYBE_ITEM)
             ]
+        if self.screen_marks(message):
+            miss.append({"field": flows.SCREEN, "msg": "화면에서 확인"})
         panel = customers.panels([message.pk]).get(message.pk)
         picked = panel and panel.held(message.draft.get("picks") or {})
         if picked and not any(m["field"] == "customer" for m in miss):
             miss.append({"field": "customer", "msg": "고른 거래처 확인 전"})
         return miss
+
+    def notices(self, message: Message) -> list[flows.Alert]:
+        draft = services.fresh(drafting.draft_from_dict(message.draft or {}))
+        if draft is None:
+            return []
+        said = (
+            ("photo", "사진이 있습니다.", "사진은 읽지 않았습니다"),
+            ("more", "추가 주문이 있다고 합니다.", "이 건에는 들어 있지 않습니다"),
+        )
+        out = []
+        for name, title, body in said:
+            if getattr(draft, name):
+                quotes = [f"「{s.quote}」" for s in draft.evidence.get(name, []) if s.quote]
+                out.append(flows.Alert(title, " ".join([*quotes, body]), "warning"))
+        return out
+
+    def screen_marks(self, message: Message) -> list[str]:
+        new = services.fresh(drafting.draft_from_dict(message.draft))
+        return drafting.screen_marks(new) if new else []
 
     def headline(self, message: Message) -> str:
         """「보낸 사람 · 본문」 — 원문의 날짜 줄·[이름] [시각] 머리는 뺀다."""
@@ -474,15 +537,30 @@ class OrderFlow(flows.Flow):
         sender = str(draft.get("sender") or "")
         return f"{sender} · {body}" if sender else body
 
-    def rework(self, message: Message, post: QueryDict, action: str) -> bool:
+    def rework(
+        self, message: Message, post: QueryDict, action: str, principal: Principal | None = None
+    ) -> bool:
         """지금 고친 값(뺀 줄 포함)을 초안에 남긴다. 「줄 더하기」(`add_line`)면
-        빈 줄 하나를 더하고, 거래처 단추(`keep`)는 남기기만 한다."""
-        if action not in ("add_line", "keep"):
+        빈 줄 하나를 더하고, 거래처 단추(`keep`)는 남기기만 한다. 거래처를 고른 것(`reread`,
+        `add_line` 때 바뀐 거래처도)은 남긴 뒤 그 거래처로 품목을 다시 읽는다."""
+        if action not in ("add_line", "keep", "reread"):
             return False
         change = card_edits(message, post)
-        draft = services.apply_edits(services.current_draft(message), change)
+        current = services.current_draft(message)
+        before = current.customer.code
+        draft = services.apply_edits(current, change)
         if action == "add_line" and len(draft.lines) < MAX_LINES:
-            draft.lines.append(parser.Line())
+            line = drafting.Line()
+            if services.fresh(draft):
+                line.fixed = ["added"]
+            draft.lines.append(line)
+        again: tuple[str, ...] = ()
+        new = services.fresh(draft)
+        # `keep` 뒤에는 거래처 맞추기(`customers.release`)가 잇는다
+        if action != "keep" and new and new.customer.code != before:
+            reread.forget(new, before)
+            if principal:
+                again = intake_read.queue_again(message, new, principal)
         hints = message.ai.get("lines") if isinstance(message.ai, dict) else None
         if (
             isinstance(hints, dict) and change.lines_posted
@@ -497,10 +575,10 @@ class OrderFlow(flows.Flow):
             else:
                 message.ai.pop("lines")
         # 패널에서 고르던 곳은 건의 거래처로 삼지 않고 다시 그릴 값으로만 둔다(#432)
-        message.draft = parser.draft_to_dict(draft)
+        message.draft = drafting.draft_to_dict(draft)
         if picks := panel_picks(post):
             message.draft["picks"] = picks
-        flows.save_draft(message, ["ai"])
+        flows.save_draft(message, ["ai", *again])
         return True
 
     def versioned(self, draft: Mapping[str, Any]) -> Any:
@@ -513,6 +591,14 @@ class OrderFlow(flows.Flow):
         # 물음이 있을 때만 더한다 — 늘 더하면 배포 때 열려 있던 카드가 모두 「바뀌었음」이 된다
         if asked := [[a.get("kind"), a.get("answer")] for a in draft.get("asks") or ()]:
             shape.append(asked)
+        seen = [
+            draft.get("marks") or {},
+            [line.get("marks") or {} for line in draft.get("lines", [])],
+            draft.get("questions") or [],
+            draft.get("unused") or [],
+        ]
+        if "questions" in draft:  # 새 초안은 표시까지가 판이다
+            shape.append(seen)
         return shape
 
     def customer_code(self, draft: Mapping[str, Any]) -> str:
@@ -624,7 +710,7 @@ class OrderFlow(flows.Flow):
         return CustomerProposal.objects.filter(state__in=customers.WAITING).count()
 
     def review_count(self) -> int:
-        return sum(1 for r in services.ledger_rows() if parser.needs_price(r))
+        return sum(1 for r in services.ledger_rows() if needs_price(r))
 
     def title(self, card: flows.Card) -> str:
         """정해진 거래처, 정해지기 전은 거래처 후보(파서·AI) 첫째의 이름, 없으면 보낸 사람."""
@@ -637,19 +723,23 @@ class OrderFlow(flows.Flow):
         )
         code = draft.customer.code or next(iter([*draft.customer.candidates, *ai]), None)
         if code:
-            ref: parser.Reference = card.extra.get("ref") or card.extra.setdefault(
+            ref: Reference = card.extra.get("ref") or card.extra.setdefault(
                 "ref", reference.current()
             )
             found = ref.customer(code)
             if found is not None:
                 # 고르기 전에 동명의 구분 값·전화를 붙이면 정해진 것처럼 읽힌다(#302).
                 chosen = draft.customer.code
-                return parser.short_customer_label(ref, found) if chosen else found.name
+                return short_customer_label(ref, found) if chosen else found.name
         return ""
 
     def delivery(self, card: flows.Card) -> str | None:
         draft = _draft(card)
-        return None if draft.kind == "inquiry" else parser.md(draft.delivery_date)
+        if draft.kind == "inquiry":
+            return None
+        if services.fresh(draft) and "→" in draft.date_flag:
+            return draft.date_flag  # 풀어 쓴 날은 인용과 나란히 보인다
+        return md(draft.delivery_date)
 
     def summary(self, card: flows.Card) -> str:
         return " · ".join(self.items(card)) or self.kinds.get(_draft(card).kind, "")
@@ -664,7 +754,7 @@ class OrderFlow(flows.Flow):
             product = ref.product(line.code)
             name = product.name if product else line.raw
             # 품목 미정이면 이름 자리가 원문 조각이라 수량이 이미 들어 있을 수 있다.
-            said = not product and parser.find_qtys(line.raw, ref)
+            said = not product and line.qty_raw is not None and qty_text(line.qty_raw) in line.raw
             qty = ""
             if line.qty is not None and not said:
                 qty = f" {qty_text(line.qty)}{line.unit or ''}"
@@ -698,17 +788,18 @@ class OrderFlow(flows.Flow):
         out = [flows.Alert("중복 등록 의심.", w, "danger") for w in draft.dup_warn]
         if card.extra.get("resent"):
             out.append(flows.Alert("중복 의심.", "같은 글이 확인 전에 또 있습니다", "warning"))
+        out += self.notices(card.message)
         out += [
-            flows.Alert("확인하세요.", w, "warning", at_ok=w.startswith(parser.MAYBE_ITEM))
+            flows.Alert("확인하세요.", w, "warning", at_ok=w.startswith(MAYBE_ITEM))
             for w in draft.warnings
         ]
         return out
 
     def evidence(self, card: flows.Card) -> list[str]:
-        return [line.raw for line in _draft(card).lines if line.raw]
-
-    def ai_ask(self, message: Message, skip: Iterable[str]) -> flows.AiAsk | None:
-        return ai.ask(parser.draft_from_dict(message.draft), skip)
-
-    def ai_found(self, ask: flows.AiAsk, answer: object) -> dict[str, Any]:
-        return ai.candidates(reference.current(), ask.wanted, answer, ask.variables["text"])
+        draft = _draft(card)
+        out = [line.raw for line in draft.lines if line.raw]
+        if new := services.fresh(draft):
+            found = [*new.evidence.values()]
+            found += [sources for line in new.lines for sources in line.evidence.values()]
+            out += [s.quote for sources in found for s in sources if s.quote]
+        return list(dict.fromkeys(out))

@@ -1,0 +1,973 @@
+"""대조: AI 가 읽은 답과 근거 자료로 초안을 낸다. DB 와 AI 를 모르는 순수 함수다.
+
+글의 뜻은 여기서 읽지 않는다. 읽은 값이 인용·기준 자료·지난 주문·단어지도로 뒷받침되는지만 보고,
+채움(값)·표시(`marks`)·물음(`questions`) 가운데 하나를 낸다. 단어지도에서 찾은 결과는 인자
+(`Known.words`·`unit_words`·`customer_words`)로 받는다.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Collection, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+from typing import TYPE_CHECKING, Any, get_args
+
+from orders import amounts
+from orders.draft import (
+    DATE_GUESSED,
+    GREETING,
+    MARK_AI,
+    MARK_PAST,
+    MARK_SENDER,
+    MARK_USUAL,
+    Consult,
+    CustomerPick,
+    Draft,
+    Handoff,
+    Kind,
+    Line,
+    Number,
+    Place,
+    Question,
+    Source,
+    Unused,
+    key_of,
+)
+
+if TYPE_CHECKING:
+    from orders.wordmap import Found, Hit
+
+DATE_REACH = 60  # 배송일은 받은 날부터 이 날 수 안
+QTY_LIMIT = 1_000_000_000  # 저장 칸(12자리, 소수 3)에 담기는 수량
+_WEEKDAYS = "월화수목금토일"
+
+
+# ── 근거 자료 ────────────────────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Customer:
+    code: str
+    name: str
+    contact: str = ""
+    phone: str = ""
+
+
+@dataclass(frozen=True)
+class Product:
+    code: str
+    name: str
+    spec: str = ""
+    unit: str = ""
+    price: int | None = None
+    pack_per: int | None = None
+    pack_piece: str = ""
+
+
+@dataclass(frozen=True)
+class Bought:
+    """그 거래처가 전에 산 품목 하나."""
+
+    code: str
+    times: int
+    last: str  # YYYY-MM-DD
+    qty: Number | None  # 흔한 수량
+    unit: str
+    row: str  # 마지막으로 산 장부 줄 id
+
+
+@dataclass(frozen=True)
+class PastLine:
+    row: str
+    code: str
+    qty: Number | None
+    unit: str
+
+
+@dataclass(frozen=True)
+class PastOrder:
+    date: str
+    lines: tuple[PastLine, ...]
+
+
+@dataclass(frozen=True)
+class SaidWord:
+    """그 거래처가 쓰는 말 한 줄."""
+
+    id: str
+    word: str
+    code: str
+
+
+@dataclass(frozen=True)
+class Context:
+    """한 거래처의 맥락. 고객 이름·전화·주소, 받은 글, 비고, 단가는 담는 칸이 없다."""
+
+    bought: tuple[Bought, ...] = ()  # 최근에 산 것부터
+    recent: tuple[PastOrder, ...] = ()
+    words: tuple[SaidWord, ...] = ()
+
+
+@dataclass(frozen=True)
+class Known:
+    """건 하나를 대조할 근거 자료."""
+
+    customers: tuple[Customer, ...] = ()
+    products: tuple[Product, ...] = ()
+    shown: tuple[str, ...] = ()  # AI 에 보인 품목 후보
+    cut: bool = False  # 후보를 잘랐다
+    context: Context = field(default_factory=Context)
+    words: Mapping[str, Found] = field(default_factory=dict)  # 적힌 말(key_of) → 찾은 품목
+    unit_words: Mapping[tuple[str, str], Found] = field(default_factory=dict)  # (말 단위, 코드)
+    customer_words: Mapping[str, Found] = field(default_factory=dict)  # 부른 말 → 거래처
+    sender_codes: tuple[str, ...] = ()  # 같은 보낸 사람의 확인한 건이 간 거래처
+    skip: frozenset[str] = frozenset()  # 「AI가 하지 않는 일」: customer · item · qty
+
+
+@dataclass(frozen=True)
+class Received:
+    """접수한 것 — 대화에 머리줄이 없으면 이 값을 쓴다."""
+
+    date: str
+    at: str = ""
+    sender: str = ""
+    source: str = "카톡"
+
+
+def lines_of(text: str) -> list[str]:
+    """줄 번호(1부터)의 기준. 읽기에 보내는 글과 같은 나눔이다."""
+    return text.replace("\r", "").split("\n")
+
+
+# ── 인용 ─────────────────────────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class _Quote:
+    line: int
+    quote: str
+
+    def whole_number(self, rows: Sequence[str]) -> bool:
+        """수의 가운데를 자르지 않은 자리가 있는가."""
+        text = rows[self.line - 1]
+        return any(not amounts.cuts_number(text, s, e) for s, e in self.spans(rows))
+
+    def starts_word(self, rows: Sequence[str]) -> bool:
+        """낱말 가운데(「찰보리」의 「보리」)가 아닌 자리가 있는가."""
+        text = rows[self.line - 1]
+        return any(not (s and text[s - 1].isalpha()) for s, _ in self.spans(rows))
+
+    def source(self) -> Source:
+        return Source(self.line, self.quote)
+
+    def spans(self, rows: Sequence[str]) -> Iterator[tuple[int, int]]:
+        at = rows[self.line - 1].find(self.quote)
+        while at >= 0:
+            yield at, at + len(self.quote)
+            at = rows[self.line - 1].find(self.quote, at + 1)
+
+
+def _quote(data: object, rows: Sequence[str], span: tuple[int, int] | None = None) -> _Quote | None:
+    """원문에 실제로 있는 인용만. `span` 을 주면 그 줄 범위 안이어야 한다."""
+    if not isinstance(data, Mapping):
+        return None
+    line, quote = data.get("line"), data.get("quote")
+    if not isinstance(line, int) or not isinstance(quote, str) or not quote.strip():
+        return None
+    low, high = span or (1, len(rows))
+    if not low <= line <= min(high, len(rows)) or quote not in rows[line - 1]:
+        return None
+    return _Quote(line, quote)
+
+
+def span_of(case: Mapping[str, Any], rows: Sequence[str]) -> tuple[int, int]:
+    """건의 첫 줄·끝 줄(1부터) — 글의 줄 안으로 맞춘다."""
+    first = min(max(int(case.get("first") or 1), 1), len(rows))
+    return first, min(max(int(case.get("last") or len(rows)), first), len(rows))
+
+
+# ── 단위 ─────────────────────────────────────────────────────────────────────────────────
+
+_SPELLINGS = {"포대": "포", "봉지": "봉", "상자": "박스"}  # 같은 단위의 다른 표기
+
+
+def _unit_key(unit: str) -> str:
+    key = key_of(unit)
+    return _SPELLINGS.get(key, key)
+
+
+def _same_unit(unit: str) -> str:
+    """표기가 달라도 같은 단위면 같은 값(「포대」=「포」, 「키로」=「kg」)."""
+    return _unit_key(amounts.measure_name(amounts.plain(unit)))
+
+
+def _unit_after(tail: str, units: Collection[str]) -> str:
+    """수 뒤의 말이 시작하는 단위. 기준 자료의 단위와 무게·부피 이름만 본다."""
+    known = {*units, *_SPELLINGS, *amounts.MEASURE_NAMES, *amounts.MEASURE_NAMES.values()}
+    return max((u for u in known if u and tail.startswith(u)), key=len, default="")
+
+
+@dataclass(frozen=True)
+class _Amount:
+    qty: Number | None = None
+    unit: str | None = None
+    conversion: str = ""
+    issue: str = ""  # 단위를 정하지 못한 까닭
+
+
+def _convert(qty: Number, said: str, p: Product, known: Known) -> _Amount:
+    """적힌 단위의 수량 → 단가표 단위."""
+    if not said or _unit_key(said) == _unit_key(p.unit):
+        return _Amount(qty, p.unit)
+    if p.pack_per and _unit_key(said) == _unit_key(p.pack_piece):
+        if qty % p.pack_per:
+            return _Amount(issue=f"{said} {qty} — {p.unit} 묶음({p.pack_per})으로 안 나뉨")
+        whole = amounts.number(qty / p.pack_per)
+        return _Amount(whole, p.unit, f"{qty}{said} → {whole}{p.unit}")
+    found = known.unit_words.get((key_of(said), p.code))
+    hits = (found.own or found.common) if found else ()
+    ratios = {(h.code, h.ratio) for h in hits}
+    if len(ratios) == 1:
+        unit, ratio = ratios.pop()
+        if ratio and _unit_key(unit) == _unit_key(p.unit):
+            whole = amounts.number(qty * ratio)
+            return _Amount(whole, p.unit, f"{qty}{said} → {whole}{p.unit}")
+    return _Amount(issue=f"「{said}」를 {p.unit}(으)로 바꾸는 법을 모름")
+
+
+# ── 거래처 ───────────────────────────────────────────────────────────────────────────────
+
+_HONORIFICS = ("사장님", "사장", "님", "씨")
+
+
+def _names(word: str) -> set[str]:
+    key = key_of(word)
+    bare = next((key.removesuffix(h) for h in _HONORIFICS if key.endswith(h)), key)
+    return {k for k in (key, bare) if k}
+
+
+def _called(word: str, known: Known) -> set[str]:
+    """그 말이 가리키는 거래처: 이름·담당자 이름, 단어지도."""
+    said = _names(word)
+    codes = {
+        c.code
+        for c in known.customers
+        if said & {key_of(c.name), key_of(c.name.split("(")[0]), key_of(c.contact)}
+    }
+    found = known.customer_words.get(key_of(word))
+    if found:
+        master = {c.code for c in known.customers}
+        codes |= {h.code for h in found.common if h.code in master}
+    return codes
+
+
+def _phone(value: str) -> str:
+    return "".join(c for c in value if c.isdigit())
+
+
+def customer_of(
+    text: str, case: Mapping[str, Any], known: Known, received: Received
+) -> tuple[CustomerPick, str]:
+    """(거래처, 표시). 품목 읽기 앞에서 그 거래처의 맥락을 고를 때도 쓴다."""
+    rows = lines_of(text)
+    span = span_of(case, rows)
+    if "customer" in known.skip:
+        return CustomerPick(None), ""
+    said = _quote(case.get("customer"), rows, span)
+    party = case.get("party") or {}
+    name = _quote(party.get("name"), rows, span)
+    phone = _quote(party.get("phone"), rows, span)
+    words = [q.quote for q in (said, name) if q]
+    signals = [_called(w, known) for w in words]
+    if phone and (number := _phone(phone.quote)):
+        signals.append({c.code for c in known.customers if _phone(c.phone) == number})
+    if not words and not phone:
+        sender = _quote(case.get("sender"), rows)
+        if header := sender.quote if sender else received.sender:
+            signals.append(_called(header, known))
+    signals = [s for s in signals if s]
+    master = [c.code for c in known.customers]
+    history = [c for c in dict.fromkeys(known.sender_codes) if c in master]
+    guess = (case.get("customer") or {}).get("code")
+    guessed = [guess] if guess in master else []
+
+    def ask(pool: Collection[str], why: str) -> tuple[CustomerPick, str]:
+        options = list(dict.fromkeys([*(c for c in master if c in pool), *guessed]))
+        return CustomerPick(None, options, why), ""
+
+    if signals:
+        common = set.intersection(*signals)
+        pool = common or set.union(*signals)
+        if len(pool) == 1:
+            return CustomerPick(pool.pop()), ""
+        why = "같은 이름의 거래처가 여럿" if common else "이름·전화가 서로 다른 거래처를 가리킴"
+        return ask(pool, why)
+    if words or phone:
+        return ask(history, "글에 적힌 거래처가 목록에 없음")
+    if len(history) == 1:
+        return CustomerPick(history[0]), MARK_SENDER
+    return ask(history, "거래처를 알 수 있는 말이 없음")
+
+
+# ── 품목 ─────────────────────────────────────────────────────────────────────────────────
+
+
+@dataclass
+class _Pick:
+    code: str | None = None
+    mark: str = ""
+    options: list[str] = field(default_factory=list)
+    reason: str = ""
+    sources: list[Source] = field(default_factory=list)
+
+
+def _past_mark(day: str) -> str:
+    return f"{MARK_PAST} {_md(day)}".strip()
+
+
+def _md(ymd: str) -> str:
+    try:
+        day = date.fromisoformat(ymd[:10])
+    except ValueError:
+        return ymd
+    return f"{day.month}/{day.day}"
+
+
+def _pick(said: str, spec: str, row: Mapping[str, Any], known: Known) -> _Pick:
+    """명세 「품목을 정하는 차례」. 채우거나(표시와 함께), 보기를 담아 묻는다."""
+    products = {p.code: p for p in known.products}
+    bought = {b.code: b for b in known.context.bought if b.code in products}
+    ai = [c for c in dict.fromkeys([row.get("code"), *(row.get("matches") or [])]) if c in products]
+    hits = known.words.get(key_of(said))
+    own: Sequence[Hit] = hits.own if hits else ()
+    common: Sequence[Hit] = hits.common if hits else ()
+    others = [c for c in (hits.others if hits else ()) if c in products]
+    names = [p.code for p in known.products if key_of(p.name) == key_of(said)]
+    plausible_bought = [c for c in bought if c in ai and amounts.spec_fits(spec, products[c].spec)]
+
+    def ask(codes: Sequence[str], reason: str) -> _Pick:
+        return _Pick(options=list(dict.fromkeys([*codes, *others])), reason=reason)
+
+    def past(code: str) -> _Pick:
+        b = bought[code]
+        return _Pick(code, _past_mark(b.last), sources=[Source(past=b.row)])
+
+    def rivals(code: str, pool: Collection[str]) -> list[str]:
+        """본 목록에서 더 걸리는 것: 이름이 같고 규격만 다른 것, `find` 가 같은 말로 찾는 것."""
+        name = key_of(products[code].name)
+        same = [c for c in products if key_of(products[c].name) == name]
+        return [
+            c
+            for c in dict.fromkeys([*same, *others])
+            if c != code and c in pool and amounts.spec_fits(spec, products[c].spec)
+        ]
+
+    # 1. 그 거래처 층 → 기준 자료의 이름 → 전체 층. 처음 맞은 값.
+    layers: tuple[tuple[str, Sequence[str], Sequence[Hit]], ...] = (
+        ("own", [h.code for h in own], own),
+        ("name", names, ()),
+        ("common", [h.code for h in common], common),
+    )
+    for layer, found, rows in layers:
+        codes = [c for c in dict.fromkeys(found) if c in products]
+        if not codes:
+            continue
+        fit = [c for c in codes if amounts.spec_fits(spec, products[c].spec)]
+        if not fit:
+            return ask([*codes, *ai], "적힌 규격이 품목의 규격과 다름")
+        if len(fit) > 1:
+            narrowed = [c for c in bought if c in fit]
+            if len(narrowed) == 1:
+                return past(narrowed[0])
+            return ask(narrowed or fit, "같은 말의 품목이 여럿")
+        code = fit[0]
+        hit = next((h for h in rows if h.code == code), None)
+        source = [Source(word=hit.id)] if hit else []
+        if layer == "common" and hit and hit.source == "ai":
+            if plausible_bought and code not in plausible_bought:
+                return ask([code, *plausible_bought], "AI가 이은 말이 지난 주문과 다름")
+            return _Pick(code, MARK_AI, sources=source)
+        usual = hit and ({*names, *plausible_bought} - {code})
+        return _Pick(code, MARK_USUAL if usual else "", sources=source)
+
+    # 2. 지난 주문
+    if len(plausible_bought) > 1:
+        return ask(plausible_bought, "지난 주문에 맞는 품목이 여럿")
+    if plausible_bought:
+        code = plausible_bought[0]
+        if more := rivals(code, bought):
+            return ask([code, *more], "비슷한 품목이 더 있음")
+        return past(code)
+
+    # 3. 후보
+    fit = [c for c in ai if c in known.shown and amounts.spec_fits(spec, products[c].spec)]
+    if len(fit) == 1:
+        code = fit[0]
+        if known.cut:
+            return ask([code], "후보를 다 보지 못함")
+        if more := rivals(code, known.shown):
+            return ask([code, *more], "비슷한 품목이 더 있음")
+        return _Pick(code, MARK_AI)
+
+    # 4. 묻는다
+    if fit:
+        return ask(fit, "맞는 품목이 여럿")
+    if ai:
+        return ask(ai, "적힌 규격이 품목의 규격과 다름" if spec else "맞는 품목을 정하지 못함")
+    return ask([], "맞는 품목이 없음")
+
+
+# ── 품목 줄 ──────────────────────────────────────────────────────────────────────────────
+
+
+def _question(name: str, data: object, text: str, reply: str, options: Sequence[str]) -> Question:
+    """AI 가 낸 문구·문안이 있으면 그것, 없으면 기본. 보기는 코드가 정한 것이다."""
+    said = data if isinstance(data, Mapping) else {}
+    return Question(
+        name,
+        str(said.get("text") or "").strip()[:200] or text,
+        list(options),
+        str(said.get("reply") or "").strip()[:200] or reply,
+    )
+
+
+def _overlaps(rows: Sequence[str], a: _Quote, b: _Quote) -> bool:
+    if a.line != b.line:
+        return False
+    return any(s < e2 and s2 < e for s, e in a.spans(rows) for s2, e2 in b.spans(rows))
+
+
+type _Taken = dict[tuple[int, int], Line]
+
+
+def _take(rows: Sequence[str], quote: _Quote, taken: _Taken, line: Line) -> Line | None:
+    """그 인용의 빈 자리를 잡는다. 남은 자리가 없으면 먼저 잡은 품목 줄을 돌려준다."""
+    other = None
+    for start, end in quote.spans(rows):
+        cells = [(quote.line, i) for i in range(start, end)]
+        owner = next((taken[c] for c in cells if c in taken), None)
+        if owner is None:
+            taken.update(dict.fromkeys(cells, line))
+            return None
+        other = other or owner
+    return other
+
+
+def _value(data: object) -> Number | None:
+    value = data.get("value", data.get("qty")) if isinstance(data, Mapping) else None
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return amounts.number(value) if 0 < value < QTY_LIMIT else None
+
+
+def _said_number(
+    data: object, rows: Sequence[str], span: tuple[int, int], units: Collection[str]
+) -> tuple[Number | None, _Quote | None, str, str]:
+    """(수, 인용, 수 뒤의 말, 못 믿는 까닭). 인용에 적힌 하나뿐인 수와 같아야 믿는다."""
+    quote = _quote(data, rows, span)
+    value = _value(data)
+    if quote is None or value is None:
+        return None, quote, "", "수량 근거를 원문에서 찾지 못함"
+    numbers = amounts.numbers_in(quote.quote, units)
+    if len(numbers) > 1:
+        return None, quote, "", "수가 둘 이상"
+    if not numbers or numbers[0][0] != value or not quote.whole_number(rows):
+        return None, quote, "", "원문의 수와 다름"
+    return value, quote, numbers[0][1], ""
+
+
+def same_place(rows: Sequence[str], a: Source, b: Source) -> bool:
+    """두 인용이 원문에서 겹치는가."""
+    if not all(0 < s.line <= len(rows) and s.quote for s in (a, b)):
+        return False
+    return _overlaps(rows, _Quote(a.line, a.quote), _Quote(b.line, b.quote))
+
+
+def _past_qtys(code: str | None, known: Known) -> list[str]:
+    found = [
+        f"{line.qty}{line.unit}"
+        for order in known.context.recent
+        for line in order.lines
+        if line.code == code and line.qty
+    ]
+    usual = [f"{b.qty}{b.unit}" for b in known.context.bought if b.code == code and b.qty]
+    return list(dict.fromkeys(found or usual))
+
+
+def _item_line(
+    row: Mapping[str, Any],
+    rows: Sequence[str],
+    span: tuple[int, int],
+    known: Known,
+    kind: str,
+    said_taken: _Taken,
+    qty_taken: _Taken,
+) -> Line:
+    said = _quote(row.get("said"), rows, span)
+    line = Line()
+    products = {p.code: p for p in known.products}
+    if said:
+        line.raw = line.item = said.quote
+        line.line_text = rows[said.line - 1].strip()
+        line.evidence["code"] = [said.source()]
+    else:
+        raw = row.get("said")
+        line.raw = line.item = str(raw.get("quote") or "") if isinstance(raw, Mapping) else ""
+    spec = _quote(row.get("spec"), rows, span)
+    line.spec = spec.quote if spec else ""
+    if spec:
+        line.evidence["spec"] = [spec.source()]
+
+    pick = _Pick(reason="품목의 근거를 원문에서 찾지 못함")
+    if "item" in known.skip:
+        pick = _Pick()
+    elif said:
+        pick = _pick(said.quote, line.spec, row, known)
+        if pick.code and not said.starts_word(rows):
+            pick = _Pick(options=[pick.code], reason="품목 말이 낱말의 일부")
+        if first := _take(rows, said, said_taken, line):  # 두 줄 다 묻는다
+            _unpick(first, "같은 말이 두 줄이 됨")
+            pick = _Pick(options=first.item_cands, reason="같은 말이 두 줄이 됨")
+    line.code, line.item_cands = pick.code, pick.options
+    if pick.code:
+        line.price = products[pick.code].price
+        line.evidence.setdefault("code", []).extend(pick.sources)
+    if pick.mark:
+        line.marks["code"] = pick.mark
+    if pick.reason:
+        line.item_reason = pick.reason
+        line.questions.append(_item_question(row.get("question"), pick.options))
+
+    basis = {"word": {w.id for w in known.context.words}, "past": _past_rows(known)}
+    for name, there in basis.items():
+        if (cited := row.get(name)) and cited not in there and pick.code:
+            _unpick(line, "지난 주문·단어지도에 없는 근거")
+            break
+        if cited in there:
+            ref = Source(word=str(cited)) if name == "word" else Source(past=str(cited))
+            line.evidence.setdefault("code", []).append(ref)
+
+    _quantity(line, row, rows, span, known, kind, said, spec, qty_taken)
+    return line
+
+
+def _item_question(data: object, options: Sequence[str]) -> Question:
+    return _question("code", data, "어느 품목인가요?", "어느 것 말씀이세요?", options)
+
+
+def _unpick(line: Line, reason: str) -> None:
+    """채운 품목을 되돌려 묻는다."""
+    if line.code is None:
+        return
+    line.item_cands = [line.code]
+    line.code, line.price, line.item_reason = None, None, reason
+    line.marks.pop("code", None)
+    line.questions.insert(0, _item_question(None, line.item_cands))
+
+
+def _past_rows(known: Known) -> set[str]:
+    return {b.row for b in known.context.bought} | {
+        x.row for order in known.context.recent for x in order.lines
+    }
+
+
+def _quantity(
+    line: Line,
+    row: Mapping[str, Any],
+    rows: Sequence[str],
+    span: tuple[int, int],
+    known: Known,
+    kind: str,
+    said: _Quote | None,
+    spec: _Quote | None,
+    qty_taken: _Taken,
+) -> None:
+    """수량·단위·곳별 수량."""
+    p = next((x for x in known.products if x.code == line.code), None)
+    unit_data = row.get("unit")
+    unit_quote = _quote(unit_data, rows, span)
+    unit_said = str(unit_data.get("value") or "").strip() if isinstance(unit_data, Mapping) else ""
+    bad_unit = bool(unit_said) and (unit_quote is None or unit_said not in unit_quote.quote)
+    if unit_quote and not bad_unit:
+        line.evidence["unit"] = [unit_quote.source()]
+    line.unit_raw = unit_said or None
+    units = {unit_said, *(u for x in known.products for u in (x.unit, x.pack_piece))}
+    before = _said_number(row.get("before_qty"), rows, span, units)
+    if before[1]:
+        line.evidence["before_qty"] = [before[1].source()]
+    if before[0] is not None:
+        line.from_qty = str(before[0])
+    as_before = _quote(row.get("as_before"), rows, span)
+    if as_before:
+        line.evidence["as_before"] = [as_before.source()]
+    if "qty" in known.skip:
+        return
+
+    def ask(reason: str, options: Sequence[str] = ()) -> None:
+        line.qty = None
+        line.qty_reason = reason
+        line.marks.pop("qty", None)
+        if not any(q.name == "qty" for q in line.questions):
+            line.questions.append(
+                _question(
+                    "qty",
+                    row.get("qty_question"),
+                    "수량이 몇인가요?",
+                    "몇 개 필요하세요?",
+                    options,
+                )
+            )
+
+    raw = row.get("places")
+    places: Mapping[str, Any] = raw if isinstance(raw, Mapping) else {}
+    place_rows = [x for x in places.get("rows") or [] if isinstance(x, Mapping)]
+    each = bool(places.get("each"))
+    place_tails: list[tuple[Number, str]] = []
+    for x in place_rows:
+        number, quote, after, _ = _said_number(x, rows, span, units)
+        if number is not None:
+            place_tails.append((number, after))
+        line.place_qtys.append(Place(str(x.get("place") or "")[:100], number))
+        if quote:
+            line.evidence.setdefault("places", []).append(quote.source())
+
+    data = row.get("qty")
+    stated = _value(data) is not None or _quote(data, rows, span) is not None
+    value, quote, tail, why = (
+        _said_number(data, rows, span, units) if stated else (None, None, "", "")
+    )
+    if quote:
+        line.evidence["qty"] = [quote.source()]
+    line.qty_raw = value
+
+    if as_before and not stated:
+        ask("지난번처럼", _past_qtys(line.code, known))
+        return
+    if not stated and place_rows and not each:
+        per_place = [x.qty for x in line.place_qtys]
+        if None in per_place:
+            ask("곳별 수량을 원문에서 확인하지 못함")
+            return
+        value = amounts.number(sum(x for x in per_place if x is not None))
+    elif not stated:
+        if kind in ("order", "change"):
+            ask("수량이 적혀 있지 않음")
+        return
+    elif why:
+        ask(why)
+        return
+    assert value is not None
+
+    if quote:
+        if any(q and _overlaps(rows, quote, q) for q in (said, spec)):
+            ask("수량이 품목 말·규격과 겹침")
+            return
+        if other := _take(rows, quote, qty_taken, line):
+            other.qty, other.qty_reason = None, "한 수량이 두 줄에 쓰임"
+            if not any(q.name == "qty" for q in other.questions):
+                other.questions.append(Question("qty", "수량이 몇인가요?", [], "몇 개 필요하세요?"))
+            ask("한 수량이 두 줄에 쓰임")
+            return
+
+    written = [(value, tail), *place_tails]  # (수, 바로 뒤의 말)
+    if p and any(
+        (number, amounts.measure_name(amounts.plain(said_unit))) in amounts.measures(p.spec)
+        for number, after in written
+        if (said_unit := unit_said or after)
+    ):
+        ask("수량인지 규격인지 모름")
+        return
+
+    if place_rows:
+        per_place = [x.qty for x in line.place_qtys]
+        if each:
+            if len(place_rows) < 2:
+                ask("곳마다의 곳을 알 수 없음")
+                return
+            line.conversion = f"곳마다 {value} × {len(place_rows)}곳"
+            value = amounts.number(value * len(place_rows))
+        elif stated and (
+            None in per_place or amounts.number(sum(x for x in per_place if x is not None)) != value
+        ):
+            ask("곳별 합이 수량과 다름")
+            return
+
+    if not unit_said:  # 단위를 안 준 답: 수 뒤에 모르는 말이 남았으면 그것이 적힌 단위다
+        unit_said = next((a for _, a in written if a and not _unit_after(a, units)), "")
+        line.unit_raw = unit_said or None
+
+    if bad_unit:
+        ask("단위 근거를 원문에서 찾지 못함")
+        return
+    if p is None:  # 품목을 모르면 적힌 그대로
+        line.qty, line.unit = value, unit_said or None
+        return
+    for _, after in written:
+        found = _unit_after(after, units)
+        if found and _same_unit(found) != _same_unit(unit_said or p.unit):
+            line.unit_flag = f"적힌 단위 「{found}」를 확인"
+            ask(line.unit_flag)
+            return
+    amount = _convert(value, unit_said, p, known)
+    if amount.issue:
+        line.qty, line.unit, line.unit_flag = value, None, amount.issue
+        line.questions.append(
+            Question("qty", amount.issue, [], f"{p.unit}(으)로 몇 {p.unit} 필요하세요?")
+        )
+        return
+    line.qty, line.unit = amount.qty, amount.unit
+    line.conversion = " · ".join(filter(None, [line.conversion, amount.conversion]))
+    if not unit_said and not any(_unit_after(after, units) for _, after in written):
+        line.unit_flag = f"단위 없음 — 단가표 단위({p.unit})로 채움"
+
+
+# ── 배송일 ───────────────────────────────────────────────────────────────────────────────
+
+
+def _day(
+    data: object, quote: _Quote, rows: Sequence[str], base: date | None
+) -> tuple[date | None, bool]:
+    """(읽은 날, 적힌 그대로인가). 믿을 수 없으면 None."""
+    value = data.get("value", data.get("date")) if isinstance(data, Mapping) else None
+    try:
+        day = date.fromisoformat(str(value))
+    except ValueError:
+        return None, False
+    month, number = amounts.written_day(quote.quote)
+    if not quote.whole_number(rows):
+        return None, False
+    if (month and month != day.month) or (number and number != day.day):
+        return None, False
+    if base and not base <= day <= base + timedelta(days=DATE_REACH):
+        return None, False
+    return day, number is not None
+
+
+def _iso(value: str) -> date | None:
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def _delivery(
+    draft: Draft, case: Mapping[str, Any], rows: Sequence[str], span: tuple[int, int]
+) -> None:
+    base = _iso(draft.date)
+    found: dict[str, tuple[_Quote, bool]] = {}
+    failed: list[_Quote] = []
+    for data in case.get("delivery") or []:
+        quote = _quote(data, rows, span)
+        if quote is None:
+            continue
+        draft.evidence.setdefault("delivery", []).append(quote.source())
+        day, literal = _day(data, quote, rows, base)
+        if day is None:
+            failed.append(quote)
+        else:
+            found.setdefault(day.isoformat(), (quote, literal))
+    if failed or len(found) > 1:
+        draft.questions.append(
+            Question("delivery", "배송일이 언제인가요?", sorted(found), "언제 받으시면 될까요?")
+        )
+        draft.date_flag = " · ".join(f"「{q.quote}」" for q in failed)
+    elif found:
+        ((day_text, (quote, literal)),) = found.items()
+        draft.delivery_date = day_text
+        if not literal:
+            weekday = _WEEKDAYS[date.fromisoformat(day_text).weekday()]
+            draft.date_flag = f"「{quote.quote}」 → {_md(day_text)} {weekday}"
+    elif draft.kind == "order" and base:
+        draft.delivery_date = (base + timedelta(days=1)).isoformat()
+        draft.date_flag = DATE_GUESSED
+
+
+# ── 건 ───────────────────────────────────────────────────────────────────────────────────
+
+
+def _header(draft: Draft, case: Mapping[str, Any], rows: Sequence[str], received: Received) -> None:
+    """보낸 사람·받은 날·시각 — 대화의 머리줄, 없으면 접수한 것."""
+    if sender := _quote(case.get("sender"), rows):
+        draft.sender = sender.quote.strip()
+        draft.evidence["sender"] = [sender.source()]
+    if (quote := _quote(case.get("date"), rows)) and (
+        day := _day(case.get("date"), quote, rows, None)[0]
+    ):
+        received_on = _iso(received.date)
+        if not received_on or day <= received_on:
+            draft.date = day.isoformat()
+            draft.evidence["date"] = [quote.source()]
+    if quote := _quote(case.get("time"), rows):
+        value = str((case.get("time") or {}).get("value") or "")
+        hour, _, minute = value.partition(":")
+        if amounts.all_digits(hour, 2) and amounts.all_digits(minute, 2):
+            draft.at = f"{draft.date} {value}"
+        draft.evidence["time"] = [quote.source()]
+
+
+def _extras(
+    draft: Draft, case: Mapping[str, Any], rows: Sequence[str], span: tuple[int, int]
+) -> None:
+    party = case.get("party") or {}
+    for name in ("name", "phone", "address"):
+        if quote := _quote(party.get(name), rows, span):
+            setattr(draft.party, name, quote.quote.strip())
+            draft.evidence[f"party.{name}"] = [quote.source()]
+    if (said := _quote(case.get("customer"), rows, span)) is not None:
+        draft.evidence["customer"] = [said.source()]
+    notes: list[str] = []
+    for data in case.get("notes") or []:
+        if not (quote := _quote(data, rows, span)):
+            continue
+        # 다른 날 배차표를 보는 사람이 읽도록 「내일」 뒤에 날을 붙인다. 대조는 배송일과 같다(#96)
+        day, _ = _day(data, quote, rows, _iso(draft.date))
+        written = all(amounts.written_day(quote.quote))
+        notes.append(
+            quote.quote.strip() + (f"({_md(day.isoformat())})" if day and not written else "")
+        )
+        draft.evidence.setdefault("note", []).append(quote.source())
+    draft.note = " / ".join(notes)
+    for name in ("more", "photo"):
+        if quote := _quote(case.get(name), rows, span):
+            setattr(draft, name, True)
+            draft.evidence[name] = [quote.source()]
+    for data in case.get("handoffs") or []:
+        to, reason = str(data.get("to") or ""), str(data.get("reason") or "")[:200]
+        if not to:
+            continue
+        draft.handoffs.append(Handoff(to, reason))
+        if to == "상담":
+            draft.consult = Consult(True, reason)
+        if quote := _quote(data, rows, span):
+            draft.evidence.setdefault("handoff", []).append(quote.source())
+
+
+def _covered(sources: Sequence[Source], rows: Sequence[str]) -> set[tuple[int, int]]:
+    """인용이 차지한 자리. 같은 인용이 여러 번이면 그만큼 차례로 덮는다."""
+    taken: _Taken = {}
+    for source in sources:
+        if source.quote and 0 < source.line <= len(rows):
+            _take(rows, _Quote(source.line, source.quote), taken, Line())
+    return set(taken)
+
+
+def _leftover(number: int, text: str, covered: set[tuple[int, int]]) -> Iterator[tuple[int, int]]:
+    """그 줄에서 값의 인용을 뺀, 글자가 남은 조각(시작, 끝)."""
+    start = 0
+    for i in range(len(text) + 1):
+        if i == len(text) or (number, i) in covered:
+            if any(c.isalnum() for c in text[start:i]):
+                yield start, i
+            start = i + 1
+
+
+def _sources(draft: Draft) -> list[Source]:
+    """값이 된 인용. 규격·단위가 품목 말·수량의 인용 안에 있으면 따로 자리를 잡지 않는다.
+    직원이 뺀 줄의 인용도 쓰인 것이다."""
+    out = [s for found in draft.evidence.values() for s in found]
+    out += draft.removed
+    for line in draft.lines:
+        outer = [*line.evidence.get("code", []), *line.evidence.get("qty", [])]
+        for name, found in line.evidence.items():
+            if name not in ("spec", "unit"):
+                out += found
+                continue
+            out += [
+                s for s in found if not any(o.line == s.line and s.quote in o.quote for o in outer)
+            ]
+    return out
+
+
+def _unused(
+    draft: Draft, rows: Sequence[str], span: tuple[int, int], reasons: Sequence[object]
+) -> list[Unused]:
+    covered = _covered(_sources(draft), rows)
+    quoted: dict[str, list[Source]] = {}
+    for data in reasons:
+        if (quote := _quote(data, rows, span)) and isinstance(data, Mapping):
+            quoted.setdefault(str(data.get("why") or ""), []).append(quote.source())
+    why_cells = {why: _covered(found, rows) for why, found in quoted.items()}
+    out = []
+    for number in range(span[0], span[1] + 1):
+        text = rows[number - 1]
+        for start, end in _leftover(number, text, covered):
+            cells = {(number, i) for i in range(start, end) if text[i].isalnum()}
+            greeting = why_cells.get(GREETING, set())
+            why = GREETING if cells <= greeting else ""
+            if not why:
+                others = (w for w, at in why_cells.items() if w != GREETING and cells & at)
+                why = next(others, "")
+            out.append(Unused(number, text[start:end].strip(" \t,.!?~·…-"), why))
+    return out
+
+
+def leftover(draft: Draft, rows: Sequence[str], reasons: Sequence[Unused]) -> list[Unused]:
+    """줄을 합친 초안의 쓰이지 않은 원문. 까닭은 앞서 읽은 것에서 잇는다."""
+    if not draft.span:
+        return draft.unused
+    quoted = [{"line": u.line, "quote": u.text, "why": u.why} for u in reasons if u.why]
+    return _unused(draft, rows, (draft.span[0], draft.span[1]), quoted)
+
+
+def loose_lines(text: str, drafts: Sequence[Draft]) -> list[Unused]:
+    """어느 건에도 들지 않은 줄 — 묶음 위에 보인다."""
+    rows = lines_of(text)
+    inside = {n for d in drafts if d.span for n in range(d.span[0], d.span[1] + 1)}
+    covered = _covered([s for d in drafts for s in _sources(d)], rows)
+    return [
+        Unused(number, line.strip())
+        for number, line in enumerate(rows, 1)
+        if number not in inside and any(_leftover(number, line, covered))
+    ]
+
+
+def check(
+    text: str,
+    case: Mapping[str, Any],
+    items: Mapping[str, Any] | None,
+    known: Known,
+    received: Received,
+) -> Draft:
+    """건 읽기의 건 하나(`case`)와 그 건의 품목 답(`items`, 없으면 None)으로 초안을 낸다.
+
+    `text` 는 읽기에 보낸 묶음의 원문 전체다. 한 번에 읽은 답은 `case` 를 `items` 로도 넘긴다.
+    """
+    rows = lines_of(text)
+    span = span_of(case, rows)
+    body = "\n".join(rows[span[0] - 1 : span[1]])
+    kind: Kind = next((k for k in get_args(Kind) if k == case.get("kind")), "order")
+    draft = Draft(
+        original=body,
+        text=body,
+        sender=received.sender,
+        at=received.at,
+        date=received.date,
+        kind=kind,
+        span=list(span),
+        source=received.source,
+    )
+    _header(draft, case, rows, received)
+    draft.customer, mark = customer_of(text, case, known, received)
+    if mark:
+        draft.marks["customer"] = mark
+    if not draft.customer.code and draft.kind != "other":
+        draft.questions.append(
+            Question(
+                "customer", "어느 거래처인가요?", draft.customer.candidates, "어디신지 알려 주세요."
+            )
+        )
+    _extras(draft, case, rows, span)
+    _delivery(draft, case, rows, span)
+    answered = items if items is not None and draft.kind != "other" else {}
+    said_taken: _Taken = {}
+    qty_taken: _Taken = {}
+    for row in answered.get("lines") or []:
+        draft.lines.append(_item_line(row, rows, span, known, draft.kind, said_taken, qty_taken))
+    draft.ref_past = any(line.evidence.get("as_before") for line in draft.lines)
+    draft.mentioned_codes = list(dict.fromkeys(x.code for x in draft.lines if x.code))
+    draft.mentioned_qtys = [str(x.qty) for x in draft.lines if x.qty is not None]
+    reasons = [*(case.get("unused") or [])]
+    if items is not None and items is not case:
+        reasons += items.get("unused") or []
+    draft.unused = _unused(draft, rows, span, reasons)
+    return draft

@@ -12,9 +12,12 @@ from accounts.testing import Seat, assert_closed, assert_isolated
 from connector import snapshots
 from connector.models import Helper, Write
 from connector.testing import bind_all
+from intake import flows
 from intake.models import LedgerEntry, Message, PrintMark, Printout
-from orders import dispatch, parser, reference
+from orders import dispatch, ledger, reference
 from orders.models import OrderLine
+
+pytestmark = pytest.mark.usefixtures("recorded_drafts")
 
 DATA = Path(__file__).parent / "data" / "reference.json"
 T0 = datetime(2026, 4, 14, 0, 0, tzinfo=UTC)
@@ -57,6 +60,8 @@ def _say(seat: Seat, line: str, at: timedelta) -> Message:
     }
     for i, x in enumerate(d["lines"]):
         form |= {f"code-{i}": x["code"] or "", f"qty-{i}": str(x["qty"]), f"unit-{i}": x["unit"]}
+    with with_tenant(seat.tenant):
+        form["draft-version"] = flows.version(m)
     with use_clock(FixedClock(T0 + at + timedelta(seconds=10))):
         assert seat.client.post(seat.url(f"m/{m.id}/"), form).status_code == 303
     return m
@@ -196,10 +201,10 @@ def test_save_notice_tells_what_moved_and_skips_only_the_missing_line(
 
 
 def test_round_of_prefers_pick_over_sheet_column() -> None:
-    row = parser.Row(id="X", received_at="2026-04-13", seq="오전")
+    row = ledger.Row(id="X", received_at="2026-04-13", seq="오전")
     assert dispatch.round_of(row, {}) == "오전"
     assert dispatch.round_of(row, {"X": "오후"}) == "오후"
-    assert dispatch.round_of(parser.Row(id="Y", received_at="2026-04-13", seq="3"), {}) == ""
+    assert dispatch.round_of(ledger.Row(id="Y", received_at="2026-04-13", seq="3"), {}) == ""
 
 
 def test_bad_round_is_rejected(two_tenants: tuple[Seat, Seat]) -> None:
@@ -334,28 +339,6 @@ def test_change_waiting_for_excel_shows_new_qty_marked(two_tenants: tuple[Seat, 
             snapshots.receive("orders", "h2", [{"row": 2, "id": "XL1", "values": written}])
         (line,) = dispatch.board(date.fromisoformat(SHIP)).lines
     assert (line.row["qty"], line.pending) == ("3포", False)
-
-
-def test_relative_day_words_get_their_date_on_the_printout(two_tenants: tuple[Seat, Seat]) -> None:
-    """출력물 비고의 「내일」 같은 말엔 받은 날 기준 실제 날짜를 붙인다(#96)."""
-    a, _ = two_tenants
-    with with_tenant(a.tenant):
-        reference.replace(json.loads(DATA.read_text()))
-    _say(a, "[선우길] [오전 5:50] 상토 삼십포 내일 오전까지", timedelta())
-    with with_tenant(a.tenant):
-        ref = OrderLine.objects.get().ref
-    to = _post(a, timedelta(hours=1), **{f"round-{ref}": "오전", "action": "print:오전"})
-    page = a.client.get(to).content.decode()
-    assert "내일(4/15) 오전까지" in page
-
-
-def test_dated_marks_only_relative_words() -> None:
-    assert parser.dated("오늘 오후, 모레 꼭", "2026-04-30") == "오늘(4/30) 오후, 모레(5/2) 꼭"
-    assert parser.dated("내일(4/15)", "2026-04-14") == "내일(4/15)"  # 이미 붙은 날짜
-    assert (
-        parser.dated("내일", "") == "내일"
-        and parser.dated("화요일", "2026-04-14") == "화요일(4/14)"
-    )
 
 
 def test_printout_shows_twin_value_and_old_village(two_tenants: tuple[Seat, Seat]) -> None:

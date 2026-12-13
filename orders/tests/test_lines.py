@@ -1,5 +1,6 @@
 """초안의 품목 줄 더하기·빼기(#32)."""
 
+import pytest
 from sandcorp_kit.core.clock import FixedClock, use_clock
 from sandcorp_kit.core.context import with_tenant
 
@@ -7,6 +8,8 @@ from accounts.testing import Seat
 from intake.models import Message
 from orders.models import OrderLine
 from orders.tests.test_confirm_box import T0, _form, _load, _messages
+
+pytestmark = pytest.mark.usefixtures("recorded_drafts")
 
 DAY = "--------------- 2026년 4월 14일 화요일 ---------------\n"
 

@@ -34,7 +34,7 @@ from intake.tests.test_ledger_upload import send, xlsx
 from orders import dispatch, prices, reference, services
 from orders.models import OrderLine
 
-pytestmark = pytest.mark.django_db(transaction=True)
+pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.usefixtures("recorded_drafts")]
 
 DATA = Path(__file__).parent / "data" / "reference.json"
 EXPORT = "w/orders/writes/export/"
@@ -368,11 +368,11 @@ def test_a_note_typed_on_a_change_reaches_excel_and_dispatch(typed: str) -> None
     assert kept in who.client.get(who.url(f"dispatch/?day={day}")).content.decode()
 
 
-def test_a_relative_date_in_a_change_counts_from_the_day_it_came() -> None:
+def test_a_change_keeps_the_dated_note_of_each_day() -> None:
     who = seat("alpha")
     with with_tenant(who.tenant):
         reference.replace(json.loads(DATA.read_text()))
-    ref = _order(who, "[편옥자] [오전 9:00] 석회고토 3포", note="내일 문 앞")
+    ref = _order(who, "[편옥자] [오전 9:00] 석회고토 3포", note="내일 문 앞(4/15)")
     next_day = timedelta(days=1)
     message = _paste(
         who,
@@ -380,15 +380,15 @@ def test_a_relative_date_in_a_change_counts_from_the_day_it_came() -> None:
         next_day,
         day="--------------- 2026년 4월 15일 수요일 ---------------\n",
     )
-    _confirm(who, message, next_day + timedelta(minutes=1), note="내일 문 앞")
+    _confirm(who, message, next_day + timedelta(minutes=1), note="내일 문 앞(4/16)")
 
     [note] = _by_id(_download(who), "비고")
-    # 같은 말이라도 온 날이 다르면 다른 날이다
-    assert note.startswith("내일 문 앞 / 내일(4/16) 문 앞 / 변경(")
+    # 날짜는 읽기가 비고에 붙여 온다. 같은 말이라도 날이 다르면 둘 다 남는다
+    assert note.startswith("내일 문 앞(4/15) / 내일 문 앞(4/16) / 변경(")
     with with_tenant(who.tenant):
         day = OrderLine.objects.get(ref=ref).delivery_on
     page = who.client.get(who.url(f"dispatch/?day={day}")).content.decode()
-    assert "내일(4/15) 문 앞 / 내일(4/16) 문 앞" in page
+    assert "내일 문 앞(4/15) / 내일 문 앞(4/16)" in page
 
 
 class _CardFields(HTMLParser):

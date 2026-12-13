@@ -11,7 +11,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Mapping
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 
 from django.contrib.auth.base_user import AbstractBaseUser
 from django.db import connection, transaction
@@ -19,6 +19,7 @@ from django.db.models import QuerySet
 from django.utils import timezone
 from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import current_tenant
+from sandcorp_kit.core.principal import Principal
 
 from connector import mapping, snapshots, writes
 from connector.models import Helper
@@ -26,7 +27,9 @@ from intake import flows, korean
 from intake import services as intake_services
 from intake.card_hooks import card_changed
 from intake.models import Handoff, Message
-from orders import judge, parser, reference, services
+from orders import confirming, intake_read, judge, reference, reread, services
+from orders import draft as drafting
+from orders.draft import Draft
 from orders.models import Customer, OrderLine
 from proposals import services as proposals
 from proposals.models import CustomerProposal, ProposalMessage
@@ -60,10 +63,12 @@ def name_of(proposal: CustomerProposal) -> str:
 # ── 제안 만들기 ──────────────────────────────────────────────────────────────────────────
 
 
-def _party(message: Message, draft: parser.Draft) -> tuple[judge.Party, list[str]]:
-    """AI 가 뽑은 칸이 먼저, 없으면 보낸 사람과 본문의 전화번호. AI 근거 문장도 돌려준다."""
+def _party(message: Message, draft: Draft) -> tuple[judge.Party, list[str]]:
+    """AI 가 뽑은 칸(새 초안은 읽은 주문처)이 먼저, 없으면 보낸 사람과 본문의 전화번호. AI 근거
+    문장도 돌려준다."""
     ai = message.ai if isinstance(message.ai, dict) else {}
-    found: Mapping[str, object] = ai.get("party") or {}
+    new = services.fresh(draft)
+    found: Mapping[str, object] = asdict(new.party) if new else ai.get("party") or {}
     sender = "" if judge.find_phone(draft.sender) else draft.sender
     evidence = found.get("evidence")
     return (
@@ -120,7 +125,7 @@ def consider(message: Message) -> CustomerProposal | None:
     """거래처를 모르는 주문이면 제안을 만들거나 같은 손님의 열린 제안에 묶는다."""
     if ProposalMessage.objects.filter(message=message).exists():
         return None
-    draft = parser.draft_from_dict(message.draft)
+    draft = drafting.draft_from_dict(message.draft)
     if draft.kind != "order" or draft.customer.code:
         return None
     party, said = _party(message, draft)
@@ -225,17 +230,33 @@ def linked(proposal: CustomerProposal) -> list[Message]:
     )
 
 
-def release(proposal: CustomerProposal, code: str, name: str) -> None:
+def release(
+    proposal: CustomerProposal, code: str, name: str, principal: Principal | None = None
+) -> None:
     """거래처 코드가 정해졌다: 확인 전 주문은 그 코드를 고른 상태로, 확인해 둔 주문은 줄에 코드를
-    채우고 미뤄 둔 장부 쓰기를 만든다. 부른 쪽 트랜잭션에서 돈다."""
+    채우고 미뤄 둔 장부 쓰기를 만든다. 부른 쪽 트랜잭션에서 돈다. `principal` 을 주면 거래처가
+    바뀐 확인 전 건의 품목을 그 거래처로 다시 읽는다."""
     ref, rows = reference.current(), services.draft_ledger()
     for message in linked(proposal):
         held = _held(message)
         if message.state not in Message.OPEN and not held.exists():
             continue  # 버렸거나, 거래처를 기다리지 않고 끝난 건
-        draft = parser.set_customer(ref, parser.draft_from_dict(message.draft), code, rows)
-        message.draft = parser.draft_to_dict(draft)
-        flows.save_draft(message, [])
+        draft = drafting.draft_from_dict(message.draft)
+        before = draft.customer.code
+        open_ = message.state in Message.OPEN
+        again: tuple[str, ...] = ()
+        if new := services.fresh(draft):
+            if open_:
+                reread.pick_customer(ref, new, code, rows)
+            else:
+                confirming.set_customer(ref, draft, code, rows)
+            drafting.unmark(new, "customer")
+            if open_ and principal and before != code:
+                again = intake_read.queue_again(message, new, principal)
+        else:
+            confirming.set_customer(ref, draft, code, rows)
+        message.draft = drafting.draft_to_dict(draft)
+        flows.save_draft(message, again)
         # 거래처를 기다리던 건의 넘길 일은 코드 없이 만들어졌다.
         Handoff.objects.filter(message=message, customer_code="").update(
             customer_code=message.customer_code
@@ -263,6 +284,7 @@ def match(
     by: AbstractBaseUser,
     scopes: Collection[str],
     keep: Callable[[], None] = nothing,
+    principal: Principal | None = None,
 ) -> Rejected | None:
     """같음·다른 거래처: 장부의 그 거래처로 맞춘다. `keep` 은 받아들여진 단계에서만, 제안을
     잠근 채 부른다(`new`·`discard`·`ledger_writes` 도 같다)."""
@@ -274,7 +296,7 @@ def match(
         return result
     assert found is not None
     keep()
-    release(proposal, found.code, found.name)
+    release(proposal, found.code, found.name, principal)
     return None
 
 

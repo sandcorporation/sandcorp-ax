@@ -14,7 +14,6 @@ from typing import Any
 
 import pytest
 from django.db import transaction
-from sandcorp_kit.ai.llm import JSON, LlmResponse, Usage
 from sandcorp_kit.ai.providers import FakeProvider
 from sandcorp_kit.ai.slots import llm_provider
 from sandcorp_kit.core import worker
@@ -31,9 +30,12 @@ from connector.models import Job, Write
 from intake import flows, services, slack_cases
 from intake.models import FlowDef, FlowSettings, Message, Paste
 from orders import reference
+from orders.tests.test_intake_read import _answer, _case, _line, _quote
 from slack import cards, expiry
 from slack.cards import CASE, WRITE
 from slack.models import SlackChannels
+
+pytestmark = pytest.mark.usefixtures("recorded_drafts")
 
 DATA = Path(__file__).parents[2] / "orders" / "tests" / "data" / "reference.json"
 T0 = datetime(2026, 4, 14, 0, 0, tzinfo=UTC)
@@ -44,12 +46,6 @@ BATCH = (
     "--------------- 2026년 4월 14일 화요일 ---------------\n"
     "[선우길] [오전 5:50] 상토 삼십포\n"
     "[반영순] [오전 7:02] 진딧물약 세병 오늘 꼭"
-)
-
-
-# 거래처·수량이 비어 AI 에 묻는다.
-ASKS = (
-    "--------------- 2026년 4월 14일 화요일 ---------------\n[모르는이] [오전 9:00] 상토 좀 보내줘"
 )
 
 
@@ -182,20 +178,21 @@ def test_blank_field_card_offers_fill_on_web(a: Seat) -> None:
     assert _buttons(card) == ["웹에서 채우기", "넘길 일로 보류", "웹에서 열기"]
 
 
-def test_card_waits_for_ai_candidates(a: Seat) -> None:
-    answer: dict[str, JSON] = {"customer": "C001", "lines": [{"line": 0, "qty": 4}]}
-    provider = FakeProvider().script(
-        LlmResponse(json.dumps(answer), Usage(input=4, output=1), "m", json=answer)
-    )
-    with llm_provider.override({"fake": provider}):
-        _paste(a, ASKS)
+def test_card_waits_for_reading(a: Seat, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.undo()  # 녹화한 초안이 아니라 실제 읽기 길
+    text = "--------------- 2026년 4월 14일 화요일 ---------------\n[선우길] [오전 9:00] 열포 4포"
+    case = _case(1, 2, customer=_quote(2, "선우길", code="C007"))
+    items = {"lines": [_line(2, "열포", "F01", "4포", 4)]}
+    fake_ai = FakeProvider().script(_answer({"cases": [case]}), _answer(items))
+    with llm_provider.override({"fake": fake_ai}):
+        _paste(a, text)
         with with_tenant(a.tenant):
-            assert not SlackCard.objects.exists()  # AI 일감이 끝나기 전엔 카드 줄도 없다
-        _work()
-        _work(2)
+            assert not SlackCard.objects.exists()  # 읽기가 끝나기 전엔 카드 줄도 없다
+        for at in (1, 2, 3):  # 건 읽기 → 품목 읽기 → 카드 게시
+            _work(at)
     (card,) = _posted()
     with with_tenant(a.tenant):
-        assert Message.objects.get().ai  # 후보가 채워진 뒤 그렸다
+        assert Message.objects.get().reading == "read"
     assert _lines(card)[0] != "*거래처 미정*"
 
 
@@ -286,6 +283,8 @@ def _confirm(who: Seat, m: Message) -> None:
         data[f"code-{i}"] = line["code"] or ""
         data[f"qty-{i}"] = "" if line["qty"] is None else str(line["qty"])
         data[f"unit-{i}"] = line["unit"] or ""
+    with with_tenant(who.tenant):
+        data["draft-version"] = flows.version(Message.objects.get(pk=m.pk))
     with use_clock(_at(2)):
         assert who.client.post(who.url(f"m/{m.id}/"), data).status_code == 303
 

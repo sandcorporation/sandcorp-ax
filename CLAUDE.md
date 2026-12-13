@@ -24,6 +24,7 @@ AX 서비스(업무 AI 전환, 멀티테넌트). Django + PostgreSQL + `sandcorp
 - 고정 대기 금지 — 시각은 `FixedClock`, 기다림은 사건(`expect`). 시험은 바깥 네트워크에 나가지 않는다.
 - PR 검사 잡은 `timeout-minutes: 10`(멈춘 잡만 끊는 안전선). matrix·샤드·xdist 로 맞추지 않는다.
 - 새 시험은 test-speed-budget 스킬 「시험 짜는 법」을 따른다: 단위는 DB·네트워크·sleep 없이, DB 는 꼭 필요한 시험만, e2e 는 핵심 흐름만.
+- 예문마다 시험을 더하지 않는다. 새로 틀린 글은 평가 묶음(`orders/evals/`)이나 단어지도에 넣는다.
 
 ## CI·배포
 

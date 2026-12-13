@@ -35,7 +35,11 @@ from conftest import call_failed_key
 from orders.tests.test_customers import PHONED, _load, _paste
 from web.tests.test_logout import _returning_to, _sign_in
 
-pytestmark = [pytest.mark.e2e, pytest.mark.timeout(3, func_only=True)]
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.timeout(3, func_only=True),
+    pytest.mark.usefixtures("recorded_drafts"),
+]
 
 SHOTS = os.environ.get("AX_SHOTS", "")
 """사진을 남길 폴더(눈 확인용). 비우면 찍지 않는다."""

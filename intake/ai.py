@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from decimal import Decimal
@@ -52,7 +53,9 @@ def admin_emails() -> list[str]:
     return sorted({e for e in users if e})
 
 
-def _limited(paste: Paste, message: Message, run: AiRun, rest: list[str]) -> None:
+def limited(
+    paste: Paste, message: Message, run: AiRun, rest: list[str], *, reading: bool = False
+) -> None:
     """한도에 걸림 — 원장에 남기고, 그달 아직 메일이 닿지 않았으면 관리자에게 메일.
 
     메일이 실패하면 원장 줄에 `mail_failed` 를 남기고, 다음에 한도에 걸릴 때 다시 보낸다.
@@ -66,7 +69,13 @@ def _limited(paste: Paste, message: Message, run: AiRun, rest: list[str]) -> Non
         actor_id=paste.pasted_by_id,
         paste=paste,
         message=message,
-        data={"run": run.pk, "month": month, "mailed": first, "messages": [message.pk, *rest]},
+        data={
+            "run": run.pk,
+            "month": month,
+            "mailed": first,
+            "messages": [message.pk, *rest],
+            **({"read": True} if reading else {}),  # 읽기의 까닭은 건에 있다(`statuses`)
+        },
     )
     if first:
         tenant = current_tenant()
@@ -149,7 +158,7 @@ def suggest(paste: Paste, principal: Principal) -> int:
         )
         if run.status == AiRun.Status.BUDGET_EXCEEDED:
             # 이번 묶음의 나머지도 같은 한도에 걸린다 — 그 건들도 한도로 멈춘 것으로 남긴다.
-            _limited(paste, message, run, [m.pk for m, _ in asks[i + 1 :]])
+            limited(paste, message, run, [m.pk for m, _ in asks[i + 1 :]])
             return done
         found = flow.ai_found(ask, (run.output or {}).get("json"))
         entry = LedgerEntry.objects.create(
@@ -175,23 +184,26 @@ def suggest(paste: Paste, principal: Principal) -> int:
     return done
 
 
-def ready(paste: Paste) -> None:
-    """AI 후보 채움이 끝났다(또는 물을 것이 없다) — 확인할 건을 카드에 넣을 자리."""
+def ready(paste: Paste, ids: Sequence[str] | None = None) -> None:
+    """AI 후보 채움·읽기가 끝났다(또는 물을 것이 없다) — 확인할 건을 카드에 넣을 자리.
+
+    읽는 중인 건은 건너뛴다. `ids` 를 주면 그 건들만."""
     with transaction.atomic():
-        messages = list(
-            paste.messages.select_related("paste")
-            .filter(state__in=Message.OPEN)
-            .order_by("position")
-        )
+        found = paste.messages.select_related("paste").filter(state__in=Message.OPEN)
+        if ids is not None:
+            found = found.filter(pk__in=ids)
+        messages = list(found.exclude(reading__in=Message.BUSY).order_by("position"))
         for message in messages:
             flows.of(message).on_ready(message)
         cases_ready(messages)
 
 
 def queue(paste: Paste, principal: Principal) -> Outbox | None:
-    """붙여넣은 묶음의 AI 후보 채움을 워커 일감으로 — 요청은 AI 를 부르지 않는다.
+    """붙여넣은 묶음의 AI 일(읽기 또는 후보 채움)을 워커 일감으로 — 요청은 AI 를 부르지 않는다.
 
     물을 것이 없으면 일감 없이 바로 카드 자리(`ready`)로 간다."""
+    if flows.for_paste(paste).queue_read(paste, principal):
+        return None
     settings = FlowSettings.current(flows.for_paste(paste).key)
     asks = _asks(paste, settings) if settings.ai_enabled else []
     if not asks:
@@ -200,9 +212,14 @@ def queue(paste: Paste, principal: Principal) -> Outbox | None:
     payload = {
         "paste": paste.pk,
         "messages": [m.pk for m, _ in asks],
-        "principal": {**asdict(principal), "scopes": sorted(principal.scopes)},
+        "principal": principal_data(principal),
     }
     return outbox.enqueue(TOPIC, payload, idempotency_key=paste.pk, max_attempts=ATTEMPTS)
+
+
+def principal_data(principal: Principal) -> dict[str, Any]:
+    """일감에 싣는 모양(`principal_from` 의 짝)."""
+    return {**asdict(principal), "scopes": sorted(principal.scopes)}
 
 
 def principal_from(data: dict[str, Any]) -> Principal:
@@ -261,6 +278,8 @@ def statuses(messages: list[Message]) -> dict[str, Status]:
     ).order_by("at", "id")
     for entry in entries:
         data = entry.data or {}
+        if data.get("read"):  # 읽기 호출 — 후보 단계가 아니다
+            continue
         if entry.action == LedgerEntry.Action.AI_LIMITED:
             for message_id in data.get("messages", [entry.message_id]):
                 results[message_id] = LIMITED

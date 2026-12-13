@@ -10,6 +10,7 @@ from django.core.management.base import BaseCommand, CommandError, CommandParser
 from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.core.models import Tenant
 
+from accounts.tenants import is_demo
 from orders import reference
 
 
@@ -25,6 +26,8 @@ class Command(BaseCommand):
         if tenant is None:
             raise CommandError(f"테넌트 없음: {slug}")
         data = json.loads(path.read_text(encoding="utf-8"))
+        if "words" in data and not is_demo(tenant):  # 쌓인 말을 통째로 바꾼다
+            raise CommandError(f"`words` 칸이 있는 자료는 시연 테넌트에만 넣는다: {slug}")
         with with_tenant(tenant):
             ref = reference.replace(data)
         self.stdout.write(

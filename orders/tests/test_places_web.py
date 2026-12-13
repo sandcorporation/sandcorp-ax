@@ -20,6 +20,8 @@ from orders.tests.test_export import DATA, _confirm, _download
 from orders.tests.test_export import _paste as _paste_one
 from slack import cards
 
+pytestmark = pytest.mark.usefixtures("recorded_drafts")
+
 PLACES = "상토 10포 2층 회의실, 3층 로비, 5층 탕비실"
 THREE = HEAD + f"[박말순] [오전 9:00] {PLACES}"
 ASKED = "수량(2층 회의실·3층 로비·5층 탕비실 곳마다인지)"
@@ -85,14 +87,6 @@ def test_registering_the_customer_later_does_not_ask_again(seat_a: Seat) -> None
     assert _card(seat_a, _fresh(seat_a, m))["ask-places"] == "each"
     assert _post(seat_a, m, **{"drop-1": "1"}).status_code == 303
     assert _qtys(seat_a, m) == [30]
-
-
-def test_draft_saved_before_the_question_opens_with_it(seat_a: Seat) -> None:
-    (m,) = _paste(seat_a, THREE)
-    with with_tenant(seat_a.tenant):
-        del m.draft["asks"]
-        draft = services.current_draft(m)
-    assert draft.places_ask and len(draft.places_ask.words) == 3
 
 
 def test_date_split_and_places_are_answered_one_by_one(seat_a: Seat) -> None:

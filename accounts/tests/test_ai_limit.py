@@ -14,7 +14,20 @@ from sandcorp_kit.usage.signals import limit_changed
 from accounts.models import Invite
 from accounts.testing import Seat, seat
 from intake.models import LedgerEntry
-from orders.tests.test_ai import _answer, _ledger, _load, _paste
+from orders.tests.test_confirm_box import _load
+from orders.tests.test_intake_read import SUN, _post, _sun_case, _two_lines, _work
+
+
+def _paste(s: Seat, fake: FakeProvider) -> None:
+    """붙여넣고 건 읽기·품목 읽기 일감까지."""
+    _post(s, fake, SUN)
+    _work(fake)
+    _work(fake)
+
+
+def _ledger(s: Seat, action: str) -> list[LedgerEntry]:
+    with with_tenant(s.tenant):
+        return list(LedgerEntry.objects.filter(action=action))
 
 
 def _usd(s: Seat) -> int:
@@ -69,7 +82,7 @@ def test_admin_changes_limit_and_next_ai_call_uses_it(
     # 다시 올리면 다음 호출은 부른다.
     assert _change(admin, "5", 1, "다시 올림").status_code == 303
     assert _usd(a) == 5_000_000
-    fake = FakeProvider().script(_answer({"customer": "C001", "lines": []}), _answer({"lines": []}))
+    fake = FakeProvider().script(_sun_case(), _two_lines())
     _paste(a, fake)
     assert len(fake.requests) == 2
 
@@ -117,7 +130,7 @@ def test_limit_banner_follows_current_limit(two_tenants: tuple[Seat, Seat]) -> N
     # 올리면 바로 사라지고, 다음 붙여넣기는 AI 를 부른다.
     _change(admin, "30", 1, "다시 올림")
     assert banner not in a.client.get(a.url()).content.decode()
-    fake = FakeProvider().script(_answer({"customer": "C001", "lines": []}), _answer({"lines": []}))
+    fake = FakeProvider().script(_sun_case(), _two_lines())
     _paste(a, fake)
     assert len(fake.requests) == 2
     assert banner not in a.client.get(a.url()).content.decode()

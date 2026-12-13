@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, timedelta
-from typing import Any
+from typing import Any, TypedDict
 
 from django.contrib.auth.models import AbstractBaseUser
 from django.db import transaction
@@ -13,7 +13,10 @@ from django.db import transaction
 from connector import writes
 from intake import printing
 from intake.models import Printout
-from orders import parser, reference, services
+from orders import reference, services
+from orders.catalog import Reference, apart
+from orders.draft import as_float, tidy
+from orders.ledger import CANCELLED, Row, row_item_label
 
 FLOW = "orders"
 ROUNDS: tuple[str, ...] = ("오전", "오후")
@@ -29,7 +32,56 @@ class NothingToLoad(ValueError):
     """그 회차에 실을 주문(취소 아닌 줄)이 없다 — 출력하지 않는다."""
 
 
-def round_of(row: parser.Row, picks: Mapping[str, str]) -> str:
+class DispatchRow(TypedDict):
+    id: str
+    date: str
+    driver: str
+    seq: str
+    customer: str
+    twin: str  # 동명 구분 값
+    apart: str  # 동명일 때만: 이름 뒤에 붙이는 「 · 구분 값 · 전화」
+    phone: str
+    item: str
+    qty: str
+    note: str
+    alert: str
+    cancelled: bool
+    duplicated: bool  # 엑셀에 같은 id 두 줄
+
+
+def dispatch_rows(ref: Reference, ledger: Sequence[Row], day: str) -> list[DispatchRow]:
+    """배송일별, 취소 제외(인쇄 뒤 취소된 줄은 남겨 표시)."""
+    out: list[DispatchRow] = []
+    for r in ledger:
+        if r.delivery_date != day or (r.status == CANCELLED and not r.printed):
+            continue
+        c = ref.customer(r.customer_code)
+        out.append(
+            {
+                "id": r.id,
+                "date": r.delivery_date,
+                "driver": r.driver or "",
+                "seq": r.seq or "",
+                "customer": c.name if c else r.customer_name,
+                "twin": ref.twin(c),
+                "apart": apart(ref, c),
+                "phone": c.phone if c else "",
+                "item": row_item_label(ref, r),
+                "qty": f"{tidy(r.qty)}{r.unit or ''}",
+                "note": " / ".join(x for x in (r.note, r.check) if x),
+                "alert": r.alert or "",
+                "cancelled": r.status == CANCELLED,
+                "duplicated": r.mismatch,
+            }
+        )
+
+    def order(row: DispatchRow) -> tuple[str, float]:
+        return (row["driver"] or "힣", as_float(row["seq"]) or 999)
+
+    return sorted(out, key=order)
+
+
+def round_of(row: Row, picks: Mapping[str, str]) -> str:
     """고른 회차가 있으면 그것, 없으면 엑셀 사본의 회차 칸(오전·오후일 때만)."""
     picked = picks.get(row.id, UNSET)
     if picked:
@@ -43,7 +95,7 @@ def picks() -> dict[str, str]:
 
 @dataclass(frozen=True)
 class Line:
-    row: parser.DispatchRow
+    row: DispatchRow
     round: str
     unwritten: bool
     pending: bool = False  # 앱에서 고쳤고 엑셀엔 아직 — 앱 값을 보인다
@@ -80,7 +132,7 @@ def next_day(today: date) -> date:
     days = [
         day
         for r in services.ledger_rows()
-        if r.status != parser.CANCELLED and not r.shipped
+        if r.status != CANCELLED and not r.shipped
         for day in [_day(r.delivery_date)]
         if day is not None and day >= today
     ]
@@ -96,12 +148,12 @@ def board(day: date) -> Board:
     lines = [
         Line(
             d,
-            round_of(parser.Row(id=d["id"], received_at="", seq=d["seq"]), chosen),
+            round_of(Row(id=d["id"], received_at="", seq=d["seq"]), chosen),
             d["id"] not in sheet and d["id"] not in by_hand,
             d["id"] in pending,
             named.get(d["id"]) or d["driver"],
         )
-        for d in parser.dispatch_rows(reference.current(), rows, day.isoformat())
+        for d in dispatch_rows(reference.current(), rows, day.isoformat())
     ]
     return Board(day, lines, printing.of_day(FLOW, day))
 

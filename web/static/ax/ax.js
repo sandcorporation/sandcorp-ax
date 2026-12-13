@@ -194,6 +194,35 @@ document.addEventListener("DOMContentLoaded", () => {
   setTimeout(poll, 3000);
 });
 
+// 읽는 중(data-read-poll): 열어 둔 잠긴 건이 다음 단계로 가면 다시 그린다. 다른 건을 고치는 중이면
+// 상태 줄만 바꾼다.
+document.addEventListener("DOMContentLoaded", () => {
+  const box = document.querySelector("[data-read-poll]");
+  if (!box) return;
+  const before = JSON.parse(document.getElementById("reading-now").textContent);
+  const open = box.dataset.openCase;
+  const poll = async () => {
+    try {
+      const response = await fetch(box.dataset.readPoll, { headers: { Accept: "application/json" } });
+      if (response.ok) {
+        const now = (await response.json()).reading;
+        if (open && now[open] !== before[open]) {
+          location.replace(`${location.pathname}?m=${open}`);
+          return;
+        }
+        if (!Object.keys(now).length) {
+          box.querySelector("[data-read-text]").textContent = "다 읽었습니다";
+          return;
+        }
+      }
+    } catch {
+      // 연결이 잠깐 끊겨도 다음 차례에 다시 묻는다.
+    }
+    setTimeout(poll, 2000);
+  };
+  setTimeout(poll, 2000);
+});
+
 // 좁은 화면 메뉴(data-open): 이름·남은 수가 보이는 서랍을 연다.
 document.addEventListener("click", (event) => {
   const opener = event.target instanceof Element && event.target.closest("[data-open]");
@@ -517,6 +546,41 @@ window.addEventListener("pageshow", () => {
   for (const form of document.querySelectorAll("form[data-sent]")) delete form.dataset.sent;
 });
 
+// 거래처를 고르면 화면의 값을 남기고 그 거래처로 품목을 다시 읽는다. 사람이 바꾼 때만.
+// 글쇠로 옮겨 다니는 중에는 Enter 나 칸을 벗어날 때까지 기다린다 — 지나친 거래처마다 읽으면 과금된다.
+(() => {
+  const isPick = (el) => el.name === "customer" || el.name === "customer_other";
+  const formOf = (event) => (isPick(event.target) ? event.target.closest("form[data-reread]") : null);
+  let arrowing = false;
+  const differs = (form) =>
+    (form.elements.customer_other?.value || form.elements.customer?.value || "") !==
+    form.elements["draft-customer"].value;
+  const send = (form) => {
+    arrowing = false;
+    if (differs(form)) form.requestSubmit(form.querySelector('[value="reread"]'));
+  };
+  document.addEventListener("pointerdown", (event) => {
+    if (isPick(event.target.closest("label")?.control ?? event.target)) arrowing = false; // 라벨도
+  });
+  document.addEventListener("keydown", (event) => {
+    const form = formOf(event);
+    if (!form) return;
+    if (event.key !== "Enter") arrowing = true;
+    else if (differs(form)) {
+      event.preventDefault();
+      send(form);
+    }
+  });
+  document.addEventListener("change", (event) => {
+    const form = formOf(event);
+    if (form && event.isTrusted && !arrowing) send(form);
+  });
+  document.addEventListener("focusout", (event) => {
+    const form = formOf(event);
+    if (form && arrowing && event.relatedTarget?.name !== event.target.name) send(form);
+  });
+})();
+
 // 확인할 건에서 고치던 값(이슈 422): 다른 건·메뉴에 다녀와도 남게 이 탭의 저장소에 둔다. 주문 글에는 이름·전화번호가
 // 있어 로그인·회사가 바뀌거나, 로그아웃하거나, 건이 끝나면 버린다. 저장한 값이 아니라서 되살리면 알린다.
 (() => {
@@ -709,3 +773,60 @@ window.addEventListener("pageshow", () => {
   new ResizeObserver(place).observe(document.body);
   place();
 })();
+
+// 물음의 보기 단추(data-fill): 그 칸에 값을 넣는다. 품목이면 위의 change 처리가 단가·단위를 맞춘다.
+const fillField = (id, value) => {
+  const field = document.getElementById(id);
+  if (!field || value === undefined) return;
+  field.value = value;
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+  field.dispatchEvent(new Event("change", { bubbles: true }));
+};
+document.addEventListener("click", (event) => {
+  const button = event.target instanceof Element && event.target.closest("[data-fill]");
+  if (!button) return;
+  fillField(button.dataset.fill, button.dataset.value);
+  if (button.dataset.valueAlso) fillField(button.dataset.fillAlso, button.dataset.valueAlso);
+});
+
+// 품목 찾기(data-find): 품목 칸의 「전체」 목록에서 이름·규격·코드로 추려 단추로 낸다. 띄어쓰기는 접는다.
+const FOUND_LIMIT = 8;
+const foldWord = (text) => text.replace(/\s+/g, "").toLowerCase();
+const showFound = (input) => {
+  const select = document.getElementById(input.dataset.find);
+  const list = input.nextElementSibling;
+  const say = list.nextElementSibling;
+  const word = foldWord(input.value);
+  const found = word
+    ? [...select.querySelectorAll('optgroup[label="전체"] option')].filter((o) => foldWord(o.textContent).includes(word))
+    : [];
+  list.replaceChildren(
+    ...found.slice(0, FOUND_LIMIT).map((option) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "sc-btn sc-btn--secondary sc-btn--sm";
+      button.textContent = option.textContent;
+      button.addEventListener("click", () => {
+        fillField(select.id, option.value);
+        input.value = "";
+        showFound(input);
+        select.focus();
+      });
+      const item = document.createElement("li");
+      item.append(button);
+      return item;
+    }),
+  );
+  list.hidden = !found.length;
+  say.textContent = !word ? "" : found.length ? `${found.length}개` : "맞는 품목 없음";
+};
+document.addEventListener("input", (event) => {
+  if (event.target.matches?.("[data-find]")) showFound(event.target);
+});
+// 찾기 칸의 Enter 는 확인이 아니라 첫 결과를 고른다
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Enter" || !event.target.matches?.("[data-find]")) return;
+  event.preventDefault();
+  event.stopPropagation();
+  event.target.nextElementSibling.querySelector("button")?.click();
+}, true);

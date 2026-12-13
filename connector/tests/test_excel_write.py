@@ -23,9 +23,12 @@ from connector.fake_helper import Disabled, LocalServer, XlsxFile
 from connector.models import Helper as HelperRow
 from connector.models import Job, SnapshotRow, Write
 from connector.testing import bind, job_of
+from intake import flows
 from intake.models import LedgerEntry, Message
 from orders import reference
 from orders.models import OrderLine
+
+pytestmark = pytest.mark.usefixtures("recorded_drafts")
 
 DATA = Path(__file__).parents[2] / "orders" / "tests" / "data" / "reference.json"
 T0 = datetime(2026, 4, 14, 0, 0, tzinfo=UTC)
@@ -77,6 +80,8 @@ def _confirmed(seat: Seat) -> Message:
         "delivery_date": d["delivery_date"],
         "note": d["note"],
     }
+    with with_tenant(seat.tenant):
+        form["draft-version"] = flows.version(m)
     for i, line in enumerate(d["lines"]):
         form |= {f"code-{i}": line["code"], f"qty-{i}": str(line["qty"]), f"unit-{i}": line["unit"]}
     with use_clock(FixedClock(T0 + timedelta(seconds=20))):

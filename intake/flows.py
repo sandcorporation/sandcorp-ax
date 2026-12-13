@@ -27,6 +27,7 @@ from typing import Any
 
 from django.contrib.auth.base_user import AbstractBaseUser
 from django.http import HttpRequest, QueryDict
+from sandcorp_kit.core.principal import Principal
 
 from intake.models import FlowSettings, Message, Paste
 
@@ -114,6 +115,9 @@ class Missing(Exception):
         self.missing = missing
 
 
+SCREEN = "screen"  # `Flow.missing` 의 칸 이름: 빈 칸이 아니라 화면에서 확인할 표시
+
+
 class Stale(Exception):
     """카드 폼이 본 초안이 지금 초안과 다르다 — 그 폼은 저장하지 않는다."""
 
@@ -179,6 +183,7 @@ class Flow:
     output: Slot | None = None  # 출력물 화면
     review: Slot | None = None  # 확인 필요 보기 화면
     directory: Slot | None = None  # 기준 자료를 찾아보는 화면(읽기 전용)
+    words: Slot | None = None  # 글의 말을 코드로 잇는 사전 화면(`flow.manage`)
     extra_writes: Slot | None = None  # 쓰기 상태의 둘째 갈래: 업무가 따로 쓰는 장부
     extra_writes_scope: str = ""  # 그 갈래를 보는 권한
     # 「확인」 뒤에 붙는 흐름의 단추들. 「확인」 앞에 두면 Enter 가 그 단추를 누른다.
@@ -205,8 +210,19 @@ class Flow:
         return []
 
     def drafts(self, text: str, today: str) -> list[tuple[str, dict[str, Any]]]:
-        """붙여넣은 글 → 건마다 (원문, 초안)."""
+        """붙여넣은 글 → 건마다 (원문, 초안). 일감으로 읽는 업무는 원문 전체를 담은 빈 건 하나."""
         raise NotImplementedError
+
+    reading_state: str = ""  # 접수 때 건의 읽기 상태(`Message.Reading`). 빈 값은 바로 읽는 업무
+
+    def queue_read(self, paste: Paste, principal: Principal) -> bool:
+        """접수한 묶음을 읽는 일감을 남긴다(부른 쪽 트랜잭션). 맡았으면 True — 읽기가 끝날 때
+        AI 후보·카드 자리(`intake.ai.ready`)는 흐름이 부른다."""
+        return False
+
+    def loose(self, paste: Paste) -> list[str]:
+        """묶음에서 어느 건에도 들지 않은 원문 줄."""
+        return []
 
     def page_context(self) -> dict[str, Any]:
         return {}
@@ -253,6 +269,14 @@ class Flow:
             if not str(form.get(f.name, "")).strip()
         ]
 
+    def notices(self, message: Message) -> list[Alert]:
+        """초안 값에 담기지 않은 것을 알리는 말 — 확인 화면과 Slack 카드에 함께 보인다."""
+        return []
+
+    def screen_marks(self, message: Message) -> list[str]:
+        """카드를 안 보고는 확인할 수 없게 하는 표시들(Slack 카드에 그대로 보인다)."""
+        return []
+
     def customer_code(self, draft: Mapping[str, Any]) -> str:
         """초안에서 정해진 거래처 코드(후보는 아니다). 모르면 빈 글."""
         return ""
@@ -265,7 +289,9 @@ class Flow:
         """초안 없이 원문만으로 한 줄(버린 건 목록 등). 무슨 건인지(누구·무엇)가 앞에 온다."""
         return message.text
 
-    def rework(self, message: Message, post: QueryDict, action: str) -> bool:
+    def rework(
+        self, message: Message, post: QueryDict, action: str, principal: Principal | None = None
+    ) -> bool:
         """확인 말고 초안만 고치는 동작(예: 줄 더하기). 맡았으면 고친 초안을 저장하고 True."""
         return False
 

@@ -7,46 +7,54 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import pytest
 from django.http import QueryDict
 from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat
 from intake import confirming, flows
 from intake.models import Message
-from orders import flow, services
-from orders import parser as P
+from orders import catalog, flow, services
+from orders import confirming as order_confirming
+from orders import draft as drafting
 from orders.models import OrderLine
+from orders.tests.stored import PRICE_LISTS
 from orders.tests.test_customers import HEAD, _card, _confirm, _fresh, _load, _page, _paste
-from orders.tests.test_parser_quantity import PRICE_LISTS
 
-REF = P.reference_from_dict({"products": PRICE_LISTS["agri"], "customers": []})
+pytestmark = pytest.mark.usefixtures("recorded_drafts")
+
+REF = catalog.reference_from_dict({"products": PRICE_LISTS["agri"], "customers": []})
 ASK = {"kind": "places", "words": ["2층", "3층"], "options": ["each", "total"], "answer": ""}
 
 
-def _draft(text: str = "상토 10포") -> P.Draft:
-    return P.parse(REF, text, today="2026-04-14")
+def _draft(text: str = "상토 10포") -> drafting.Draft:
+    """물음이 생기기 전의 옛 초안."""
+    line = drafting.Line(raw=text, line_text=text, code="S1", qty_raw=10, qty=10, unit="포")
+    return drafting.Draft(
+        text=text, original=text, date="2026-04-14", lines=[line], asks=[], legacy=True
+    )
 
 
-def _asking(**changes: str) -> P.Draft:
+def _asking(**changes: str) -> drafting.Draft:
     draft = _draft()
-    draft.asks = [P.Ask("places", ["2층", "3층"], ["each", "total"], **changes)]
+    draft.asks = [drafting.Ask("places", ["2층", "3층"], ["each", "total"], **changes)]
     return draft
 
 
-def _stored(draft: P.Draft) -> dict[str, Any]:
-    data: dict[str, Any] = json.loads(json.dumps(P.draft_to_dict(draft)))
+def _stored(draft: drafting.Draft) -> dict[str, Any]:
+    data: dict[str, Any] = json.loads(json.dumps(drafting.draft_to_dict(draft)))
     return data
 
 
 def test_saved_draft_opens_with_its_asks_and_answer() -> None:
     draft = _asking(answer="each")
-    assert P.draft_from_dict(_stored(draft)).asks == draft.asks
+    assert drafting.draft_from_dict(_stored(draft)).asks == draft.asks
 
 
 def test_draft_from_before_asks_opens_without_them() -> None:
     old = _stored(_draft())
     del old["asks"]
-    assert P.draft_from_dict(old).asks is None
+    assert drafting.draft_from_dict(old).asks is None
 
 
 def test_draft_saved_by_a_later_version_opens() -> None:
@@ -54,23 +62,25 @@ def test_draft_saved_by_a_later_version_opens() -> None:
     data["later"] = 1
     for part in (data["customer"], data["lines"][0], data["consult"], data["asks"][0]):
         part["later"] = 1
-    assert P.draft_from_dict(data).asks == _asking().asks
+    assert drafting.draft_from_dict(data).asks == _asking().asks
 
 
 def test_unanswered_ask_blocks_and_answer_opens_it() -> None:
-    asked = [m for m in P.validate(REF, _asking()) if m["field"].startswith("ask.")]
+    asked = [m for m in order_confirming.validate(REF, _asking()) if m["field"].startswith("ask.")]
     assert asked == [{"field": "ask.places", "msg": "수량(2층·3층 곳마다인지)"}]
-    answered = P.validate(REF, _asking(answer="total"))
+    answered = order_confirming.validate(REF, _asking(answer="total"))
     assert not [m for m in answered if m["field"].startswith("ask.")]
 
 
 def test_date_ask_is_answered_by_the_delivery_date() -> None:
     draft = _draft()
-    draft.asks = [P.Ask("date", ["내일", "모레"], ["2026-04-15", "2026-04-16"])]
+    draft.asks = [drafting.Ask("date", ["내일", "모레"], ["2026-04-15", "2026-04-16"])]
     draft.delivery_date = ""
-    assert {"field": "ask.date", "msg": "배송일(내일·모레)"} in P.validate(REF, draft)
+    assert {"field": "ask.date", "msg": "배송일(내일·모레)"} in order_confirming.validate(
+        REF, draft
+    )
     draft.delivery_date = "2026-04-16"
-    assert not [m for m in P.validate(REF, draft) if m["field"] == "ask.date"]
+    assert not [m for m in order_confirming.validate(REF, draft) if m["field"] == "ask.date"]
 
 
 def test_answer_counts_as_a_change_only_when_there_is_an_ask() -> None:
@@ -82,14 +92,17 @@ def test_answer_counts_as_a_change_only_when_there_is_an_ask() -> None:
 
 
 def test_choosing_another_customer_keeps_the_answer() -> None:
-    draft = P.set_customer(REF, _asking(answer="each"), "C001", [])
+    draft = order_confirming.set_customer(REF, _asking(answer="each"), "C001", [])
     assert draft.asks == _asking(answer="each").asks
 
 
-def test_turning_other_into_order_reads_the_asks() -> None:
-    draft = _draft("안녕하세요")
-    assert (draft.kind, draft.asks) == ("other", None)
-    assert P.set_kind(REF, draft, "order", []).asks == []
+def test_split_ask_blocks_until_it_is_one_customer() -> None:
+    draft = _draft()
+    draft.asks = [drafting.Ask("split", ["박말순", "편옥자"], ["one"])]
+    ask = {"field": "ask.split", "msg": "손님마다 빈 줄로 띄우세요"}
+    assert ask in order_confirming.validate(REF, draft)
+    draft.asks[0].answer = "one"
+    assert ask not in order_confirming.validate(REF, draft)
 
 
 def test_form_carries_the_answers() -> None:
@@ -128,7 +141,7 @@ def test_ask_blocks_web_and_slack_until_answered(two_tenants: tuple[Seat, Seat])
         assert not [x for x in flows.of(fresh).missing(fresh) if x["field"].startswith("ask.")]
 
 
-def test_old_order_draft_gets_its_asks_when_opened(two_tenants: tuple[Seat, Seat]) -> None:
+def test_old_order_draft_without_asks_opens_with_its_lines(two_tenants: tuple[Seat, Seat]) -> None:
     a, _ = two_tenants
     _load(a)
     (m,) = _paste(a, KNOWN + "상토 10포")
@@ -136,7 +149,7 @@ def test_old_order_draft_gets_its_asks_when_opened(two_tenants: tuple[Seat, Seat
         del m.draft["asks"]
         lines = m.draft["lines"]
         draft = services.current_draft(m)
-    assert draft.asks == []
+    assert draft.asks is None
     assert [line.raw for line in draft.lines] == [x["raw"] for x in lines]
 
 

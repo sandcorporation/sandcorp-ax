@@ -13,11 +13,14 @@ from sandcorp_kit.core.context import with_tenant
 from accounts.testing import Seat
 from intake import confirming
 from intake.models import Message
-from orders import parser as P
-from orders import services
+from orders import catalog, services
+from orders import confirming as order_confirming
+from orders import draft as drafting
 from orders.models import OrderLine
 from orders.tests.test_customers import _card, _fresh, _load, _page, _paste, _screen
 from slack import cards
+
+pytestmark = pytest.mark.usefixtures("recorded_drafts")
 
 SEOUL = ZoneInfo("Asia/Seoul")
 NOON = datetime(2026, 12, 12, 12, 0, tzinfo=SEOUL)
@@ -78,36 +81,23 @@ def test_a_day_it_cannot_read_shows_the_words_until_a_date_is_typed(seat_a: Seat
     assert _delivered(seat_a, m) == ["2026-12-18"]
 
 
-@pytest.mark.parametrize(
-    ("clock", "day"),
-    [
-        (datetime(2026, 12, 12, 23, 59, tzinfo=SEOUL), "2026-12-12"),
-        (datetime(2026, 12, 13, 0, 1, tzinfo=SEOUL), "2027-01-12"),
-    ],
-)
-def test_received_day_turns_at_midnight_in_seoul(
-    two_tenants: tuple[Seat, Seat], clock: datetime, day: str
-) -> None:
-    a, _ = two_tenants
-    with use_clock(FixedClock(clock)):
-        _load(a)
-        (m,) = _paste(a, ASKED + "12일 배송")
-    assert m.draft["delivery_date"] == day
-
-
-def _old(who: Seat, m: Message, **changes: Any) -> P.Draft:
+def _old(who: Seat, m: Message, **changes: Any) -> drafting.Draft:
     """물음이 생기기 전에 저장한 초안 — 다음날로 채워 둔 채."""
     with with_tenant(who.tenant):
         del m.draft["asks"]
-        m.draft |= {"delivery_date": "2026-12-13", "date_flag": P.DATE_GUESSED} | changes
+        m.draft.pop("questions", None)  # 옛 초안
+        m.draft |= {"delivery_date": "2026-12-13", "date_flag": drafting.DATE_GUESSED} | changes
         return services.current_draft(m)
 
 
-def test_old_guessed_draft_is_read_again_when_opened(seat_a: Seat) -> None:
+def test_old_guessed_draft_opens_with_its_stored_date(seat_a: Seat) -> None:
     (m,) = _paste(seat_a, ASKED + "12월 초")
     draft = _old(seat_a, m)
-    assert (draft.delivery_date, draft.date_flag) == ("", "")
-    assert draft.asks and draft.asks[0].words == ["12월 초"]
+    assert (draft.delivery_date, draft.date_flag, draft.asks) == (
+        "2026-12-13",
+        drafting.DATE_GUESSED,
+        None,
+    )
 
 
 def test_old_draft_keeps_the_date_a_person_typed(seat_a: Seat) -> None:
@@ -115,7 +105,11 @@ def test_old_draft_keeps_the_date_a_person_typed(seat_a: Seat) -> None:
     later = (NOON + timedelta(days=8)).date().isoformat()
     draft = _old(seat_a, m, delivery_date=later, date_flag="")
     assert draft.delivery_date == later
-    assert not [x for x in P.validate(P.reference_from_dict({}), draft) if "ask." in x["field"]]
+    assert not [
+        x
+        for x in order_confirming.validate(catalog.reference_from_dict({}), draft)
+        if "ask." in x["field"]
+    ]
 
 
 # ── 고른 날의 확인 길(#428) ───────────────────────────────────────────────────────────────

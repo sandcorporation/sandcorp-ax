@@ -2,21 +2,25 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import Decimal
 from typing import Any
 
 from django.contrib.auth.models import AbstractBaseUser, AbstractUser
-from django.utils import timezone
 from sandcorp_kit.core.ids import new_ulid
 
 from connector import snapshots, writes
 from intake import flows, printing
-from intake.models import Message, Paste
-from orders import parser, reference
+from intake.models import Message
+from orders import confirming, reference, wordmap
+from orders import draft as drafting
+from orders.catalog import Customer, Reference
+from orders.draft import CustomerPick, Draft, Kind, Line, Number, Source, UnitMemo, number
+from orders.ledger import CANCELLED, Row, past_orders, refresh_links
 from orders.models import OrderLine, UnitMemory
+from orders.units import apply_unit
 
 SHEET = "orders"  # 엑셀 주문장부 — 어댑터 시트 키
 PENDING_CODE = "~new"  # 아직 코드가 없는 새 거래처를 확인 검사에서만 가리키는 값. 저장하지 않는다.
@@ -28,8 +32,8 @@ def _who(user: AbstractBaseUser) -> str:
     return (name or user.get_username())[:100]
 
 
-def _line_row(x: OrderLine) -> parser.Row:
-    return parser.Row(
+def _line_row(x: OrderLine) -> Row:
+    return Row(
         id=x.ref,
         received_at=x.received_on.isoformat(),
         at=x.at,
@@ -39,7 +43,7 @@ def _line_row(x: OrderLine) -> parser.Row:
         customer_code=x.customer_code,
         item_raw=x.item_raw,
         code=x.code,
-        qty=parser.number(x.qty),
+        qty=number(x.qty),
         unit=x.unit,
         price=x.price,
         delivery_date=x.delivery_on.isoformat() if x.delivery_on else "",
@@ -53,14 +57,14 @@ def _text(v: Any) -> str:
     return "" if v is None else str(v).strip()
 
 
-def _sheet_row(key: str, v: dict[str, Any]) -> parser.Row | None:
+def _sheet_row(key: str, v: dict[str, Any]) -> Row | None:
     """엑셀 주문장부 사본 한 줄 → 장부 줄. 받은 날이 없으면 장부로 쓰지 않는다."""
     received = _text(v.get("received_at"))[:10]
     if not received:
         return None
     qty, price = _text(v.get("qty")), _text(v.get("price"))
     try:
-        return parser.Row(
+        return Row(
             id=key,
             received_at=received,
             at=_text(v.get("at")),
@@ -70,9 +74,9 @@ def _sheet_row(key: str, v: dict[str, Any]) -> parser.Row | None:
             customer_code=_text(v.get("customer_code")) or None,
             item_raw=_text(v.get("item_raw")),
             code=_text(v.get("code")) or None,
-            qty=parser.number(qty) if qty else 0,
+            qty=number(qty) if qty else 0,
             unit=_text(v.get("unit")),
-            price=parser.number(price) if price else None,
+            price=number(price) if price else None,
             delivery_date=_sheet_date(v.get("delivery_date")),
             status=_text(v.get("status")) or "정상",
             check=_text(v.get("check")),
@@ -85,7 +89,7 @@ def _sheet_row(key: str, v: dict[str, Any]) -> parser.Row | None:
         return None
 
 
-def _overlaid(old: parser.Row, line: OrderLine) -> parser.Row:
+def _overlaid(old: Row, line: OrderLine) -> Row:
     """사본 줄에 앱 확인분을 겹친다. 회차·기사·출고는 사본 것을 둔다. 단가도 사본 것이다 —
     엑셀에 아직 없는 단가는 단가 일감이 따로 챙긴다(#332)."""
     new = _line_row(line)
@@ -95,8 +99,8 @@ def _overlaid(old: parser.Row, line: OrderLine) -> parser.Row:
     return new
 
 
-def ledger(twins: bool = False, loose: bool = False) -> tuple[list[parser.Row], set[str]]:
-    """해석기 장부와 엑셀 사본에서 온 줄 id.
+def ledger(twins: bool = False, loose: bool = False) -> tuple[list[Row], set[str]]:
+    """대조에 쓰는 장부와 엑셀 사본에서 온 줄 id.
 
     장부 = 엑셀 주문장부 사본(id 가 있는 줄) + 아직 사본에 없는 확인 주문 줄(도우미가 있을 때
     「직접 넣음」으로 닫은 줄은 빼고 — 손으로 넣은 엑셀 줄이 그 주문이다). 사본에 있어도 앱에서
@@ -105,8 +109,8 @@ def ledger(twins: bool = False, loose: bool = False) -> tuple[list[parser.Row], 
     엑셀에 같은 id 두 줄이면 첫 줄만 싣고, `twins` 면(배차표) 둘째 줄부터도 사본 차례에 싣는다.
     `loose` 면(중복·지난 주문 판정) 파일 사본의 id 없는 줄도 `anon` 줄로 싣는다.
     """
-    rows: dict[str, parser.Row] = {}
-    order: list[parser.Row] = []
+    rows: dict[str, Row] = {}
+    order: list[Row] = []
     for key, values in snapshots.rows(SHEET):
         row = _sheet_row(key, values)
         if row is not None and (twins or key not in rows):
@@ -136,7 +140,7 @@ def ledger(twins: bool = False, loose: bool = False) -> tuple[list[parser.Row], 
     return every, sheet
 
 
-def _anon_rows() -> list[parser.Row]:
+def _anon_rows() -> list[Row]:
     out = []
     for pk, values in snapshots.unkeyed_file_rows(SHEET):
         row = _sheet_row(f"~{pk}", values)  # 임시 id — 새 사본이면 바뀌어 중복을 다시 묻는다
@@ -146,30 +150,17 @@ def _anon_rows() -> list[parser.Row]:
     return out
 
 
-def draft_ledger() -> list[parser.Row]:
+def draft_ledger() -> list[Row]:
     """초안을 만들고 확인할 때의 장부 — id 없는 파일 줄까지."""
     return ledger(loose=True)[0]
 
 
-def ledger_rows() -> list[parser.Row]:
+def ledger_rows() -> list[Row]:
     return ledger()[0]
 
 
-def unit_memory() -> dict[str, parser.UnitMemo]:
-    return {m.key: parser.UnitMemo(m.unit, m.ratio) for m in UnitMemory.objects.all()}
-
-
-def parse(text: str, today: str) -> list[parser.Draft]:
-    """붙여넣은 글을 메시지별로 나눠 문맥 테넌트의 기준 자료로 초안을 만든다."""
-    ref, rows, memory = reference.current(), draft_ledger(), unit_memory()
-    return [
-        parser.parse(ref, part, today=today, ledger=rows, unit_memory=memory)
-        for part in parser.split_paste(text, ref)
-    ]
-
-
-def drafts(paste: Paste) -> list[parser.Draft]:
-    return parse(paste.text, timezone.localdate(paste.pasted_at).isoformat())
+def unit_memory() -> dict[str, UnitMemo]:
+    return {m.key: UnitMemo(m.unit, m.ratio) for m in UnitMemory.objects.all()}
 
 
 # ── 확인 ─────────────────────────────────────────────────────────────────────────────────
@@ -178,7 +169,7 @@ def drafts(paste: Paste) -> list[parser.Draft]:
 @dataclass(frozen=True)
 class LineEdit:
     code: str | None
-    qty: parser.Number | None
+    qty: Number | None
     unit: str | None
     at: int  # 화면에 그린 초안의 몇째 줄인가(초안보다 크면 새 줄)
 
@@ -187,7 +178,7 @@ class LineEdit:
 class Edits:
     """확인할 건에서 사람이 고른·고친 값."""
 
-    kind: parser.Kind
+    kind: Kind
     customer: str | None
     lines: list[LineEdit]
     delivery_date: str
@@ -200,42 +191,73 @@ class Edits:
     picked: str = ""  # 배송일 물음에서 고른 날. 날짜 칸이 비었을 때 답이다
 
 
+def fresh(draft: Draft) -> Draft | None:
+    """AI·손으로 만든 새 초안이면 그 초안."""
+    return None if draft.legacy else draft
+
+
 def current_draft(
     message: Message,
-    ref: parser.Reference | None = None,
-    rows: list[parser.Row] | None = None,
-) -> parser.Draft:
+    ref: Reference | None = None,
+    rows: list[Row] | None = None,
+) -> Draft:
     """저장한 초안에 지금의 장부를 다시 맞춘다. 건 여럿이면 ref·rows 를 한 번만 읽어 넘긴다."""
     ref = ref or reference.current()
     rows = draft_ledger() if rows is None else rows
-    draft = parser.draft_from_dict(message.draft)
-    if draft.asks is None and draft.kind == "order":
-        # 물음과 저절로 채운 날만 다시 셈한다. 줄은 사람이 고쳤을 수 있어 읽지 않는다
-        got = parser.read(ref, draft.text, draft.date)
-        draft.asks = got.asks
-        parser.share_places(draft.lines, got)
-        if draft.date_guessed:
-            draft.delivery_date, draft.date_flag = got.date, got.date_flag
+    draft = drafting.draft_from_dict(message.draft)
     if draft.ref_past:
-        draft.past_orders = parser.past_orders(ref, draft, rows)
-    return parser.refresh_links(ref, draft, rows)
+        draft.past_orders = past_orders(ref, draft, rows)
+    return refresh_links(ref, draft, rows)
 
 
-def apply_edits(draft: parser.Draft, edits: Edits) -> parser.Draft:
+def _fix(line: Line, edit: LineEdit, before: Sequence[tuple[Any, ...]]) -> None:
+    """직원이 고치거나 더한 칸을 남긴다 — 다시 읽기가 덮지 않는다."""
+    found: list[str] = []
+    if edit.at >= len(before):
+        found.append("added")
+    else:
+        code, qty, unit = before[edit.at]
+        if edit.code != code:
+            found.append("code")
+        if (edit.qty, edit.unit or None) != (qty, unit):
+            found.append("qty")
+    line.fixed = list(dict.fromkeys([*line.fixed, *found]))
+
+
+def _quotes(line: Line) -> list[Source]:
+    """뺀 줄이 차지하던 원문. 인용이 확인되지 않은 줄은 적힌 말로 남긴다."""
+    quoted = [s for s in line.evidence.get("code", []) if s.quote]
+    return quoted or ([Source(quote=line.raw)] if line.raw else [])
+
+
+def apply_edits(draft: Draft, edits: Edits) -> Draft:
     ref, rows = reference.current(), draft_ledger()
     known = {r.id for r in rows}  # 폼이 보낸 줄 id 는 이 테넌트 장부에 있는 것만
-    linkable = {r.id for r in rows if not r.anon and r.status != parser.CANCELLED}
+    linkable = {r.id for r in rows if not r.anon and r.status != CANCELLED}
+    new = fresh(draft)
     if edits.kind != draft.kind:
-        parser.set_kind(ref, draft, edits.kind, rows)
+        confirming.set_kind(ref, draft, edits.kind, rows)
+    # 거래처를 바꾸면 값이 따라 바뀌므로, 직원이 고쳤는지는 바꾸기 전 값과 견준다
+    before = [(x.code, x.qty, x.unit) for x in draft.lines]
     if edits.customer != draft.customer.code:
-        parser.set_customer(ref, draft, edits.customer, rows)
-    kept: list[parser.Line] = []
+        confirming.set_customer(ref, draft, edits.customer, rows)
+        if new:
+            drafting.unmark(new, "customer")
+    kept: list[Line] = []
     for edit in edits.lines:
-        line = draft.lines[edit.at] if edit.at < len(draft.lines) else parser.Line()
+        line = draft.lines[edit.at] if edit.at < len(draft.lines) else Line()
+        if new:
+            _fix(line, edit, before)
         if edit.code != line.code:
             line.code = edit.code
             if line.qty_raw is not None:
-                parser.apply_unit(ref, line, draft)
+                apply_unit(ref, line, draft)
+            if new:
+                line.item_reason = ""
+                drafting.unmark(line, "code")
+        if new and edit.qty != line.qty:
+            line.qty_reason = ""
+            drafting.unmark(line, "qty")
         line.qty, line.unit = edit.qty, edit.unit or None
         line.dup_ok = [x for x in edits.dup_ok.get(edit.at, []) if x in known]
         kept.append(line)
@@ -246,22 +268,26 @@ def apply_edits(draft: parser.Draft, edits: Edits) -> parser.Draft:
     # 채운 날과 값이 같아도 변경에 실려 온 날짜는 사람이 넣은 것이다(화면이 채운 날은 비운다)
     if edits.kind == "change" or day != draft.delivery_date:
         draft.date_flag = ""
+    if new and day != draft.delivery_date:
+        drafting.unmark(new, "delivery")
     draft.delivery_date = day
     draft.note = edits.note
     for ask in draft.asks or ():  # 답 칸이 없는 폼은 저장한 답을 지우지 않는다
         if (answer := edits.answers.get(ask.kind, "")) in ask.options:
             ask.answer = answer
-    parser.keep_dropped(draft, dropped, ref)
+    confirming.keep_dropped(draft, dropped)
+    if new:
+        new.removed += [s for x in dropped for s in _quotes(x)]
     draft.selected_links = [x for x in edits.selected_links if x in linkable]
     return draft
 
 
-def _offered(draft: parser.Draft, day: str) -> bool:
+def _offered(draft: Draft, day: str) -> bool:
     ask = draft.date_ask
     return bool(ask and day in ask.options)
 
 
-def _picked_issue(draft: parser.Draft, edits: Edits) -> list[parser.Missing]:
+def _picked_issue(draft: Draft, edits: Edits) -> list[confirming.Missing]:
     """고른 날이 보기에 없거나 날짜 칸과 다르면 확인하지 않는다(#428)."""
     if draft.kind not in ("order", "change") or not edits.picked:
         return []
@@ -288,7 +314,7 @@ def _sheet_date(value: object) -> str:
     return text[:10] if _to_date(text[:10]) else text
 
 
-def _save(row: parser.Row, message: Message) -> OrderLine:
+def _save(row: Row, message: Message) -> OrderLine:
     fields: dict[str, Any] = {
         "received_on": date.fromisoformat(row.received_at),
         "at": row.at,
@@ -312,34 +338,33 @@ def _save(row: parser.Row, message: Message) -> OrderLine:
     return line
 
 
-def with_pending(
-    ref: parser.Reference, draft: parser.Draft, name: str
-) -> tuple[parser.Reference, parser.Draft]:
+def with_pending(ref: Reference, draft: Draft, name: str) -> tuple[Reference, Draft]:
     """거래처 대기(새 거래처 등록 중)인 주문은 그 이름의 거래처가 있는 것으로 확인한다."""
     if not name or draft.kind != "order" or draft.customer.code:
         return ref, draft
-    new = parser.Customer(PENDING_CODE, name)
+    new = Customer(PENDING_CODE, name)
     return (
         replace(ref, customers=(*ref.customers, new)),
-        replace(draft, customer=parser.CustomerPick(PENDING_CODE)),
+        replace(draft, customer=CustomerPick(PENDING_CODE)),
     )
 
 
 def confirm(
     message: Message, edits: Edits, by: AbstractBaseUser, *, pending: str = ""
 ) -> flows.Confirmed:
-    """확인: 빈 칸이 있으면 `parser.MissingFields`. 더하거나 고친 줄을 저장한다.
+    """확인: 빈 칸이 있으면 `confirming.MissingFields`. 더하거나 고친 줄을 저장한다.
 
     `pending` 은 거래처 대기인 새 거래처 이름 — 줄은 거래처 코드 없이 저장한다.
     """
     ref, rows = reference.current(), draft_ledger()
+    before = drafting.draft_from_dict(message.draft)
     draft = apply_edits(current_draft(message), edits)
     if issue := _picked_issue(draft, edits):
-        raise parser.MissingFields(issue)
-    message.draft = parser.draft_to_dict(draft)
+        raise confirming.MissingFields(issue)
+    message.draft = drafting.draft_to_dict(draft)
     ref, draft = with_pending(ref, draft, pending)
-    state = parser.State(ledger=rows, unit_memory=unit_memory())
-    result = parser.confirm(ref, draft, state, by=_who(by))
+    state = confirming.State(ledger=rows, unit_memory=unit_memory())
+    result = confirming.confirm(ref, draft, state, by=_who(by))
     added: list[str] = []
     for row in result.added:
         row.id = new_ulid()
@@ -357,6 +382,8 @@ def confirm(
                 key=key, defaults={"unit": memo.unit, "ratio": float(memo.ratio)}
             )
     changed = [r.id for r in result.changed]
+    if not draft.legacy and draft.kind in ("order", "change"):
+        wordmap.learn(_checked(before, draft, edits))
     return flows.Confirmed(
         data={"kind": draft.kind, "added": added, "changed": changed},
         writes=[*added, *changed],
@@ -366,3 +393,35 @@ def confirm(
         done=result.done,
         new_customer=draft.customer.code == PENDING_CODE,
     )
+
+
+def _checked(before: Draft, after: Draft, edits: Edits) -> wordmap.Checked:
+    """확인한 새 초안에서 단어지도가 배울 것. `before` 는 읽어 저장해 둔 초안이다."""
+    at = [e.at for e in edits.lines] if edits.lines_posted else list(range(len(after.lines)))
+    lines = []
+    for i, line in zip(at, after.lines, strict=False):
+        old = before.lines[i] if i < len(before.lines) else Line()
+        fixed = line.code != old.code
+        lines.append(
+            wordmap.Line(
+                said=_said(line.evidence.get("code", [])),
+                code=line.code or "",
+                fixed=fixed,
+                past=not fixed and old.marks.get("code", "").startswith(drafting.MARK_PAST),
+                unit_said=line.unit_raw or "",
+                qty_said=line.qty_raw,
+                unit=line.unit or "",
+                qty=line.qty,
+            )
+        )
+    return wordmap.Checked(
+        customer=after.customer.code or "",
+        customer_said=_said(after.evidence.get("customer", [])),
+        customer_fixed=after.customer.code != before.customer.code,
+        lines=tuple(lines),
+    )
+
+
+def _said(sources: list[Source]) -> str:
+    """원문 인용. 없으면 빈 글 — 근거 없는 값은 배우지 않는다."""
+    return next((s.quote for s in sources if s.quote), "")

@@ -515,3 +515,16 @@ html:has(.ax-toast){scroll-padding-top:5rem}
 .ax-tt .ax-status .ax-status-text{display:inline;position:static;width:auto;height:auto;clip-path:none;overflow:visible}
 .ax-back{margin:0 0 var(--space-2)}
 .ax-errs{margin:var(--space-1) 0 0;padding-left:var(--space-4)}
+
+.ax-basis{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;margin-top:4px;font-size:var(--text-xs);overflow-wrap:anywhere}
+.ax-ask{margin-top:8px;padding:8px 10px;border-left:3px solid var(--color-warning,var(--color-accent));background:var(--color-tint);overflow-wrap:anywhere}
+.ax-ask-q{margin:0;font-weight:500}
+.ax-picks,.ax-reply{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:6px 0 0}
+.ax-picks .sc-btn,.ax-found .sc-btn{height:auto;min-height:32px;white-space:normal;text-align:left}
+.ax-find{margin-top:4px}
+.ax-found{list-style:none;margin:4px 0 0;padding:0;display:flex;flex-direction:column;gap:4px}
+.ax-found[hidden]{display:none}
+.ax-found .sc-btn{width:100%;justify-content:flex-start}
+.ax-say{font-size:var(--text-xs);color:var(--color-muted)}
+.ax-unused ul{margin:4px 0 0;padding-left:18px;overflow-wrap:anywhere}
+.ax-line-grid{align-items:start}

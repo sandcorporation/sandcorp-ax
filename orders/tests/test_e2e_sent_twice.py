@@ -10,7 +10,11 @@ from accounts.testing import seat
 from orders.tests.test_customers import PHONED, _card, _load, _paste, _step
 from orders.tests.test_e2e_stale_card import _open
 
-pytestmark = [pytest.mark.e2e, pytest.mark.timeout(3, func_only=True)]
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.timeout(3, func_only=True),
+    pytest.mark.usefixtures("recorded_drafts"),
+]
 
 
 @pytest.mark.parametrize(

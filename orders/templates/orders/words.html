@@ -1,0 +1,56 @@
+{% extends "web/app.html" %}
+{% block main %}
+<section class="ax-view" aria-labelledby="wd-h">
+<div class="sc-page-head"><div><h1 id="wd-h" class="sc-page-head-title" tabindex="-1"{% if toast.focus == "words" %} data-focus{% endif %}>{{ page_title }}</h1></div></div>
+{% if empty %}<section class="ax-empty" aria-labelledby="wd-empty"><h2 id="wd-empty" class="sc-panel-title">배운 말이 없습니다</h2></section>
+{% else %}<form method="get" action="{% url 'orders:words' slug=tenant.slug %}" role="search" class="ax-search">
+<div class="sc-field"><label class="sc-field-label" for="wd-q">검색</label><input id="wd-q" name="q" type="search" class="sc-input" value="{{ q }}" maxlength="100" autocomplete="off" placeholder="말 · 코드 · 품목 · 거래처"></div>
+<button type="submit" class="sc-btn sc-btn--secondary">검색</button>
+</form>
+<p class="ax-mono ax-count" role="status" tabindex="-1"{% if focus == "count" %} data-focus{% endif %}>{{ page.paginator.count }}개</p>
+{% if rows %}<div class="sc-table-scroll">
+<table class="sc-table ax-cards">
+<caption>단어지도</caption>
+<thead><tr><th scope="col">말</th><th scope="col">갈래</th><th scope="col">코드</th><th scope="col">거래처</th><th scope="col">출처</th><th scope="col"><span class="sc-visually-hidden">동작</span></th></tr></thead>
+<tbody>
+{% for r in rows %}<tr>
+<td><strong>{{ r.word }}</strong></td>
+<td><span class="sc-badge sc-badge--neutral">{{ r.kind_label }}</span></td>
+<td class="ax-cards-wide" data-label="코드">{% if r.kind == "unit" %}×<span class="ax-mono">{{ r.ratio }}</span> {{ r.code }} · <span class="ax-mono">{{ r.item }}</span> {{ r.item_name|default:"(기준 자료에 없음)" }}{% else %}<span class="ax-mono">{{ r.code }}</span> {{ r.name|default:"(기준 자료에 없음)" }}{% endif %}</td>
+<td class="ax-cards-wide" data-label="거래처">{% if r.customer %}{{ r.customer_name|default:"(기준 자료에 없음)" }} <span class="ax-mono">{{ r.customer }}</span>{% else %}전체{% endif %}</td>
+<td class="ax-cards-wide" data-label="출처">{{ r.source }}</td>
+<td class="ax-cards-wide">
+{% if r.id == picked and act == "delete" %}<form method="post" autocomplete="off" action="{{ here }}" role="alertdialog" aria-labelledby="ask-{{ r.id }}" class="sc-alert sc-alert--error ax-ask">
+{% csrf_token %}<input type="hidden" name="id" value="{{ r.id }}">
+<p id="ask-{{ r.id }}" class="sc-alert-title">「{{ r.word }}」을(를) 지웁니다. 되돌릴 수 없습니다.</p>
+<div class="ax-ask-acts">
+<button type="submit" name="action" value="delete" class="sc-btn sc-btn--danger sc-btn--sm" aria-label="{{ r.word }} 지우기">지우기</button>
+<a class="sc-btn sc-btn--secondary sc-btn--sm" href="{{ joined }}back=delete-{{ r.id }}" data-esc data-focus>그대로 두기</a>
+</div>
+</form>
+{% elif r.id == picked and act == "edit" %}<form method="post" autocomplete="off" action="{{ here }}" class="ax-ask" aria-label="{{ r.word }} 고치기">
+{% csrf_token %}<input type="hidden" name="id" value="{{ r.id }}">
+<div class="sc-field"><label class="sc-field-label" for="word-{{ r.id }}">말</label><input id="word-{{ r.id }}" name="word" class="sc-input" maxlength="40" required data-focus value="{% if errors %}{{ typed.word }}{% else %}{{ r.word }}{% endif %}"{% if errors.word %} aria-invalid="true" aria-describedby="word-{{ r.id }}-e"{% endif %}>{% if errors.word %}<p class="sc-field-error" id="word-{{ r.id }}-e" role="alert">{{ errors.word }}</p>{% endif %}</div>
+{% if r.kind == "unit" %}<div class="sc-field"><label class="sc-field-label" for="ratio-{{ r.id }}">배수</label><input id="ratio-{{ r.id }}" name="ratio" class="sc-input ax-mono" inputmode="decimal" required value="{% if errors %}{{ typed.ratio }}{% else %}{{ r.ratio }}{% endif %}"{% if errors.ratio %} aria-invalid="true" aria-describedby="ratio-{{ r.id }}-e"{% endif %}>{% if errors.ratio %}<p class="sc-field-error" id="ratio-{{ r.id }}-e" role="alert">{{ errors.ratio }}</p>{% endif %}</div>
+{% else %}<div class="sc-field"><label class="sc-field-label" for="code-{{ r.id }}">코드</label><input id="code-{{ r.id }}" name="code" class="sc-input ax-mono" list="codes" maxlength="32" required value="{% if errors %}{{ typed.code }}{% else %}{{ r.code }}{% endif %}"{% if errors.code %} aria-invalid="true" aria-describedby="code-{{ r.id }}-e"{% endif %}>{% if errors.code %}<p class="sc-field-error" id="code-{{ r.id }}-e" role="alert">{{ errors.code }}</p>{% endif %}</div>
+<datalist id="codes">{% if r.kind == "customer" %}{% for code, name in buyers %}<option value="{{ code }}">{{ name }}</option>{% endfor %}{% else %}{% for code, name in items %}<option value="{{ code }}">{{ name }}</option>{% endfor %}{% endif %}</datalist>{% endif %}
+<div class="ax-ask-acts">
+<button type="submit" name="action" value="edit" class="sc-btn sc-btn--accent sc-btn--sm">저장</button>
+<a class="sc-btn sc-btn--secondary sc-btn--sm" href="{{ joined }}back=edit-{{ r.id }}" data-esc>그만두기</a>
+</div>
+</form>
+{% else %}<span class="ax-wrow-acts">
+<a class="sc-btn sc-btn--secondary sc-btn--sm" href="{{ joined }}act=edit&amp;w={{ r.id }}" aria-label="{{ r.word }} 고치기"{% if toast.focus == "w-"|add:r.id or back == "edit-"|add:r.id %} data-focus{% endif %}>고치기</a>
+<a class="sc-btn sc-btn--secondary sc-btn--sm" href="{{ joined }}act=delete&amp;w={{ r.id }}" aria-label="{{ r.word }} 지우기"{% if back == "delete-"|add:r.id %} data-focus{% endif %}>지우기</a>
+{% if r.promotable %}<form method="post" autocomplete="off" action="{{ here }}" class="ax-inline">{% csrf_token %}<input type="hidden" name="id" value="{{ r.id }}"><button type="submit" name="action" value="promote" class="sc-btn sc-btn--secondary sc-btn--sm" aria-label="{{ r.word }} 전체로 올리기">전체로</button></form>{% endif %}
+</span>{% endif %}
+</td>
+</tr>
+{% endfor %}</tbody>
+</table>
+</div>
+{% if page.has_other_pages %}<nav class="ax-actions" aria-label="쪽">{% if page.has_previous %}<a class="sc-btn sc-btn--secondary sc-btn--sm" href="?q={{ q|urlencode }}&amp;page={{ page.previous_page_number }}">이전 쪽</a>{% endif %}<span class="ax-mono ax-muted">{{ page.number }} / {{ page.paginator.num_pages }}쪽</span>{% if page.has_next %}<a class="sc-btn sc-btn--secondary sc-btn--sm" href="?q={{ q|urlencode }}&amp;page={{ page.next_page_number }}">다음 쪽</a>{% endif %}</nav>{% endif %}
+{% else %}<section class="ax-empty" aria-labelledby="wd-none"><h2 id="wd-none" class="sc-panel-title">찾는 말이 없습니다</h2></section>{% endif %}
+{% endif %}
+</section>
+{% endblock %}

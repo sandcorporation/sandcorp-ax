@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+import pytest
 from sandcorp_kit.core.clock import FixedClock, use_clock
 from sandcorp_kit.core.context import with_tenant
 
@@ -13,6 +14,8 @@ from accounts.testing import Seat
 from intake.models import MailHead, Message
 from intake.tests import test_mail_in
 from intake.tests.test_mail_in import KEY, T0, _mail, _post
+
+pytestmark = pytest.mark.usefixtures("recorded_drafts")
 
 desk = test_mail_in.desk
 

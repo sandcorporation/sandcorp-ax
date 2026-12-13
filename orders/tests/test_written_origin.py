@@ -2,6 +2,7 @@
 
 from datetime import timedelta
 
+import pytest
 from sandcorp_kit.core.clock import FixedClock, use_clock
 from sandcorp_kit.core.context import with_tenant
 
@@ -10,15 +11,17 @@ from axhelper.excel import FakeExcel, SheetMap
 from axhelper.loop import Helper
 from connector.fake_helper import LocalServer
 from connector.models import Write
-from orders import parser, services
+from orders import ledger, services
 from orders.tests.test_hints import T0, _confirm, _load, _paste
+
+pytestmark = pytest.mark.usefixtures("recorded_drafts")
 
 FULL = {"received_at": "B", "customer_code": "C", "customer_name": "D", "code": "E", "qty": "F",
         "unit": "G", "at": "H", "by": "I", "source": "J"}  # fmt: skip
 NO_WHO = {k: v for k, v in FULL.items() if k not in ("at", "by", "source")}
 
 
-def _written(a: Seat, columns: dict[str, str]) -> parser.Row:
+def _written(a: Seat, columns: dict[str, str]) -> ledger.Row:
     _load(a)
     excel = FakeExcel({"주문장부": {1: {"A": "id"}}})
     helper = Helper(LocalServer(a.tenant), excel, {"orders": SheetMap("주문장부", "A", columns)})
@@ -47,4 +50,4 @@ def test_written_order_keeps_who_and_when_without_those_columns(
     a, _ = two_tenants
     row = _written(a, NO_WHO)
     assert (row.by, row.at[:10], row.source) == (a.user.get_username(), "2026-04-14", "카톡")
-    assert parser.row_origin(row).endswith(f"입력 {a.user.get_username()}")
+    assert ledger.row_origin(row).endswith(f"입력 {a.user.get_username()}")

@@ -4,16 +4,20 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
 from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat
 from connector.models import ColumnMap
+from intake import flows
 from intake.models import FlowSettings, Handoff, Message
 from orders import reference
 from orders.models import Customer
 from orders.tests.test_confirm_box import _form
 from orders.tests.test_customers import HEAD, _confirm, _fresh, _load, _paste, _step
+
+pytestmark = pytest.mark.usefixtures("recorded_drafts")
 
 OTHER = {"kind": "other", "customer": "", "lines": "0", "delivery_date": "", "note": ""}
 
@@ -32,6 +36,14 @@ def _handoffs(who: Seat, m: Message) -> dict[str, str]:
         return dict(Handoff.objects.filter(message=m).values_list("to", "customer_code"))
 
 
+def _other(who: Seat, m: Message, **extra: str) -> None:
+    """「주문 아님」으로 확인 — 화면처럼 초안의 판을 함께 보낸다."""
+    with with_tenant(who.tenant):
+        m.refresh_from_db()
+        data = OTHER | {"draft-version": flows.version(m)} | extra
+    assert who.client.post(who.url(f"m/{m.pk}/"), data).status_code == 303
+
+
 def _customers(who: Seat, *rows: tuple[str, str]) -> None:
     with with_tenant(who.tenant):
         reference.replace({"customers": [{"code": c, "name": n} for c, n in rows]})
@@ -46,7 +58,7 @@ def test_known_customer_code_goes_to_the_message_and_its_handoffs(
     assert m.customer_code == "C007"  # 만들 때
     _hold(a, m)
     assert _handoffs(a, m) == {"보류": "C007"}
-    assert a.client.post(a.url(f"m/{m.pk}/"), OTHER | {"customer": "C007"}).status_code == 303
+    _other(a, m, customer="C007")
     assert _fresh(a, m).customer_code == "C007"
     assert _handoffs(a, m) == {"보류": "C007", "경리": "C007"}
 
@@ -62,7 +74,7 @@ def test_editing_the_card_and_confirming_save_the_picked_code(
     assert a.client.post(a.url(f"m/{m.pk}/"), form).status_code == 303
     assert _fresh(a, m).customer_code == "C007"
 
-    assert a.client.post(a.url(f"m/{m.pk}/"), OTHER | {"customer": "C001"}).status_code == 303
+    _other(a, m, customer="C001")
     assert _fresh(a, m).customer_code == "C001"
     assert _handoffs(a, m) == {"접수 확인": "C001"}
 
@@ -97,7 +109,7 @@ def test_handoff_without_a_code_takes_the_only_customer_of_that_name(
         _hold(a, m)
     assert [_handoffs(a, m)["보류"] for m in held] == ["C1", "", ""]
     for m in confirmed:
-        assert a.client.post(a.url(f"m/{m.pk}/"), OTHER).status_code == 303
+        _other(a, m)
     assert [_handoffs(a, m)["경리"] for m in confirmed] == ["C4", "", ""]
     assert [_fresh(a, m).customer_code for m in [*held, *confirmed]] == [""] * 6
 
@@ -159,7 +171,7 @@ def test_long_role_values_are_cut_to_the_handoff_columns(
             )
         Customer.objects.filter(code="C007").update(extra={"마을": long, "담당영업": long})
     (m,) = _paste(a, _order("선우길", "단가 좀 알려줘요"))
-    assert a.client.post(a.url(f"m/{m.pk}/"), OTHER | {"customer": "C007"}).status_code == 303
+    _other(a, m, customer="C007")
     with with_tenant(a.tenant):
         found = Handoff.objects.get(message=m, to__startswith="담당영업")
     assert found.to == f"담당영업({long})"[:32]

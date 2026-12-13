@@ -19,7 +19,11 @@ from intake.models import Message
 from intake.tests.test_ledger_copy import OFFICE_MAP, confirm
 from intake.tests.test_ledger_upload import send
 
-pytestmark = [pytest.mark.e2e, pytest.mark.timeout(3, func_only=True)]
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.timeout(3, func_only=True),
+    pytest.mark.usefixtures("recorded_drafts"),
+]
 
 OFFICE = Path(__file__).parent / "data" / "office.xlsx"
 ORDER = "[해든문구] [오전 9:00] 볼펜 20EA"
