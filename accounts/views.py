@@ -1,6 +1,6 @@
 """첫 화면과 운영자 관리 화면(테넌트 만들기·첫 관리자·정지·삭제)."""
 
-from urllib.parse import urlencode, urljoin
+from urllib.parse import urlencode
 
 from django import forms
 from django.conf import settings
@@ -27,22 +27,10 @@ from intake.ops import NOT_AI, LimitForm, flow_summary, limit_initial, set_month
 HOME_LOGIN_URL = f"{settings.LOGIN_URL}?{urlencode({'next': '/'})}"
 
 
-def _auth_home() -> str:
-    """인증 서버 첫 화면 — 거기에 그쪽 로그아웃 단추가 있다. 로그인 수단이 없으면 빈 글."""
-    providers = settings.SANDCORP_KIT["AUTH"]["PROVIDERS"]
-    issuer = str(providers.get("sandcorp", {}).get("issuer", ""))
-    return urljoin(issuer, "/") if issuer else ""
-
-
 def home(request: HttpRequest) -> HttpResponse:
     user = request.user
     if not isinstance(user, User):
-        anonymous = {
-            "tenants": [],
-            "login_url": HOME_LOGIN_URL,
-            # AX 에서만 나가면 [로그인]이 같은 계정으로 되돌아온다 — 로그아웃한 사람에게만 알린다
-            "auth_home": _auth_home() if request.session.get(LOGGED_OUT_KEY) else "",
-        }
+        anonymous = {"tenants": [], "login_url": HOME_LOGIN_URL}
         return render(request, "accounts/home.html", anonymous)
     joined = members.active_tenants(user)
     invites = members.open_invites(user.email)
@@ -60,11 +48,15 @@ def home(request: HttpRequest) -> HttpResponse:
 
 @require_POST
 def log_out(request: HttpRequest) -> HttpResponse:
-    """AX 세션을 지우고 첫 화면으로. 이미 나간 뒤(두 번 누름·다른 탭)에 눌러도 같은 곳이다."""
-    if request.user.is_authenticated:
-        session.logout(request)
+    """AX 세션을 지우고, 인증 서버의 세션도 끝낼 주소가 있으면 그리로, 없으면 첫 화면으로.
+    이미 나간 뒤(두 번 누름·다른 탭)에 누르면 첫 화면이다.
+
+    인증 서버 주소에는 ID 토큰이 든다 — 응답의 Location 말고는 어디에도 남기지 않는다."""
+    end_session = session.logout(request) if request.user.is_authenticated else None
     request.session[LOGGED_OUT_KEY] = True
-    return HttpResponseRedirect("/", status=303)
+    response = HttpResponseRedirect(end_session or "/", status=303)
+    response["Cache-Control"] = "no-store"
+    return response
 
 
 @require_POST

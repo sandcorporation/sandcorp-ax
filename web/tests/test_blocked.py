@@ -37,7 +37,9 @@ def test_unlinked_account_gets_page_with_relogin(
 ) -> None:
     profile = social.SocialProfile("sandcorp", "sub-x", "stranger@example.test", True)
     monkeypatch.setattr(
-        social, "finish", lambda *a: SimpleNamespace(profile=profile, intent="login", next_url="")
+        social,
+        "finish",
+        lambda *a: SimpleNamespace(profile=profile, intent="login", next_url="", id_token=""),
     )
     response = client.get("/kit/auth/social/sandcorp/callback/?code=x&state=y", headers=PAGE)
     body = _page(response, 401, "identity_not_linked")

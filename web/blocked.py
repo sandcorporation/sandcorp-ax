@@ -55,8 +55,11 @@ def _render(request: HttpRequest, code: str, status: int) -> HttpResponse:
         href = f"{settings.LOGIN_URL}?{urlencode({'next': back})}"
     else:
         href = "/"
-    # 보낸 폼이 로그인에 막혔으면 저장되지 않았다고 말한다.
-    unsaved = code == "unauthenticated" and request.method not in ("GET", "HEAD")
+    # 보낸 폼이 막혔으면(로그아웃·다른 회사 사람으로 바뀜) 저장되지 않았다고 말한다.
+    unsaved = request.method not in ("GET", "HEAD")
+    # Chrome 은 401 답을 저장하지 않아 보낸 폼의 화면으로 뒤로 가면 `ERR_CACHE_MISS` 가 된다(#414).
+    if unsaved and status == 401:
+        status = 403
     context = {"blocked": block, "href": href, "code": code, "unsaved": unsaved}
     return render(request, "web/blocked.html", context, status=status)
 

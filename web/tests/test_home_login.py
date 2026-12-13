@@ -40,10 +40,12 @@ def _round_trip(client: Client, monkeypatch: pytest.MonkeyPatch, href: str, emai
     monkeypatch.setattr(
         social,
         "finish",
-        lambda *a: SimpleNamespace(profile=profile, intent="login", next_url=seen["next"]),
+        lambda *a: SimpleNamespace(
+            profile=profile, intent="login", next_url=seen["next"], id_token=""
+        ),
     )
 
-    def sign_in(request: object, p: object) -> str:
+    def sign_in(request: object, p: object, id_token: str) -> str:
         client.force_login(user)
         return "ok"
 
