@@ -10,7 +10,7 @@ from django.db import models, transaction
 from connector import mapping
 from connector.common_model import FIELDS
 from connector.models import ColumnMap
-from orders import parser, wordmap
+from orders import parser, suggest, wordmap
 from orders.draft import key_of
 from orders.models import Customer, Product, VagueWord, Word
 
@@ -132,13 +132,18 @@ def row_problem(part: str, key: str, values: Mapping[str, Any]) -> str:
 
 @transaction.atomic
 def replace_part(part: str, rows: list[dict[str, Any]]) -> None:
-    """거래처(`customers`)나 품목(`products`) 한쪽만 바꾼다 — 도우미가 읽은 사본에서."""
+    """거래처(`customers`)나 품목(`products`) 한쪽만 바꾼다 — 도우미가 읽은 사본에서.
+
+    전에 없던 코드는 부르는 말 제안 일감을 남긴다(`orders.suggest`)."""
     ref = parser.reference_from_dict({part: rows})
     if part == "customers":
+        known = set(Customer.objects.values_list("code", flat=True))
         Customer.objects.all().delete()
         for c in ref.customers:
             _create_customer(c)
+        suggest.queue(Word.Kind.CUSTOMER, [c.code for c in ref.customers if c.code not in known])
     elif part == "products":
+        known = set(Product.objects.values_list("code", flat=True))
         Product.objects.all().delete()
         for p in ref.products:
             Product.objects.create(
@@ -148,5 +153,6 @@ def replace_part(part: str, rows: list[dict[str, Any]]) -> None:
                 pack_piece=p.pack.piece if p.pack else "",
             )  # fmt: skip
         wordmap.set_sheet(_sheet_words(ref))
+        suggest.queue(Word.Kind.ITEM, [x.code for x in ref.products if x.code not in known])
     else:
         raise ValueError(part)

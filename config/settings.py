@@ -323,6 +323,7 @@ SANDCORP_KIT: dict[str, Any] = {
             "orders.fill": [f"anthropic:{_AI_MODEL}"],
             "intake.config_fill": [f"anthropic:{_AI_MODEL}"],
             "intake.map_fill": [f"anthropic:{_AI_MODEL}"],
+            "orders.suggest_words": [f"anthropic:{_AI_MODEL}"],
             **{purpose: [f"anthropic:{_AI_READ_MODEL}"] for purpose in _AI_READS},
             # 평가 전용 용도(`manage.py eval_reading`) — 모형마다 하나
             **{f"orders.eval.{m}": [f"anthropic:{m}"] for m in _AI_PRICES},

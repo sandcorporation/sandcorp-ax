@@ -75,6 +75,7 @@ SANDCORP_KIT = {
             "orders.fill": ["fake:test-model"],
             "intake.config_fill": ["fake:test-model"],
             "intake.map_fill": ["fake:test-model"],
+            "orders.suggest_words": ["fake:test-model"],
             "orders.read_case": ["fake:test-model"],
             "orders.read_items": ["fake:test-model"],
             "orders.read_once": ["fake:test-model"],

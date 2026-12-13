@@ -127,8 +127,8 @@ def _unit(line: Line, p: Product, customer: str) -> None:
 
 def _remember(
     kind: str, said: str, code: str, customer: str, item: str = "", ratio: float | None = None
-) -> None:
-    Word.objects.update_or_create(
+) -> Word:
+    row, _ = Word.objects.update_or_create(
         kind=kind,
         key=key_of(said),
         code=code,
@@ -138,6 +138,7 @@ def _remember(
         source=Word.Source.STAFF,
         defaults={"word": said, "deleted": False},
     )
+    return row
 
 
 @transaction.atomic
@@ -218,3 +219,46 @@ def suggest(pairs: Iterable[tuple[str, str]], kind: str = Word.Kind.ITEM) -> Non
 def remove(word_id: str) -> None:
     """말을 지운다. 줄은 남겨 단가표·AI 가 되살리지 않게 한다."""
     scoped_update(Word.objects.filter(pk=word_id), deleted=True)
+
+
+class Invalid(ValueError):
+    """고칠 수 없는 값. `field` 는 `word`·`code`·`ratio`."""
+
+    def __init__(self, field: str, text: str) -> None:
+        super().__init__(text)
+        self.field = field
+
+
+@transaction.atomic
+def edit(row: Word, *, word: str, code: str, ratio: float | None = None) -> str:
+    """직원이 말·코드(단위 줄은 배수)를 고친다. 옛 줄은 지우고 직원 말을 남겨, 단가표·AI 가 옛
+    뜻을 되살리지 않는다. 남은 줄의 id — 바뀐 것이 없으면 그 줄 그대로다."""
+    said, code = word.strip(), code.strip()
+    if not key_of(said) or len(said) > LEARN_LIMIT:
+        raise Invalid("word", f"말은 {LEARN_LIMIT}자까지 적습니다.")
+    if row.kind == Word.Kind.UNIT:
+        code = row.code  # 단위는 품목의 것이다
+        if ratio is None or not 0 < ratio < float("inf"):
+            raise Invalid("ratio", "배수는 0보다 큰 수입니다.")
+        ratio = round(ratio, 6)
+    else:
+        master = Customer if row.kind == Word.Kind.CUSTOMER else Product
+        if not master.objects.filter(code=code).exists():
+            raise Invalid("code", "기준 자료에 없는 코드입니다.")
+        ratio = None
+    if (said, code, ratio) == (row.word, row.code, row.ratio):
+        return row.pk
+    remove(row.pk)
+    return _remember(row.kind, said, code, row.customer, item=row.item, ratio=ratio).pk
+
+
+def can_promote(row: Word) -> bool:
+    """전체로 올릴 수 있는 것은 한 거래처의 품목·단위 말이다(거래처를 부르는 말은 층이 없다)."""
+    return bool(row.customer) and row.kind != Word.Kind.CUSTOMER
+
+
+@transaction.atomic
+def promote(row: Word) -> None:
+    """거래처의 말을 전체 층에 직원 말로 올린다. 그 거래처의 말은 그대로 둔다."""
+    if can_promote(row):
+        _remember(row.kind, row.word, row.code, "", item=row.item, ratio=row.ratio)
