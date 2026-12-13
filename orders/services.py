@@ -7,7 +7,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
-from django.contrib.auth.models import AbstractBaseUser
+from django.contrib.auth.models import AbstractBaseUser, AbstractUser
 from django.utils import timezone
 from sandcorp_kit.core.ids import new_ulid
 
@@ -22,7 +22,9 @@ PENDING_CODE = "~new"  # 아직 코드가 없는 새 거래처를 확인 검사�
 
 
 def _who(user: AbstractBaseUser) -> str:
-    return user.get_username()
+    """주문 줄의 「받은 사람」: 사람 이름, 없으면 로그인 계정(#405). 열 길이에서 자른다."""
+    name = user.get_full_name() if isinstance(user, AbstractUser) else ""
+    return (name or user.get_username())[:100]
 
 
 def _line_row(x: OrderLine) -> parser.Row:
