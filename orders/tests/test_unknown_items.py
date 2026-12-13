@@ -1,0 +1,126 @@
+"""모르는 품목은 품목 빈 줄로 막힌다(#335). DB·네트워크 없음."""
+
+from __future__ import annotations
+
+import pytest
+
+from orders import parser as P
+from orders.tests.test_parser_quantity import PRICE_LISTS, VAGUE
+
+Expected = list[tuple[object, ...]]
+
+SEED = [
+    {"code": "S9", "name": "청송이 고추종자", "unit": "봉", "aliases": ["고추종자"]},
+    {"code": "F1", "name": "들찬 복합비료 21-17-17", "unit": "포"},
+    {"code": "G1", "name": "석회고토", "unit": "포", "aliases": ["고토"]},
+]
+
+
+def _lines(who: str, text: str) -> tuple[P.Reference, list[P.Line]]:
+    products = SEED if who == "seed" else PRICE_LISTS[who]
+    ref = P.reference_from_dict({"products": products, "vague": VAGUE})
+    return ref, P.build_lines(ref, text)
+
+
+def _blocked(ref: P.Reference, lines: list[P.Line]) -> bool:
+    return any(
+        not line.code or line.qty is None or P.unit_issue(ref, line, line.code) for line in lines
+    )
+
+
+# (단가표, 글, 줄들 (품목 코드, 품목 빈 줄이면 품목 글, 수량)) — 모두 확인이 막힌다
+UNKNOWN = [
+    ("agri", "퇴비 20포 고토 3포", [("퇴비", 20), ("G1", 3)]),
+    ("office", "딱풀 5박스 복사지 3박스", [("딱풀", 5), ("P1", 3)]),
+    ("agri", "고토 5포 종자 두 판", [("G1", 5), ("종자", 2)]),
+    ("office", "볼펜 10EA 딱풀 열 자루", [("B1", 10), ("딱풀", 10)]),
+    ("office", "볼펜 10EA 지우개", [("B1", 10), ("지우개", None)]),
+    ("agri", "10말뚝 5", [("", 10), ("K1", 5)]),
+    ("agri", "고토 5포 장갑 좀 넣어 주세요", [("G1", 5), ("장갑", None)]),
+    ("agri", "고토 5포, 부직포, 상토 10포", [("G1", 5), ("부직포", None), ("S1", 10)]),
+    ("agri", "고토 5포 호미 3자루, 낫 두 자루", [("G1", 5), ("호미", 3), ("낫", 2)]),
+    ("office", "1 볼펜 10EA", [("", 1), ("B1", 10)]),
+    # #335 댓글
+    ("agri", "원예용 상토 15포 유박 2.5", [("S1", 15), ("유박", None)]),
+    ("agri", "원예용 상토 15포 비료 2.5", [("S1", 15), ("N1", None)]),
+    ("seed", "말끔탄 수화제 4봉 청송이 고추종자 3봉", [("말끔탄 수화제", 4), ("S9", 3)]),
+    ("seed", "복합비료 2포랑 석회고토 5포", [("복합비료", 2), ("G1", 5)]),
+    ("agri", "10포랑 고토", [("", 10), ("G1", None)]),
+    ("office", "볼펜 10EA 파란 지우개", [("B1", 10), ("지우개", None)]),
+    ("office", "복사지 3박스 딱풀 두 다스", [("P1", 3), ("딱풀", 2)]),
+    ("office", "3박스 딱풀", [("딱풀", 3)]),
+    ("agri", "상토 15포 석회고토", [("S1", 15), ("G1", None)]),  # 한 품목은 한 줄
+    ("agri", "상토 6포, 전정가위", [("S1", 6), ("전정가위", None)]),
+    ("office", "볼펜 10EA 지우개 내일까지", [("B1", 10), ("지우개", None)]),  # 때 말에 안 묻힌다
+    ("office", "볼펜 10EA 지우개 내일 보내주세요", [("B1", 10), ("지우개", None)]),
+    ("office", "볼펜 10EA 지우개 오늘 중으로", [("B1", 10), ("지우개", None)]),
+]
+
+
+@pytest.mark.parametrize(("who", "text", "expected"), UNKNOWN, ids=[c[1] for c in UNKNOWN])
+def test_unknown_item_blocks_its_own_line(who: str, text: str, expected: Expected) -> None:
+    ref, lines = _lines(who, text)
+    assert [(line.code or line.item, line.qty) for line in lines] == expected
+    assert _blocked(ref, lines)
+    for line in lines:  # 근거 원문은 적은 글 그대로다
+        assert line.raw and line.raw in text
+        assert line.line_text == text
+
+
+# (단가표, 글, 줄들 (품목 코드, 수량)) — 품목이 아닌 말은 줄을 만들지 않고 확인된다
+KNOWN = [
+    ("office", "볼펜 10EA 검정", [("B1", 10)]),
+    ("agri", "상토 10포 아들이 받을 거예요", [("S1", 10)]),
+    ("office", "복사지 3박스 총무팀", [("P1", 3)]),
+    ("office", "복사지 3박스 탕비실", [("P1", 3)]),
+    ("office", "복사지 3박스 세금계산서 발행", [("P1", 3)]),
+    ("office", "복사지 3박스\n총무팀\n탕비실\n세금계산서 발행", [("P1", 3)]),
+    ("agri", "고토 5포 창고 열쇠는 문 위에 있어요", [("G1", 5)]),
+    ("agri", "고토 5포\n즐거운 주말 되세요\n입금은 25일에 할게요", [("G1", 5)]),
+    ("office", "볼펜 10 호치키스 5", [("B1", 10), ("H1", 5)]),
+    ("agri", "고토 5포 동네 회관 마당", [("G1", 5)]),
+    ("agri", "고토 5포 아침 일찍요", [("G1", 5)]),
+    ("agri", "고토 5포 받는 분 010-0000-5678", [("G1", 5)]),
+    ("agri", "원예용 상토 42포 3층 회의실과 휴게실로 보내주세요", [("S1", 42)]),
+    ("agri", "상토 10포 개당 4,350원", [("S1", 10)]),
+    ("agri", "고토 5포 안동 김씨 올림", [("G1", 5)]),
+    ("agri", "고토 5포도 같이요", [("G1", 5)]),
+    ("agri", "고토 5포 추가요", [("G1", 5)]),
+    ("agri", "상토 9포 비 오면 천막 덮어 주세요", [("S1", 9)]),
+    ("office", "볼펜 10EA 주말에 봐요", [("B1", 10)]),
+    ("agri", "고토 5포 새벽에 나가니 전화 주세요", [("G1", 5)]),
+    ("agri", "고토 5포 12월 18일(금) 오전 중", [("G1", 5)]),
+    ("agri", "고토 5포 내일 배송, 내일 오전이요", [("G1", 5)]),
+    ("agri", "1. 상토 3포\n2. 내일 오전에 오세요", [("S1", 3)]),
+]
+
+
+@pytest.mark.parametrize(("who", "text", "expected"), KNOWN, ids=[c[1] for c in KNOWN])
+def test_non_item_words_do_not_make_lines(who: str, text: str, expected: Expected) -> None:
+    ref, lines = _lines(who, text)
+    assert [(line.code, line.qty) for line in lines] == expected
+    assert not _blocked(ref, lines)
+
+
+@pytest.mark.parametrize(
+    ("who", "text", "expected"),
+    [
+        ("agri", "301ㆍ302호 상토 10포", [("S1", None)]),  # 곳이 둘이라 수량은 비운다
+        ("agri", "301-302호 상토 10포", [("S1", None)]),
+        ("agri", "302호 상토 10포", [("S1", 10)]),
+        ("agri", "상토 10 302호", [("S1", 10)]),
+        ("office", "302호 지우개 10자루", [("302호 지우개", 10)]),
+        ("office", "지우개 10 302호", [("지우개", None)]),  # 곳이 둘로 읽혀 수량은 비운다
+        ("office", "볼펜 10 호치키스 5", [("B1", 10), ("H1", 5)]),
+    ],
+)
+def test_place_number_is_not_a_quantity(who: str, text: str, expected: Expected) -> None:
+    _, lines = _lines(who, text)
+    assert [(line.code or line.item, line.qty) for line in lines] == expected
+
+
+def test_numbered_line_without_quantity_is_still_an_item_line() -> None:
+    ref, lines = _lines("agri", "1. 상토 3포\n2. 모종삽")
+    assert [(line.code or line.item, line.qty) for line in lines] == [("S1", 3), ("모종삽", None)]
+    assert _blocked(ref, lines)
+    assert [line.line_text for line in lines] == ["1. 상토 3포", "2. 모종삽"]
