@@ -209,9 +209,7 @@ def _case_of(message: Message) -> Mapping[str, Any]:
     """그 건을 낸 건 읽기의 답(AI 실행에 남아 있다)."""
     at = message.read_from or {}
     run = AiRun.objects.get(pk=at["run"])
-    assert isinstance(run.output, dict)
-    case: Mapping[str, Any] = run.output["json"]["cases"][at["index"]]
-    return case
+    return reading.cases_of(run)[int(at["index"])]
 
 
 def read_items(

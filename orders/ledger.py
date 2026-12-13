@@ -181,9 +181,13 @@ def refresh_links(ref: Reference, draft: Draft, ledger: Sequence[Row]) -> Draft:
 def _preselect(draft: Draft, picked: Sequence[Row]) -> list[str]:
     """이을 주문을 미리 고른다 — 하나뿐이거나, 「A에서 B로」의 A 수량과 맞는 줄이 하나뿐일 때.
 
-    변경·취소에서 품목을 못 정한 줄이 있으면 고르지 않는다. 남은 주문이 그 품목이 아닐 수 있다."""
-    if draft.kind != "inquiry" and any(unpicked_item(x) for x in draft.lines):
-        return []
+    변경·취소에서 품목을 못 정한 줄이 있거나 말한 품목의 주문이 없으면 고르지 않는다. 남은
+    주문이 그 품목이 아닐 수 있다."""
+    if draft.kind != "inquiry":
+        if any(unpicked_item(x) for x in draft.lines):
+            return []
+        if draft.mentioned_codes and not any(r.code in draft.mentioned_codes for r in picked):
+            return []
     if len(picked) == 1:
         return [picked[0].id]
     from_raw = draft.lines[0].from_qty if draft.kind == "change" and draft.lines else ""

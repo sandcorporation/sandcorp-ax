@@ -95,6 +95,40 @@ def test_judge_separates_silent_asked_and_marked() -> None:
     assert dict(score.by_mark) == {MARK_SENDER: 1, MARK_PAST: 1}
 
 
+def test_wrong_cells_show_what_the_ai_answered_for_that_cell() -> None:
+    expect: dict[str, Any] = {
+        "kind": "order",
+        "customer": "C01",
+        "delivery": "2026-12-15",
+        "lines": [["설탕", "P05", 2, "포"]],
+    }
+    case = {
+        "kind": "change",
+        "delivery": [{"line": 2, "quote": "내일", "date": "2027-01-30"}],
+        "customer": {"line": 1, "quote": "새벽상회"},
+    }
+    items = {
+        "lines": [
+            {"said": {"line": 2, "quote": "설탕"}, "code": "P05", "matches": [], "qty": {"line": 2}}
+        ]
+    }
+    draft = Draft(
+        kind="change",
+        customer=CustomerPick(code="C01"),
+        delivery_date="2027-01-30",
+        lines=[Line(raw="설탕", code="P05", qty=3, unit="포")],
+    )
+    score = evaluation.Score()
+    evaluation.judge(score, evaluation.Case("x", "글", (expect,)), [draft], [(case, items)])
+    got = {line.split(":")[0].split()[-1]: line for line in score.wrong}
+    assert '"kind": "change"' in got["종류"] and "AI 답" in got["종류"]
+    assert '"quote": "내일"' in got["배송일"] and '"date": "2027-01-30"' in got["배송일"]
+    assert '"qty": {"line": 2}' in got["수량"] and "AI 답" in got["수량"]
+    plain = evaluation.Score()  # 답이 없으면 붙이지 않는다
+    evaluation.judge(plain, evaluation.Case("x", "글", (expect,)), [draft])
+    assert plain.wrong and not any("AI 답" in line for line in plain.wrong)
+
+
 # ── 명령 ─────────────────────────────────────────────────────────────────────────────────
 
 
@@ -195,3 +229,15 @@ def test_command_judges_and_stops_at_the_cost_cap(
         assert set(AiRun.objects.values_list("purpose", flat=True)) == {f"orders.eval.{MODEL}"}
     used = set(PromptVersion.objects.values_list("key", flat=True))
     assert used and all(".eval." in key for key in used), used
+
+
+def test_read_failure_shows_the_check_the_place_and_the_part(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    seat = two_tenants[0]
+    slug = _demo(seat)
+    call_command("load_reference", slug, str(evaluation.REFERENCE))
+    bad = {"cases": [{"first": "1", "last": 2, "kind": "order"}]}
+    out = _run(slug, FakeProvider().script(_answer(bad)), "day-tomorrow")
+    assert "읽기 실패:" in out
+    assert f'{reading.BAD_SHAPE} — 자료형이 다름 · cases[0].first · "1"' in out
