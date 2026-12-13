@@ -37,6 +37,10 @@ def test_same_names_fit_the_narrow_board(
     below, label = phone.bounding_box(), name.bounding_box()
     assert below and label and below["y"] >= label["y"] + label["height"]
 
+    page.set_viewport_size({"width": 720, "height": 844})  # 390 의 좁힘이 번지지 않는다(#432)
+    column = page.get_by_role("columnheader", name="품목 · 수량").bounding_box()
+    assert column and column["width"] > 200
+
     page.set_viewport_size({"width": 1280, "height": 844})  # 넓은 화면은 한 줄
     wide, label = phone.bounding_box(), name.bounding_box()
     assert wide and label and abs(wide["y"] - label["y"]) < label["height"]
