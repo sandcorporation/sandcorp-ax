@@ -105,7 +105,7 @@ def test_date_split_and_places_are_answered_one_by_one(seat_a: Seat) -> None:
         assert _post(seat_a, m, **answers).status_code == 400
         answers[name] = value
     assert _post(seat_a, m, **answers).status_code == 303
-    assert sorted(_qtys(seat_a, m)) == [3, 10]  # 곳은 고토 줄에만 적혔다
+    assert sorted(_qtys(seat_a, m)) == [6, 10]  # 상토의 곳은 알 수 없어 모든 줄(#428)
 
 
 @pytest.mark.django_db(transaction=True)
@@ -130,7 +130,7 @@ def test_excel_waiting_write_and_dispatch_get_all_places_and_the_total() -> None
 
 
 def test_each_line_result_is_shown_where_places_are_picked(seat_a: Seat) -> None:
-    (m,) = _paste(seat_a, HEAD + "[박말순] [오전 9:00] 상토 10포 2층, 3층, 고토 5포")
+    (m,) = _paste(seat_a, HEAD + "[박말순] [오전 9:00] 상토 10포 2층, 3층, 고토 5포 4층")
     assert "상토 10 → 20포" in _page(seat_a, m) and "석회고토 5 → 5포" in _page(seat_a, m)
     assert _post(seat_a, m, **{"ask-places": "each"}).status_code == 303
     assert sorted(_qtys(seat_a, m)) == [5, 20]
