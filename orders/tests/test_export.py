@@ -329,6 +329,7 @@ def test_a_dropped_line_survives_a_blocked_confirm() -> None:
     again |= {k: v for k, v in re.findall(r'name="(at-\d)" value="(\d)"', card)}
     again |= {"qty-1": "2", "unit-1": "포"}
     again["note"] = re.findall(r'name="note" class="sc-input" value="([^"]*)"', card)[0]
+    again["gone"] = re.findall(r'name="gone" value="(\d+)"', card)  # 뺀 줄은 번호로 간다(#432)
     with use_clock(FixedClock(T0 + timedelta(seconds=40))):
         assert who.client.post(url, again).status_code == 303
 

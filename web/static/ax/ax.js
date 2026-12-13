@@ -99,7 +99,7 @@ document.addEventListener("change", (event) => {
   const unit = select.form?.elements.namedItem(select.name.replace("code-", "unit-"));
   if (!unit) return;
   const own = [...select.options].find((o) => o.value === select.value && o.dataset.unit)?.dataset.unit ?? "";
-  // 되살리기(#422)가 다시 넣은 값이 그 품목의 단위면 채운 값으로 본다 — 품목을 또 바꾸면 따라간다
+  // 되살리기(이슈 422)가 다시 넣은 값이 그 품목의 단위면 채운 값으로 본다 — 품목을 또 바꾸면 따라간다
   if (!event.isTrusted && unit.value === own && unit.value !== unit.defaultValue) unit.dataset.auto = own;
   if (unit.value && unit.value !== unit.dataset.auto) return;
   unit.value = unit.dataset.auto = own;
