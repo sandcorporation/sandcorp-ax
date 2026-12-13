@@ -1903,7 +1903,7 @@ def _no_photo(text: str) -> str:
 _NOT_NEEDED = re.compile(r"필요 ?없")
 # 「필요 없다」 앞의 말이 주문을 가리키면 취소다. 있는 표(때 말·풀이말·군말)에 없는 말만 더한다
 _THE_ORDER = re.compile(
-    rf"(?:{_ORDER_WORDS}|{_DELIVER_WORDS}|발송)\S*|\S*(?:거|것|건|걸|꺼|때)|{_ITEM_HEAD}|물건|전부|모두|다"
+    rf"(?:{_ORDER_WORDS}|{_DELIVER_WORDS}|발송|신청|요청|예약)\S*|\S*(?:거|것|건|걸|꺼|때)|{_ITEM_HEAD}|물건|전부|모두|다"
     r"|이제|이젠|인제|이상|그냥|당분간|아예|전혀|하나도|별로|딱히|정말|진짜|완전|어제|아까|주|달"
 )
 

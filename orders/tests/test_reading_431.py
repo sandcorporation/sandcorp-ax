@@ -576,6 +576,9 @@ def test_no_other_thing_needed_is_a_new_order(text: str) -> None:
         "보내실 필요 없어요",
         "올 필요 없어요",
         "필요없어요",
+        "신청 필요없어요",
+        "요청은 필요없어요",
+        "예약 필요 없습니다",
     ],
 )
 def test_the_order_not_needed_is_still_a_cancel(row: str) -> None:
