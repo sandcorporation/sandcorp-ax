@@ -15,14 +15,10 @@ from django.db import models, transaction
 from django.db.models.functions import StrIndex
 from sandcorp_kit.core.scoped import scoped_bulk_create, scoped_update
 
+from orders.draft import key_of
 from orders.models import Customer, Product, Word
 
 LEARN_LIMIT = 40  # 이보다 긴 말은 배우지 않는다
-
-
-def key_of(word: str) -> str:
-    """맞춰 보는 꼴: 띄어쓰기와 대소문자를 접는다."""
-    return "".join(word.split()).casefold()
 
 
 # ── 찾기 ─────────────────────────────────────────────────────────────────────────────────

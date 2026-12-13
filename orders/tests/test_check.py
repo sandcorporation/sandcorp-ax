@@ -1,0 +1,659 @@
+"""대조의 표 시험. 명세 #438 「품목을 정하는 차례」「대조」의 문장마다 한 줄 이상.
+
+DB·AI 를 쓰지 않는다.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+import pytest
+
+from orders.check import (
+    Bought,
+    Context,
+    Customer,
+    Known,
+    PastLine,
+    PastOrder,
+    Product,
+    Received,
+    SaidWord,
+    check,
+    loose_lines,
+)
+from orders.draft import DATE_GUESSED, draft_from_dict, draft_to_dict
+from orders.wordmap import Found, Hit
+
+CUSTOMERS = (
+    Customer("C1", "행복식당", "김지어", "010-0000-1001"),
+    Customer("C2", "바다분식", "", "010-0000-1002"),
+    Customer("C3", "달빛식당"),
+    Customer("C4", "달빛식당"),
+)
+PRODUCTS = (
+    Product("P01", "찰보리", "10kg", "포", 1000),
+    Product("P02", "찹쌀", "10kg", "포"),
+    Product("P03", "찹쌀", "20kg", "포"),
+    Product("P04", "흑미", "1kg", "박스", pack_per=10, pack_piece="봉"),
+    Product("P05", "백미", "20kg", "포"),
+    Product("W01", "흰콩", "", "봉"),
+    Product("W02", "흰깨", "", "봉"),
+)
+RECEIVED = Received(date="2026-12-14", at="2026-12-14 09:00")
+ALL = tuple(p.code for p in PRODUCTS)
+
+
+def bought(*codes: str) -> Context:
+    """최근에 산 것부터. 날짜는 12/1, 11/1, …."""
+    return Context(
+        bought=tuple(
+            Bought(c, 2, f"2026-{12 - i:02d}-01", 3, "포", f"row-{c}") for i, c in enumerate(codes)
+        ),
+        recent=tuple(
+            PastOrder(f"2026-{12 - i:02d}-01", (PastLine(f"row-{c}", c, 3, "포"),))
+            for i, c in enumerate(codes)
+        ),
+    )
+
+
+def hits(code: str, source: str = "staff", *, ratio: float | None = None) -> Hit:
+    return Hit(f"w-{code}", code, source, ratio)
+
+
+def found(
+    own: tuple[Hit, ...] = (), common: tuple[Hit, ...] = (), others: tuple[str, ...] = ()
+) -> Found:
+    return Found(own, common, others)
+
+
+def q(value: float | str, quote: str, line: int = 2) -> dict[str, Any]:
+    return {"value": value, "line": line, "quote": quote}
+
+
+def at(quote: str, line: int = 2, **extra: Any) -> dict[str, Any]:
+    return {"line": line, "quote": quote, **extra}
+
+
+def item(said: str, *matches: str, line: int = 2, **extra: Any) -> dict[str, Any]:
+    code = next(iter(matches), None)
+    return {"said": at(said, line), "code": code, "matches": [*matches], **extra}
+
+
+@dataclass
+class Row:
+    name: str
+    text: str
+    want: dict[str, Any]
+    items: list[Any] = field(default_factory=list)
+    case: dict[str, Any] = field(default_factory=dict)
+    known: dict[str, Any] = field(default_factory=dict)
+
+
+def order(body: str) -> str:
+    return f"행복식당\n{body}"
+
+
+ME = {"customer": at("행복식당", 1)}
+
+
+def one(name: str, body: str, row: dict[str, Any], want: dict[str, Any], **known: Any) -> Row:
+    """품목 한 줄. 글에 「2포」가 있고 수량을 따로 주지 않았으면 그 수량을 읽은 것으로 한다."""
+    if "2포" in body and not row.keys() & {"qty", "places", "as_before"}:
+        row = {**row, "qty": q(2, "2포")}
+    return Row(name, order(body), want, [row], ME, known)
+
+
+TABLE = [
+    # ── 품목을 정하는 차례 ──
+    one(
+        "그 거래처가 쓰는 말",
+        "보리쌀 2포",
+        item("보리쌀"),
+        {"code": "P01", "mark": "", "cands": []},
+        words={"보리쌀": found(own=(hits("P01"),))},
+    ),
+    one("기준 자료의 이름", "찰보리 2포", item("찰보리"), {"code": "P01", "mark": ""}),
+    one(
+        "전체 층의 한 코드",
+        "보리 2포",
+        item("보리"),
+        {"code": "P01", "mark": ""},
+        words={"보리": found(common=(hits("P01"),))},
+    ),
+    one(
+        "지난 주문과 달라도 글이 앞선다",
+        "찰보리 2포",
+        item("찰보리"),
+        {"code": "P01", "mark": ""},
+        context=bought("P05"),
+    ),
+    one(
+        "단어지도의 말이 다른 품목의 이름 → 쓰던 말",
+        "백미 2포",
+        item("백미"),
+        {"code": "P01", "mark": "쓰던 말", "lask": []},
+        words={"백미": found(own=(hits("P01"),))},
+    ),
+    one(
+        "맞을 수 있는 산 품목이 더 있으면 → 쓰던 말",
+        "보리 2포",
+        item("보리", "P01", "P05"),
+        {"code": "P01", "mark": "쓰던 말", "lask": []},
+        words={"보리": found(own=(hits("P01"),))},
+        context=bought("P05"),
+    ),
+    one(
+        "AI 가 제안한 말로 찾은 값 → AI가 이음",
+        "보리 2포",
+        item("보리"),
+        {"code": "P01", "mark": "AI가 이음"},
+        words={"보리": found(common=(hits("P01", "ai"),))},
+    ),
+    one(
+        "AI 가 제안한 말이 지난 주문과 다르면 묻는다",
+        "보리 2포",
+        item("보리", "P05"),
+        {"code": None, "cands": ["P01", "P05"], "lask": ["code"]},
+        words={"보리": found(common=(hits("P01", "ai"),))},
+        context=bought("P05"),
+    ),
+    one(
+        "앞선 층의 코드가 여럿이면 지난 주문으로 좁힌다",
+        "보리 2포",
+        item("보리"),
+        {"code": "P05", "mark": "지난 주문 12/1"},
+        words={
+            "보리": found(
+                own=(
+                    hits("P01"),
+                    hits("P05"),
+                )
+            )
+        },
+        context=bought("P05"),
+    ),
+    one(
+        "좁히지 못하면 묻고, 다른 거래처의 말은 보기로만",
+        "보리 2포",
+        item("보리"),
+        {"code": None, "cands": ["P01", "P05", "W01"], "lask": ["code"]},
+        words={
+            "보리": found(
+                own=(
+                    hits("P01"),
+                    hits("P05"),
+                ),
+                others=("W01",),
+            )
+        },
+    ),
+    one(
+        "다른 거래처의 말은 값을 채우지 않는다",
+        "보리 2포",
+        item("보리"),
+        {"code": None, "cands": ["W01"]},
+        words={"보리": found(others=("W01",))},
+    ),
+    one(
+        "지난 주문에 맞는 것이 하나 → 지난 주문 <날짜>",
+        "하얀거 2포",
+        item("하얀거", "W01", "W02"),
+        {"code": "W02", "mark": "지난 주문 12/1", "past": "row-W02"},
+        context=bought("W02"),
+    ),
+    one(
+        "지난 주문에 여럿 → 그것들만 최근 순으로",
+        "하얀거 2포",
+        item("하얀거", "W01", "W02", "P05"),
+        {"code": None, "cands": ["W02", "W01"], "lask": ["code"]},
+        context=bought("W02", "W01"),
+    ),
+    one(
+        "지난 주문에 없고 후보에 하나 → AI가 이음",
+        "하얀거 2포",
+        item("하얀거", "W01"),
+        {"code": "W01", "mark": "AI가 이음", "source": "하얀거"},
+        shown=ALL,
+    ),
+    one(
+        "후보를 잘랐으면 확정하지 않고 첫 보기로 묻는다",
+        "하얀거 2포",
+        item("하얀거", "W01"),
+        {"code": None, "cands": ["W01"], "lask": ["code"]},
+        shown=ALL,
+        cut=True,
+    ),
+    one(
+        "여럿이면 AI 의 물음과 문안으로 묻는다",
+        "하얀거 2포",
+        item("하얀거", "W01", "W02", question={"text": "콩인가요 깨인가요?", "reply": "콩요?"}),
+        {"code": None, "cands": ["W01", "W02"], "question": ("콩인가요 깨인가요?", "콩요?")},
+        shown=ALL,
+    ),
+    one("없으면 묻는다", "하얀거 2포", item("하얀거"), {"code": None, "lask": ["code"]}),
+    # ── 맞는 것이 하나 ──
+    one(
+        "이름이 같고 규격만 다른 것이 산 목록에 있으면 묻는다",
+        "그 찹 2포",
+        item("찹", "P02"),
+        {"code": None, "cands": ["P02", "P03"]},
+        context=bought("P02", "P03"),
+    ),
+    one(
+        "이름이 같고 규격만 다른 것이 후보에 있으면 묻는다",
+        "그 찹 2포",
+        item("찹", "P02"),
+        {"code": None, "cands": ["P02", "P03"]},
+        shown=ALL,
+    ),
+    one(
+        "find 가 같은 말로 찾는 것이 더 있으면 묻는다",
+        "하얀거 2포",
+        item("하얀거", "W01"),
+        {"code": None, "cands": ["W01", "W02"]},
+        words={"하얀거": found(others=("W02",))},
+        shown=ALL,
+    ),
+    one(
+        "이름이 같은 두 규격은 묻는다",
+        "찹쌀 2포",
+        item("찹쌀", "P02"),
+        {"code": None, "cands": ["P02", "P03"]},
+    ),
+    one(
+        "적힌 규격이 가르면 채운다",
+        "찹쌀 20키로짜리 2포",
+        item("찹쌀", "P03", spec=at("20키로짜리")),
+        {"code": "P03", "qty": 2},
+    ),
+    one(
+        "적힌 규격이 다르면 이름이 맞아도 묻는다",
+        "찰보리 120kg 2포",
+        item("찰보리", "P01", spec=at("120kg")),
+        {"code": None, "cands": ["P01"], "lask": ["code"]},
+    ),
+    # ── 인용·근거 ──
+    one(
+        "인용이 그 건의 줄에 없으면 묻는다",
+        "찰보리 2포",
+        item("현미", "P01"),
+        {"code": None, "lask": ["code"]},
+    ),
+    one(
+        "그 거래처의 단어지도에 없는 줄을 근거로 대면 묻는다",
+        "찰보리 2포",
+        item("찰보리", word="w-999"),
+        {"code": None, "cands": ["P01"], "lask": ["code"]},
+    ),
+    one(
+        "그 거래처의 지난 주문에 없는 줄을 근거로 대면 묻는다",
+        "찰보리 2포",
+        item("찰보리", past="row-999"),
+        {"code": None, "lask": ["code"]},
+    ),
+    one(
+        "있는 근거는 남는다",
+        "찰보리 2포",
+        item("찰보리", word="w-1"),
+        {"code": "P01", "lask": []},
+        context=Context(words=(SaidWord("w-1", "보리", "P01"),)),
+    ),
+    one(
+        "기준 자료에 없는 코드는 쓰지 않는다",
+        "하얀거 2포",
+        item("하얀거", "ZZZ"),
+        {"code": None, "cands": []},
+        shown=("ZZZ",),
+    ),
+    # ── 수량 ──
+    one(
+        "하나뿐인 수와 같으면 채운다",
+        "찰보리 2포",
+        item("찰보리", qty=q(2, "2포"), unit=q("포", "포")),
+        {"qty": 2, "unit": "포", "lask": []},
+    ),
+    one("한글 수", "찰보리 두 포", item("찰보리", qty=q(2, "두 포")), {"qty": 2}),
+    one("열 단위 한글 수", "찰보리 스물다섯", item("찰보리", qty=q(25, "스물다섯")), {"qty": 25}),
+    one(
+        "수가 둘이면 묻는다",
+        "찰보리 두세 포",
+        item("찰보리", qty=q(3, "두세 포")),
+        {"qty": None, "lask": ["qty"]},
+    ),
+    one("원문과 다른 수", "찰보리 2포", item("찰보리", qty=q(3, "2포")), {"qty": None}),
+    one(
+        "적힌 규격의 인용과 겹치면 묻는다",
+        "찹쌀 20kg",
+        item("찹쌀", spec=at("20kg"), qty=q(20, "20kg")),
+        {"code": "P03", "qty": None, "lask": ["qty"]},
+    ),
+    one(
+        "수와 단위가 규격과 같으면 묻는다(20kg 보내주세요)",
+        "백미 20kg 보내주세요",
+        item("백미", qty=q(20, "20kg"), unit=q("kg", "kg")),
+        {"code": "P05", "qty": None, "lask": ["qty"]},
+    ),
+    one(
+        "지난번처럼이면 지난 수량을 보기로",
+        "찰보리 지난번처럼",
+        item("찰보리", as_before=at("지난번처럼")),
+        {"qty": None, "qopts": ["3포"], "ref_past": True},
+        context=bought("P01"),
+    ),
+    one(
+        "주문에 수량이 없으면 묻는다",
+        "찰보리 주세요",
+        item("찰보리"),
+        {"qty": None, "lask": ["qty"]},
+    ),
+    one(
+        "묶음 낱개는 코드가 환산한다",
+        "흑미 20봉",
+        item("흑미", qty=q(20, "20봉"), unit=q("봉", "봉")),
+        {"qty": 2, "unit": "박스"},
+    ),
+    one(
+        "단어지도의 배수로 환산한다",
+        "찰보리 2말",
+        item("찰보리", qty=q(2, "2말"), unit=q("말", "말")),
+        {"qty": 4, "unit": "포"},
+        unit_words={("말", "P01"): found(own=(Hit("u-1", "포", "staff", 2),))},
+    ),
+    one(
+        "모르는 단위는 묻는다",
+        "찰보리 2말",
+        item("찰보리", qty=q(2, "2말"), unit=q("말", "말")),
+        {"qty": 2, "unit": None, "lask": ["qty"]},
+    ),
+    one(
+        "적힌 단위를 AI 가 빠뜨리면 묻는다",
+        "찰보리 3봉",
+        item("찰보리", qty=q(3, "3봉")),
+        {"qty": None, "lask": ["qty"]},
+    ),
+    one(
+        "수의 가운데를 자른 인용은 믿지 않는다",
+        "찰보리 15포",
+        item("찰보리", qty=q(5, "5포")),
+        {"qty": None, "lask": ["qty"]},
+    ),
+    one(
+        "품목 말이 낱말의 일부면 묻는다",
+        "찰보리 2포",
+        item("보리"),
+        {"code": None, "cands": ["P01"], "lask": ["code"]},
+        words={"보리": found(own=(hits("P01"),))},
+    ),
+    one(
+        "AI 가 낸 단위와 수 뒤의 단위가 다르면 묻는다",
+        "흑미 2박스",
+        item("흑미", qty=q(2, "2박스"), unit=q("봉", "박스")),
+        {"qty": None, "lask": ["qty"]},
+    ),
+    one(
+        "AI 가 낸 단위의 근거가 원문에 없으면 묻는다",
+        "찰보리 2",
+        item("찰보리", qty=q(2, "2"), unit=q("포", "포")),
+        {"qty": None, "lask": ["qty"]},
+    ),
+    one(
+        "곳별 수량에 다른 단위가 적혔으면 묻는다",
+        "흑미 본점 10봉 지점 10봉",
+        item(
+            "흑미",
+            places={
+                "each": False,
+                "rows": [
+                    at("본점 10봉", place="본점", qty=10),
+                    at("지점 10봉", place="지점", qty=10),
+                ],
+            },
+        ),
+        {"qty": None, "lask": ["qty"]},
+    ),
+    # ── 두 줄·곳 ──
+    Row(
+        "한 말 인용이 품목 줄 둘이 되면 둘 다 묻는다",
+        order("찰보리 2포"),
+        {"codes": [None, None]},
+        [item("찰보리"), item("찰보리")],
+        ME,
+    ),
+    Row(
+        "한 수량 인용이 품목 줄 둘이 되면 둘 다 묻는다",
+        order("찰보리 백미 2포"),
+        {"codes": ["P01", "P05"], "qtys": [None, None]},
+        [item("찰보리", qty=q(2, "2포")), item("백미", qty=q(2, "2포"))],
+        ME,
+    ),
+    Row(
+        "같은 말이 두 번 적혔으면 두 줄이다",
+        order("찰보리 2포, 찰보리 3포"),
+        {"codes": ["P01", "P01"], "qtys": [2, 3]},
+        [item("찰보리", qty=q(2, "2포")), item("찰보리", qty=q(3, "3포"))],
+        ME,
+    ),
+    one(
+        "곳마다는 코드가 합친다",
+        "찰보리 본점 지점 2포씩",
+        item(
+            "찰보리",
+            qty=q(2, "2포"),
+            places={"each": True, "rows": [at("본점", place="본점"), at("지점", place="지점")]},
+        ),
+        {"qty": 4},
+    ),
+    one(
+        "곳별 수량의 합",
+        "찰보리 본점 2 지점 3",
+        item(
+            "찰보리",
+            places={
+                "rows": [
+                    at("본점 2", place="본점", qty=2),
+                    at("지점 3", place="지점", qty=3),
+                ]
+            },
+        ),
+        {"qty": 5, "lask": []},
+    ),
+    one(
+        "곳별 합이 수량과 다르면 묻는다",
+        "찰보리 6포 본점 2 지점 3",
+        item(
+            "찰보리",
+            qty=q(6, "6포"),
+            places={
+                "rows": [
+                    at("본점 2", place="본점", qty=2),
+                    at("지점 3", place="지점", qty=3),
+                ]
+            },
+        ),
+        {"qty": None, "lask": ["qty"]},
+    ),
+    # ── 거래처 ──
+    Row("이름이 맞으면 채운다", "행복식당이요", {"customer": "C1", "cmark": ""}, case=ME),
+    Row(
+        "담당자 이름과 존칭",
+        "김지어 사장님",
+        {"customer": "C1"},
+        case={"customer": at("김지어 사장님", 1)},
+    ),
+    Row(
+        "전화번호",
+        "010 0000 1002 입니다",
+        {"customer": "C2"},
+        case={"party": {"phone": at("010 0000 1002", 1)}},
+    ),
+    Row(
+        "단어지도의 거래처 말",
+        "행복이네요",
+        {"customer": "C1"},
+        case={"customer": at("행복이네", 1)},
+        known={"customer_words": {"행복이네": found(common=(hits("C1"),))}},
+    ),
+    Row(
+        "이름과 전화가 다른 곳을 가리키면 묻는다",
+        "행복식당 010-0000-1002",
+        {"customer": None, "copts": ["C1", "C2"], "asks": ["customer"]},
+        case={**ME, "party": {"phone": at("010-0000-1002", 1)}},
+    ),
+    Row(
+        "같은 이름의 두 거래처는 묻는다",
+        "달빛식당",
+        {"customer": None, "copts": ["C3", "C4"]},
+        case={"customer": at("달빛식당", 1)},
+    ),
+    Row(
+        "AI 가 짐작한 것은 보기로만",
+        "행복네",
+        {"customer": None, "copts": ["C1"], "asks": ["customer"]},
+        case={"customer": at("행복네", 1, code="C1")},
+    ),
+    Row(
+        "거래처 말이 없고 보낸 사람 이력만 맞으면 채우고 표시",
+        "찰보리",
+        {"customer": "C2", "cmark": "보낸 사람", "asks": []},
+        known={"sender_codes": ("C2",)},
+    ),
+    Row(
+        "거래처 말이 있는데 안 맞으면 이력으로 채우지 않는다",
+        "별빛식당",
+        {"customer": None, "copts": ["C2"]},
+        case={"customer": at("별빛식당", 1)},
+        known={"sender_codes": ("C2",)},
+    ),
+    Row(
+        "거래처를 하지 않는 일로 두면 비운다",
+        "행복식당",
+        {"customer": None, "copts": []},
+        case=ME,
+        known={"skip": frozenset({"customer"})},
+    ),
+    # ── 배송일 ──
+    Row(
+        "적힌 월·일",
+        "12월 17일",
+        {"day": "2026-12-17", "flag": "", "asks": ["customer"]},
+        case={"delivery": [at("12월 17일", 1, date="2026-12-17")]},
+    ),
+    Row(
+        "풀어 쓴 날은 인용과 나란히",
+        "내일 주세요",
+        {"day": "2026-12-15", "flag": "「내일」 → 12/15 화"},
+        case={"delivery": [at("내일", 1, date="2026-12-15")]},
+    ),
+    Row(
+        "적힌 숫자와 다르면 묻는다",
+        "12/17",
+        {"day": "", "asks": ["customer", "delivery"]},
+        case={"delivery": [at("12/17", 1, date="2026-12-18")]},
+    ),
+    Row(
+        "60일 밖이면 묻는다",
+        "3월 2일",
+        {"day": "", "asks": ["customer", "delivery"]},
+        case={"delivery": [at("3월 2일", 1, date="2027-03-02")]},
+    ),
+    Row(
+        "날짜가 여럿이면 묻는다",
+        "17일 아니면 18일",
+        {"day": "", "asks": ["customer", "delivery"], "dopts": ["2026-12-17", "2026-12-18"]},
+        case={
+            "delivery": [at("17일", 1, date="2026-12-17"), at("18일", 1, date="2026-12-18")],
+        },
+    ),
+    Row(
+        "날짜 말이 없는 주문은 다음날",
+        "찰보리",
+        {"day": "2026-12-15", "flag": DATE_GUESSED},
+    ),
+    Row("문의는 다음날로 채우지 않는다", "찰보리 있나요", {"day": ""}, case={"kind": "inquiry"}),
+    # ── 쓰이지 않은 원문 ──
+    Row(
+        "값의 인용을 뺀 나머지와 까닭",
+        "행복식당입니다 안녕하세요\n찰보리 2포 아 그리고 저번 것 별로였어요",
+        {
+            "unused": [
+                (1, "입니다 안녕하세요", "인사"),
+                (2, "아 그리고 저번 것 별로였어요", ""),
+            ]
+        },
+        [item("찰보리", qty=q(2, "2포"))],
+        {**ME, "unused": [at("입니다 안녕하세요", 1, why="인사")]},
+    ),
+]
+
+
+def view(draft: Any) -> dict[str, Any]:
+    lines = draft.lines
+    out = {
+        "customer": draft.customer.code,
+        "cmark": draft.marks.get("customer", ""),
+        "copts": draft.customer.candidates,
+        "day": draft.delivery_date,
+        "flag": draft.date_flag,
+        "asks": [x.name for x in draft.questions],
+        "dopts": next((x.options for x in draft.questions if x.name == "delivery"), []),
+        "ref_past": draft.ref_past,
+        "unused": [(u.line, u.text, u.why) for u in draft.unused],
+        "codes": [x.code for x in lines],
+        "qtys": [x.qty for x in lines],
+    }
+    if lines:
+        line = lines[0]
+        ask = next((x for x in line.questions if x.name == "code"), None)
+        out |= {
+            "code": line.code,
+            "mark": line.marks.get("code", ""),
+            "cands": line.item_cands,
+            "lask": [x.name for x in line.questions],
+            "qty": line.qty,
+            "unit": line.unit,
+            "qopts": next((x.options for x in line.questions if x.name == "qty"), []),
+            "question": (ask.text, ask.reply) if ask else None,
+            "past": next((s.past for s in line.evidence.get("code", []) if s.past), ""),
+            "source": next((s.quote for s in line.evidence.get("code", [])), ""),
+        }
+    return out
+
+
+def run(row: Row) -> Any:
+    case = {"first": 1, "last": len(row.text.split("\n")), "kind": "order", **row.case}
+    known = Known(**{"customers": CUSTOMERS, "products": PRODUCTS, **row.known})
+    return check(row.text, case, {"lines": row.items}, known, RECEIVED)
+
+
+@pytest.mark.parametrize("row", TABLE, ids=[r.name for r in TABLE])
+def test_check_table(row: Row) -> None:
+    got = view(run(row))
+    assert {key: got.get(key) for key in row.want} == row.want
+
+
+def test_lines_outside_every_case_and_cancel_of_reading_other() -> None:
+    text = "행복식당\n찰보리 2포\n늘 감사합니다"
+    draft = check(
+        text,
+        {"first": 1, "last": 2, "kind": "other", **ME},
+        {"lines": [item("찰보리")]},
+        Known(customers=CUSTOMERS, products=PRODUCTS),
+        RECEIVED,
+    )
+    assert draft.lines == []
+    assert [(u.line, u.text) for u in loose_lines(text, [draft])] == [(3, "늘 감사합니다")]
+
+
+def test_old_and_new_drafts_open() -> None:
+    lines = [{"raw": "찰보리", "gone": 1}]
+    old = {"original": "글", "lines": lines, "customer": {"code": "C1"}}
+    opened = draft_from_dict(old)
+    assert (opened.lines[0].raw, opened.lines[0].marks, opened.customer.code) == (
+        "찰보리",
+        {},
+        "C1",
+    )
+    new = run(TABLE[0])
+    assert draft_from_dict(draft_to_dict(new)) == new

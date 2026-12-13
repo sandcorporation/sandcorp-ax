@@ -248,6 +248,9 @@ _MAILBOX_OPTIONS = {
 # AI 후보 모델과 단가(USD/100만 토큰).
 _AI_MODEL = env.text("AI_MODEL", "claude-haiku-5-5")
 _AI_PRICE = {"input": "0.10", "output": "0.50", "cached": "0.01"}
+# 주문 글 읽기(orders.reading)의 모델 — 따로 고른다.
+_AI_READ_MODEL = env.text("AI_READ_MODEL", "claude-haiku-5-5")
+_AI_READS = ("orders.read_case", "orders.read_items", "orders.read_once")
 
 # AI 자격: federation 규칙 ID 가 있으면 API 키 대신 로그인 인증 서버의 기계 클라이언트 토큰으로
 # 부른다(workload identity federation). 필수 칸이 비면 시작 검사 `kit_ai.E004`.
@@ -314,12 +317,13 @@ SANDCORP_KIT: dict[str, Any] = {
             "orders.fill": [f"anthropic:{_AI_MODEL}"],
             "intake.config_fill": [f"anthropic:{_AI_MODEL}"],
             "intake.map_fill": [f"anthropic:{_AI_MODEL}"],
+            **{purpose: [f"anthropic:{_AI_READ_MODEL}"] for purpose in _AI_READS},
         },
         # 판 params 에 max_tokens 가 없을 때의 기본.
         # 호출별 한도·생각과의 관계는 orders.ai.ANSWER_TOKENS.
         "MAX_TOKENS": 1024,
     },
-    "USAGE": {"PRICES": {f"anthropic:{_AI_MODEL}": _AI_PRICE}},
+    "USAGE": {"PRICES": {f"anthropic:{m}": _AI_PRICE for m in (_AI_MODEL, _AI_READ_MODEL)}},
     # 가짜 어댑터 허용 — 검토 환경만. 운영에서는 비운다.
     "ALLOW_FAKE": env.flag("KIT_ALLOW_FAKE"),
     # 설치가 끝나면 키트 콜백이 이 길로 돌려보낸다(`slack.views.back`).
