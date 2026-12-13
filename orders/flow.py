@@ -528,8 +528,9 @@ class OrderFlow(flows.Flow):
 
         out = []
         today = timezone.localdate(now())
-        for job in [*prices.pending_jobs(), *prices.closed_by_hand(today)]:
-            what = job.payload.get("what") or {}
+        shown = [*prices.pending_jobs(), *prices.closed_by_hand(today)]
+        what = prices.shown_whats(shown)
+        for job in shown:
             label = " · ".join(
                 f"{what.get(x['id']) or '엑셀 줄'} 단가 {int(x['cells']['price']):,}"
                 for x in job.payload.get("lines", [])

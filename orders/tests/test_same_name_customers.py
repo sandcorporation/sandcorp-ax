@@ -1,20 +1,24 @@
 """동명 거래처 표시 규칙 하나(#404·#302·#304): 구분 값은 동명 구분 역할의 칸, 역할이 없으면
 동명일 때만 주소. 정해지기 전 제목은 이름만."""
 
+from datetime import timedelta
 from typing import Any
 
-from sandcorp_kit.core.clock import now
+from sandcorp_kit.core.clock import FixedClock, now, use_clock
 from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat
-from intake import flows
+from connector.models import Job
+from intake import flows, retention
 from intake import services as intake_services
-from intake.models import Handoff, Message
+from intake.models import Handoff, LedgerEntry, Message, Paste, PrintMark
 from orders import ai
 from orders import parser as P
 from orders.flow import OrderFlow
-from orders.models import Customer
+from orders.models import Customer, OrderLine
 from orders.tests import test_confirm_box as box
+from orders.tests.test_hints import SHEET_ROW, T0, _confirm, _paste, _sheet
+from orders.tests.test_prices import _load_orders
 
 CUSTOMERS: list[dict[str, Any]] = [
     {"code": "A1", "name": "김영수", "phone": "010-0000-0001", "address": "가람면 1길"},
@@ -108,3 +112,52 @@ def test_a_long_reason_is_cut_to_the_column(two_tenants: tuple[Seat, Seat]) -> N
         note = flows.HandoffNote("배차", "김영수", "글", "가" * 600)
         intake_services._hand_off(m, note, name="", at=now())
         assert len(Handoff.objects.get().reason) == 500
+
+
+def _listed(who: Seat) -> str:
+    page = who.client.get(who.url("prices/")).content.decode()
+    return page.split('aria-label="엑셀에 못 쓴 단가"', 1)[1].split("</ul>", 1)[0]
+
+
+def test_stored_text_has_the_name_only_and_the_screens_still_tell_them_apart(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    """원장·넘길 일 까닭·단가 일감은 보관 기한 뒤에도 남는다 — 주소·전화를 싣지 않는다."""
+    a, _ = two_tenants
+    _load_orders(a)  # 「김영수」 둘(C011·C012)
+    with with_tenant(a.tenant):
+        Customer.objects.filter(code="C012").update(address="청계면 2길")
+    _sheet(a, ("XL1", SHEET_ROW | {"customer_code": "C012", "customer_name": "김영수"}))
+
+    m = _paste(a, "[김영수] [오전 9:00] 상토 10포")
+    assert _confirm(a, m, timedelta(seconds=10), customer="C012") == 303
+    with with_tenant(a.tenant):
+        ref = OrderLine.objects.get().ref
+        PrintMark.objects.create(item_id=ref, printed_at=T0)  # 인쇄한 주문을 취소 → 배차에 넘김
+    cancel = _paste(a, "[김영수] [오전 9:05] 상토 취소해주세요", timedelta(minutes=5))
+    assert _confirm(a, cancel, timedelta(minutes=6), customer="C012", link=ref) == 303
+    assert a.client.post(a.url("prices/"), {"id": "XL1", "price": "9000"}).status_code == 303
+
+    label = "김영수 · 청계면 2길 · 010-0000-1012 · "
+    assert label in a.client.get(a.url("writes/")).content.decode()  # 보내는 중인 단가
+    with with_tenant(a.tenant):
+        job = Job.objects.get(payload__purpose="price")
+        job.status, job.result = Job.Status.MISMATCH, {"missing": ["XL1"]}
+        job.save(update_fields=["status", "result"])
+    assert label in _listed(a)
+
+    with with_tenant(a.tenant), use_clock(FixedClock(T0 + timedelta(days=91))):
+        Paste.objects.update(source=Paste.Source.MAIL)
+        assert retention.purge().pastes == 2
+        handoff = Handoff.objects.get(to="배차")
+        assert handoff.customer == "" and "김영수 · " in handoff.reason
+        done = [e.data.get("done") for e in LedgerEntry.objects.filter(action="confirmed")]
+        kept = str(
+            [
+                list(LedgerEntry.objects.values_list("data", flat=True)),
+                list(Handoff.objects.values_list("customer", "reason", "text")),
+                list(Job.objects.values_list("payload", flat=True)),
+            ]
+        )
+    assert len(done) == 2 and all("김영수" in str(lines) for lines in done)
+    assert "청계면" not in kept and "010-0000-1012" not in kept

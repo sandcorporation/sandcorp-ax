@@ -86,15 +86,12 @@ def unwritten() -> list[Unwritten]:
     rows = Job.objects.filter(
         kind=Job.Kind.WRITE, status=Job.Status.MISMATCH, payload__purpose=PURPOSE
     ).order_by("-done_at", "-created_at")[:UNWRITTEN_SHOWN]
-    missing = (
+    missing = [
         (job, set(job.result.get("missing") or [])) for job in rows if isinstance(job.result, dict)
-    )
+    ]
+    named = shown_whats([job for job, _ in missing])
     return [
-        Unwritten(
-            str(job.payload.get("what", {}).get(line["id"]) or "엑셀 줄"),
-            int(line["cells"]["price"]),
-            job.done_at,
-        )
+        Unwritten(named.get(line["id"]) or "엑셀 줄", int(line["cells"]["price"]), job.done_at)
         for job, ids in missing
         for line in job.payload.get("lines", [])
         if line["id"] in ids
@@ -152,14 +149,32 @@ def set_price(line_id: str, price: int) -> None:
                 "update_only": True,  # 엑셀에 없는 줄을 덧붙이지 않는다
                 "lines": [{"id": line_id, "cells": cells}],
                 "what": {line_id: _what(row)},  # 못 썼을 때 화면에 보일 이름(id 대신)
+                "who": {line_id: row.customer_code},  # 화면에서 동명 구분 값을 붙일 거래처
             },
         )
 
 
 def _what(row: parser.Row) -> str:
+    """일감에 적어 두는 글 — 일감은 보관 기한 뒤에도 남아 거래처는 이름만."""
     ref = reference.current()
-    customer, item = parser.row_customer_label(ref, row), parser.row_item_label(ref, row)
+    customer, item = parser.row_customer_name(ref, row), parser.row_item_label(ref, row)
     return f"{customer} · {item} {parser.number(row.qty)}{row.unit or ''}"
+
+
+def shown_whats(jobs_: Sequence[Job]) -> dict[str, str]:
+    """줄 id → 화면에 보일 글. 적어 둔 글의 이름 자리에 동명 구분 값을 붙인다(#304)."""
+    if not jobs_:
+        return {}
+    ref = reference.current()
+    out: dict[str, str] = {}
+    for job in jobs_:
+        who = job.payload.get("who") or {}
+        for line_id, what in (job.payload.get("what") or {}).items():
+            c = ref.customer(who.get(line_id))
+            if c and what.startswith(f"{c.name} · "):
+                what = parser.short_customer_label(ref, c) + what.removeprefix(c.name)
+            out[line_id] = what
+    return out
 
 
 def _drops_price(job: Job) -> bool:

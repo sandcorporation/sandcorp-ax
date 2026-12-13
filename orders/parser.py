@@ -1145,11 +1145,21 @@ def sheet_rows(ref: Reference, lines: Iterable[SheetLine]) -> list[Row]:
     return rows
 
 
-def row_customer_label(ref: Reference, row: Row) -> str:
+def row_customer_name(ref: Reference, row: Row) -> str:
+    """저장하는 글의 거래처 — 이름만.
+
+    원장·넘길 일 까닭·단가 일감은 보관 기한 뒤에도 남는다(#304).
+    """
     c = ref.customer(row.customer_code)
     if c:
-        return short_customer_label(ref, c)
+        return c.name
     return f"{row.customer_name} (거래처 미확정)" if row.customer_cands else row.customer_name
+
+
+def row_customer_label(ref: Reference, row: Row) -> str:
+    """화면의 거래처 — 동명이면 구분 값까지. 저장하는 글에는 `row_customer_name`."""
+    c = ref.customer(row.customer_code)
+    return short_customer_label(ref, c) if c else row_customer_name(ref, row)
 
 
 def row_item_label(ref: Reference, row: Row) -> str:
@@ -1157,10 +1167,12 @@ def row_item_label(ref: Reference, row: Row) -> str:
     return f"{p.name} {p.spec}" if p else row.item_raw
 
 
-def row_summary(ref: Reference, row: Row, *, with_time: bool = False) -> str:
+def row_summary(ref: Reference, row: Row, *, with_time: bool = False, stored: bool = False) -> str:
+    """장부 줄 한 줄. `stored` 는 저장하는 글(거래처는 이름만)."""
     qty = f"{_n(row.qty)}{row.unit or ''}"
     st = " [취소]" if row.status == CANCELLED else " [출고]" if row.shipped else " [미출고]"
-    who, what = row_customer_label(ref, row), row_item_label(ref, row)
+    who = (row_customer_name if stored else row_customer_label)(ref, row)
+    what = row_item_label(ref, row)
     dup = " [엑셀에 겹친 줄]" if row.mismatch else ""
     when = md(row.received_at)
     if with_time and len(row.at) >= 16:
@@ -1927,9 +1939,7 @@ def confirm(ref: Reference, draft: Draft, state: State, *, by: str = "한") -> C
             return
         row.alert = f"인쇄 후 {what}({stamp})"
         handoffs.append(
-            HandoffRecord(
-                draft.at, "배차", who, draft.text, f"{row.alert}: {row_summary(ref, row)}"
-            )
+            HandoffRecord(draft.at, "배차", who, draft.text, f"{row.alert}: {said(row)}")
         )
         done.append(f"넘김: 배차 — {row.alert}")
 
@@ -1949,6 +1959,10 @@ def confirm(ref: Reference, draft: Draft, state: State, *, by: str = "한") -> C
 
     def find(row_id: str) -> Row:
         return next(r for r in ledger if r.id == row_id)
+
+    def said(row: Row) -> str:
+        """원장 `done`·넘길 일 까닭에 남는 글."""
+        return row_summary(ref, row, stored=True)
 
     if draft.kind == "order":
         assert cust is not None
@@ -1974,14 +1988,14 @@ def confirm(ref: Reference, draft: Draft, state: State, *, by: str = "한") -> C
             )
             ledger.append(row)
             added.append(row)
-            done.append(f"장부 추가: {row_summary(ref, row)}")
+            done.append(f"장부 추가: {said(row)}")
     elif draft.kind == "cancel":
         for row_id in draft.selected_links:
             row = find(row_id)
             row.status = CANCELLED
             add_note(row, f"취소({stamp})")
             changed.append(row)
-            done.append(f"취소: {row_summary(ref, row)} — 새 줄 없음")
+            done.append(f"취소: {said(row)} — 새 줄 없음")
             after_print(row, "취소")
     elif draft.kind == "change":
         row = find(draft.selected_links[0])
@@ -2004,7 +2018,7 @@ def confirm(ref: Reference, draft: Draft, state: State, *, by: str = "한") -> C
             row.delivery_date = draft.delivery_date
         add_note(row, f"변경({stamp}): {what}")
         changed.append(row)
-        done.append(f"변경: {row_summary(ref, row)} — 새 줄 없음")
+        done.append(f"변경: {said(row)} — 새 줄 없음")
         after_print(row, f"변경 {what}")
     elif draft.kind == "inquiry":
         msg = f"거래처 확인 요청({stamp}): {draft.text.replace(chr(10), ' ')}"
@@ -2012,7 +2026,7 @@ def confirm(ref: Reference, draft: Draft, state: State, *, by: str = "한") -> C
             row = find(row_id)
             row.check = f"{row.check} / {msg}" if row.check else msg
             changed.append(row)
-            done.append(f"확인 요청 표시: {row_summary(ref, row)}")
+            done.append(f"확인 요청 표시: {said(row)}")
         reason = " / ".join(draft.dup_warn) or "기존 주문 확인 요청"
         handoffs.append(HandoffRecord(draft.at, "접수 확인", who, draft.text, reason))
         if not draft.selected_links:
