@@ -335,6 +335,10 @@ class Draft:
         return next((a for a in self.asks or () if a.kind == "date"), None)
 
     @property
+    def split_ask(self) -> Ask | None:
+        return next((a for a in self.asks or () if a.kind == "split"), None)
+
+    @property
     def date_guessed(self) -> bool:
         """글에 날짜 말이 없어 저절로 채운 배송일. 새 주문에만 쓴다(#372)."""
         return self.date_flag == DATE_GUESSED
@@ -1302,20 +1306,257 @@ def clean_paste(raw: str) -> Pasted:
     return Pasted("\n".join(body), uniq[0] if uniq else None, uniq, day, time)
 
 
+# ── 한 줄에 한 손님(#336) ─────────────────────────────────────────────────────────────────
+# 줄마다 목록의 거래처 이름으로 시작할 때만 나눈다. 다른 손님이 섞였는데 확실하지 않으면 나누지 않고
+# 묻는다 — 잘못 나누면 남의 주문이 섞여 나간다.
+
+_HONORIFIC = re.compile(
+    r"(?:(?:님|씨|사장님?|어르신|이장님?|반장님?|여사님?|댁|네)"
+    r"|[^\S\n](?:님|씨(?!앗)|사장님?|어르신|이장님?|반장님?|여사님?))*"
+)
+_ABOUT = re.compile(  # 소개·견줌 — 그 손님의 주문이 아니다
+    r"\s?(?:의\s)?(?:소개|말씀|처럼|(?:것|거|꺼)?\s?(?:이?랑|하고|과|와)\s?(?:같|똑같|비슷))"
+)
+_SAME = re.compile(r"같은\s?(?:걸|거|것|수량|양)|같게|똑같|마찬가지|동일")  # 「편옥자도 같은 걸로」
+_SELF = re.compile(r"\s?(?:이?요|이?예요|입니다|이에요|인데요?)(?![가-힣])")  # 보낸 이의 소개
+_TOWARD = re.compile(  # 받는 곳·사람
+    r"(?:한테|에게|께(?!서)|(?:으)?로(?![가-힣])|에(?![가-힣]))"
+    r"|\s?(?:앞으로|편에|쪽|창고|집|밭|하우스|농장|앞|옆|주소|번지|전화|연락|번호|이름)"
+)
+_WHOSE = re.compile(  # 「편옥자 것도」「편옥자도」
+    r"(?:도|은|는|이|가|의|만|랑|이랑|하고|과|와|께서)(?![가-힣])"
+    r"|\s?(?:것|거|꺼|껀|몫)(?:도|은|는|만|이)?(?![가-힣])"
+)
+# 성과 이름에 쓰는 글자. 「지난번」「차광막」「감자씨」를 사람으로 읽지 않게 좁힌다
+_SURNAME = (
+    "[김이박최정강조윤장임한오서신권황안송전홍유고문양손배백허남심노하곽성차주우구민진나지엄채원천방공"
+    "현함변염추도소석선설마길연위표명기반라왕금옥육인맹제모편]"
+)
+_GIVEN = (
+    "[갑강건경관광교구국군권규균근금기길나남년다달대덕동두득라란람래련렬령례록룡리림린마만말매명모목묘무"
+    "묵문미민배범별병보복봉분빈산삼상새샘서석선설섭성세소솔송수숙순술슬승식신실심아안애양억언여연열염"
+    "엽영예옥온완왕요용우욱운웅원월유윤율은을음의이익인일임자작장재전점정종주준중지직진찬창채천철청초"
+    "춘충치칠태택판팔평필하학한해행향혁현형혜호홍화환황회효훈휘흠흥희]"
+)
+# 목록에 없는 손님으로 보이는 줄 머리. 사장·과장 따위를 혼자 부르는 말은 받는 쪽(가게)이다
+_STRANGER = re.compile(
+    r"(?P<titled>(?:옆|아랫|윗|앞|뒷)집"
+    r"|(?:[가-힣]{1,3}\s?)?(?:이장|반장)님?"
+    rf"|(?:{_SURNAME}{_GIVEN}{{2}}|{_GIVEN}{{2}}|{_SURNAME})\s?씨"
+    r"|(?!(?:네|예|아|저|그)\s)[가-힣]{1,3}\s?(?:어르신|여사님?|댁|사장님?)"
+    r"|[가-힣]{2,4}님"
+    r"|[가-힣]{2,6}네"
+    r"|[가-힣]{2,10}(?:농원|농장|작목반|농협|조합|상회|농약사|종묘사|공선회|목장|과수원))"
+    r"(?=$|[\s:,(\-])"
+)
+_ROLE = re.compile(  # 받는 쪽(가게)이나 배송 사람 — 손님이 아니다
+    r"\S*(?:사장|담당자|담당|실장|과장|대리|부장|차장|팀장|사원|주임|이사|점장|소장|원장|기사|선생|고객|손)님"
+)
+# 호칭 없는 이름은 성 + 두 글자, 뒤에 아는 품목이 올 때만
+_FULL_NAME = re.compile(rf"{_SURNAME}{_GIVEN}{{2}}(?=[\s:(\-])")
+_NOT_A_NAME = re.compile(
+    r"유기농|유기질|고구마|나머지|마지막|하우스|주차장|전산실|원장실|오늘은|내일은|주문은|배송은|"
+    r"우선은|최대한|모두다|신청분|오이씨|차주분|육묘판|"
+    r"\S+(?:로|에|엔|랑|만|게|서|용|산)"
+)
+_ROW_LEAD = re.compile(r"[\s;\-–*•·>]*")
+_SEGMENTS = re.compile(r",(?!\d{3})|[;/]|(?<!\d)·|·(?!\d)|그리고")
+
+
+def _ordered(ref: Reference, text: str) -> bool:
+    """품목이나 단위 붙은 수량이 있는 글."""
+    text = PHONE.sub(" ", text)
+    return bool(find_aliases(ref, text)) or any(q.unit and q.listed for q in find_qtys(text, ref))
+
+
+def _says_more(ref: Reference, text: str) -> bool:
+    """이름 뒤에 인사·서명·담당자 이름·때 말 밖의 것이 있는가."""
+    bare = _drop_dates(PHONE.sub(" ", text))
+    for c in ref.customers:
+        bare = bare.replace(c.contact, " ") if c.contact else bare
+    return _ordered(ref, text) or not (_SIGNED.search(text) or _FILLER.fullmatch(bare))
+
+
+def _listed_pattern(ref: Reference) -> re.Pattern[str]:
+    names = {n for c in ref.customers for n in (c.name, c.base) if n}
+    words = "|".join(map(re.escape, sorted(names, key=lambda n: (-len(n), n))))
+    return re.compile(rf"(?<![가-힣A-Za-z])(?:{words or '(?!)'})")
+
+
+def _mentions(listed: re.Pattern[str], text: str) -> list[tuple[re.Match[str], str]]:
+    """(목록 이름이 적힌 자리, 그 뒤의 말이 가리키는 것: own·self·to·whose·about)."""
+    out = []
+    for m in listed.finditer(text):
+        rest = text[m.end() :]
+        honorific = _HONORIFIC.match(rest)
+        rest = rest[honorific.end() :] if honorific else rest
+        for kind, pattern in (("about", _ABOUT), ("self", _SELF), ("to", _TOWARD)):
+            if pattern.match(rest):
+                out.append((m, kind))
+                break
+        else:
+            if _WHOSE.match(rest):
+                out.append((m, "whose"))
+            elif not re.match(r"[가-힣A-Za-z]", rest):
+                out.append((m, "own"))
+    return out
+
+
+def _stranger(ref: Reference, text: str) -> tuple[str, str]:
+    """(목록에 없는 손님으로 보이는 줄 머리, 나머지). 없으면 빈 이름."""
+    contacts = {c.contact for c in ref.customers if c.contact and c.contact != c.name}
+    heads = {c.name.split()[0] for c in ref.customers if len(c.name.split()) > 1}
+    for word in sorted(contacts | heads, key=len, reverse=True):
+        if re.match(rf"{re.escape(word)}(?![가-힣])", text):
+            return word, text[len(word) :]
+    found = _STRANGER.match(text)
+    full = None if found else _FULL_NAME.match(text)
+    m = found or full
+    if not m:
+        return "", text
+    word, rest = m[0], text[m.end() :]
+    if (
+        _ROLE.fullmatch(word)
+        or _SIGNED.search(text)
+        or _names_item(ref, word)
+        or any(p in word for x in ref.products for p in x.name.split() if len(p) > 1)
+    ):
+        return "", text
+    if full and (
+        any(
+            p.fullmatch(word) for p in (_NOT_A_NAME, _MODIFIER, _ASKING_WORD, _WHEN_WORD, _NOT_ITEM)
+        )
+        or not (find_aliases(ref, rest) or any(v.regex.search(rest) for v in ref.vague))
+    ):
+        return "", text
+    return word, rest
+
+
+@dataclass(frozen=True)
+class _Row:
+    owner: str  # 줄 머리의 목록 거래처 — 여기서 새 손님 줄이 시작한다
+    others: list[str]  # 줄 머리 말고 주문을 가진 이름
+    named: bool  # 목록 거래처 이름이 있다
+    ordered: bool
+    says: bool  # 줄 머리 손님이 이름 뒤에 말을 적었다
+    anon: bool  # 이름 없는 주문이 다른 손님 이름 앞에 있다
+
+
+def _row(ref: Reference, listed: re.Pattern[str], line: str, loose: bool) -> _Row:
+    text = line[len(_ROW_LEAD.match(line)[0]) :]  # type: ignore[index]
+    owner, others, says, anon = "", [], False, False
+    for i, segment in enumerate(_SEGMENTS.split(text)):
+        segment = segment.strip()
+        found = _mentions(listed, segment)
+        if not found:
+            name, rest = _stranger(ref, segment)
+            if name and _ordered(ref, rest):
+                others.append(name)
+                anon = anon or loose
+            elif _ordered(ref, segment):
+                loose = loose or not owner
+            continue
+        ends = [m.start() for m, _ in found[1:]] + [len(segment)]
+        for k, ((m, kind), end) in enumerate(zip(found, ends, strict=True)):
+            if kind == "about":
+                continue
+            before = k == 0 and _ordered(ref, segment[: m.start()])
+            after = segment[m.end() : end]
+            if i == 0 and k == 0 and m.start() == 0 and kind == "own":
+                owner, says = m[0], _says_more(ref, after)
+                anon = anon or (says and loose)
+            elif before or _ordered(ref, after) or (kind == "whose" and _SAME.search(after)):
+                others.append(m[0])
+                anon = anon or (loose and not before) or (before and _ordered(ref, after))
+    return _Row(
+        owner,
+        [n for n in others if n != owner],
+        any(kind != "about" for _, kind in _mentions(listed, text)),
+        _ordered(ref, text),
+        says,
+        anon,
+    )
+
+
+def _rows(ref: Reference, text: str) -> list[_Row]:
+    listed = _listed_pattern(ref)
+    out: list[_Row] = []
+    loose = False
+    for line in filter(str.strip, _unmark(text).split("\n")):
+        if _DATE_LINE.match(line):
+            line = ""
+        row = _row(ref, listed, line, loose)
+        out.append(row)
+        loose = loose or (row.ordered and not row.owner and not row.others)
+        loose = loose and not (row.owner or row.others)
+    return out
+
+
+def mixed_owners(ref: Reference, text: str) -> list[str]:
+    """한 건에 손님이 둘 이상으로 보일 때 그 이름들. 아니면 빈 것."""
+    rows = _rows(ref, text)
+    found: list[str] = []
+    anon = False
+    for i, row in enumerate(rows):
+        if row.owner:
+            rest = rows[i + 1 :]
+            end = next((k for k, x in enumerate(rest) if x.owner), len(rest))
+            below = any(x.ordered and not x.others for x in rest[:end])
+            if row.says or below:
+                found.append(row.owner)
+                anon = anon or (below and any(x.ordered and not x.owner for x in rows[:i]))
+        found += row.others
+        anon = anon or row.anon
+    names = list(dict.fromkeys(found))
+    return names if len(names) + anon > 1 else []
+
+
+def _split_rows(ref: Reference, block: str) -> list[str]:
+    """줄 머리의 거래처마다 나눈다(같은 손님은 한 건). 앞뒤의 함께 쓰는 줄은 건마다 싣는다.
+    하나라도 확실하지 않으면 그대로 둔다."""
+    lines = [x for x in block.split("\n") if x.strip()]
+    rows = _rows(ref, block)
+    starts = [i for i, row in enumerate(rows) if row.owner]
+    if len({rows[i].owner for i in starts}) < 2 or any(row.others for row in rows):
+        return [block]
+    end = len(rows)
+    while end - 1 > starts[-1] and not rows[end - 1].ordered:
+        end -= 1
+    head, tail = lines[: starts[0]], lines[end:]
+    if any(x.ordered or x.named for x in (*rows[: starts[0]], *rows[end:])):
+        return [block]
+    parts: dict[str, list[str]] = {}
+    ordered: dict[str, bool] = {}
+    for start, stop in zip(starts, [*starts[1:], end], strict=True):
+        owner = rows[start].owner
+        parts.setdefault(owner, []).extend(lines[start:stop])
+        ordered[owner] = ordered.get(owner, False) or any(x.ordered for x in rows[start:stop])
+    # 앞 손님이 제 날짜를 적었는데 끝에 날짜 말이 또 있으면 누구 것인지 모른다
+    own_days = any(_said_dates(x) for x in lines[starts[0] : starts[-1]])
+    if not all(ordered.values()) or (own_days and any(_said_dates(x) for x in tail)):
+        return [block]
+    return ["\n".join([*head, *got, *tail]) for got in parts.values()]
+
+
 def _split_blocks(raw: str, ref: Reference) -> list[str]:
-    """머리줄 없는 붙여넣기: 빈 줄로 나뉜 문단 가운데 앞 문자와 다른 거래처 이름(목록 그대로)이 있는
-    문단에서 새 문자가 시작한다. 이름 없는 문단은 앞 문자에 붙는다(한 문자 안의 빈 줄)."""
+    """머리줄 없는 붙여넣기: 빈 줄로 나뉜 문단 가운데 앞 문자와 다른 거래처 이름(목록 그대로, 또는
+    목록에 없는 손님으로 시작하는 주문 문단)이 있는 문단에서 새 문자가 시작한다. 이름 없는 문단은
+    앞 문자에 붙는다(한 문자 안의 빈 줄). 그 안에서 줄마다 손님이 다르면 더 나눈다."""
     groups: list[tuple[frozenset[str], list[str]]] = []
     for block in re.split(r"\n[ \t]*\n", raw.strip()):
         names = frozenset(c.name for c in names_in(ref, block))
+        if not names:
+            head = _ROW_LEAD.match(first := _unmark(block).split("\n")[0])
+            stranger, rest = _stranger(ref, first[head.end() :] if head else first)
+            if stranger and _ordered(ref, rest):
+                names = frozenset({stranger})
         if groups and not (names and groups[-1][0] and names != groups[-1][0]):
             key, blocks = groups[-1]
             groups[-1] = (key or names, [*blocks, block])
         else:
             groups.append((names, [block]))
-    if len(groups) < 2:
-        return [raw]
-    return ["\n\n".join(blocks) for _, blocks in groups]
+    joined = [raw] if len(groups) < 2 else ["\n\n".join(blocks) for _, blocks in groups]
+    return [part for block in joined for part in _split_rows(ref, block)]
 
 
 def split_paste(raw: str, ref: Reference | None = None) -> list[str]:
@@ -2330,6 +2571,8 @@ def read(ref: Reference, text: str, day: str) -> Reading:
     """주문 글의 줄·배송일·물음. 새 해석·종류 바꾸기·옛 초안 열기가 같이 쓴다."""
     said = _mask_item_numbers(ref, PHONE.sub(lambda m: "#" * len(m[0]), text))
     delivery, flag, asks = delivery_from(said, day)
+    if owners := mixed_owners(ref, text):
+        asks.append(Ask("split", owners, ["one"]))
     return Reading(build_lines(ref, text), delivery, flag, asks)
 
 
