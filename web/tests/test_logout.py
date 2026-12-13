@@ -10,11 +10,9 @@ import re
 from collections.abc import Iterator
 
 import pytest
-from django.contrib.auth.models import AnonymousUser, User
-from django.http import FileResponse, HttpRequest, HttpResponse, JsonResponse
-from django.http.response import HttpResponseBase
+from django.contrib.auth.models import User
 from django.template import loader
-from django.test import Client, RequestFactory
+from django.test import Client, override_settings
 from sandcorp_kit.auth.outbound import use_network
 from sandcorp_kit.auth.testing import FakeOidcIssuer
 from sandcorp_kit.core.context import with_tenant
@@ -25,7 +23,6 @@ from accounts.models import Invite
 from accounts.testing import Seat, seat
 from intake.models import Message
 from orders.tests.test_customers import PHONED, _card, _confirm, _fresh, _load, _paste, _step
-from web.middleware import NoStoreMiddleware
 
 PAGE = {"Accept": "text/html,application/xhtml+xml"}
 FORM = re.compile(r'<form [^>]*action="/logout/"[^>]*>.*?</form>', re.S)
@@ -33,6 +30,8 @@ TOKEN = re.compile(r'name="csrfmiddlewaretoken" value="([^"]+)"')
 AUTH_HOME = 'href="https://idp.example.test/"'
 LOGIN_NEEDED = 'data-blocked="unauthenticated"'
 NOT_SAVED = "저장하지 않았습니다"
+COOKIE = "ax_login_mark"
+MARK = re.compile(r'<script data-mark="([^"]+)"')
 
 
 def _forms(body: str) -> list[str]:
@@ -223,10 +222,12 @@ def test_a_tab_of_the_previous_person_cannot_save_as_the_next(
     found = TOKEN.search(_page(client, "/t/alpha/"))
     assert found
     old_token, old_cookie = found.group(1), client.cookies["csrftoken"].value
+    old_mark = _mark(client)
     client.post("/logout/", {"csrfmiddlewaretoken": old_token})
     _sign_in(client, idp, "next@alpha.example.test")
     _join(tenant, "next@alpha.example.test")
     assert client.cookies["csrftoken"].value != old_cookie
+    assert _mark(client) != old_mark
 
     saved = client.post(
         "/t/alpha/", {"csrfmiddlewaretoken": old_token, "text": PHONED}, headers=PAGE
@@ -256,38 +257,76 @@ def test_stale_csrf_without_a_login(db: None) -> None:
     assert left.status_code == 303 and left["Location"] == "/"
 
 
-# ── 뒤로 가기: no-store ─────────────────────────────────────────────────────────────
+# ── 되살린 화면: 로그인 표시 ────────────────────────────────────────────────────────
 
 
-def _through(response: HttpResponseBase, *, signed_in: bool = True) -> str | None:
-    request: HttpRequest = RequestFactory().get("/")
-    request.user = User() if signed_in else AnonymousUser()
-
-    def respond(_: HttpRequest) -> HttpResponseBase:
-        return response
-
-    return NoStoreMiddleware(respond)(request).get("Cache-Control")
+def _mark(client: Client, path: str = "/t/alpha/") -> str:
+    """화면에 실린 표시 — 같은 값이 쿠키에 있다."""
+    (mark,) = MARK.findall(_page(client, path))
+    assert client.cookies[COOKIE].value == mark
+    return str(mark)
 
 
-def test_no_store_only_on_pages_sent_to_a_signed_in_person(tmp_path) -> None:  # type: ignore[no-untyped-def]
-    assert _through(HttpResponse("<p>")) == "no-store"
-    assert _through(HttpResponse("<p>", status=403)) == "no-store"
-    assert _through(HttpResponse("<p>"), signed_in=False) is None
-    assert _through(JsonResponse({"ok": True})) is None
-    download = HttpResponse("<p>", headers={"Content-Disposition": 'attachment; filename="a.html"'})
-    assert _through(download) is None
-    (tmp_path / "a.html").write_text("<p>")
-    # response.close() 는 DB 연결을 만지는 신호를 보낸다 — 파일만 닫는다.
-    with (tmp_path / "a.html").open("rb") as handle:
-        assert _through(FileResponse(handle)) is None
+def test_every_login_gets_a_new_mark_and_logout_drops_the_cookie(db: None) -> None:
+    who = seat("alpha")
+    first = _mark(who.client)
+    assert len(first) >= 16 and _mark(who.client) == first
+    for known in (who.client.session.session_key, who.user.email):
+        assert known and known not in first and first not in known
+    cookie = who.client.cookies[COOKIE]
+    assert not cookie["httponly"] and cookie["samesite"] == "Lax" and not cookie["secure"]
+
+    who.client.force_login(who.user)  # 같은 사람이 다시 로그인
+    assert _mark(who.client) != first
+
+    out = who.client.post("/logout/")
+    assert out.cookies[COOKIE].value == "" and out.cookies[COOKIE]["max-age"] == 0
+    assert MARK.findall(_page(who.client, "/")) == []
 
 
-def test_signed_in_screens_are_not_kept_by_the_browser(db: None) -> None:
+def test_mark_cookie_is_secure_when_the_session_cookie_is(db: None) -> None:
+    who = seat("alpha")
+    with override_settings(SESSION_COOKIE_SECURE=True):
+        who.client.get(who.url(), headers=PAGE)
+    assert who.client.cookies[COOKIE]["secure"]
+
+
+def test_a_session_from_before_the_deploy_gets_a_mark(db: None) -> None:
+    who = seat("alpha")
+    session = who.client.session
+    session.pop("ax_login_mark", None)
+    session.save()
+    who.client.cookies.pop(COOKIE, None)
+    assert _mark(who.client)
+
+
+def test_a_cookie_left_behind_is_dropped_once_nobody_is_logged_in(db: None) -> None:
+    client = Client()
+    assert COOKIE not in client.get("/", headers=PAGE).cookies
+    client.cookies[COOKIE] = "left-behind"
+    assert client.get("/", headers=PAGE).cookies[COOKIE]["max-age"] == 0
+
+
+def test_only_screens_carry_the_mark_and_none_is_no_store(db: None) -> None:
     who = seat("alpha")
     for path in ("/t/alpha/", "/no-such-page/"):
-        assert who.client.get(path, headers=PAGE)["Cache-Control"] == "no-store", path
-    assert "Cache-Control" not in Client().get("/", headers=PAGE)
-    assert "Cache-Control" not in who.client.get("/healthz")
+        response = who.client.get(path, headers=PAGE)
+        assert MARK.search(response.content.decode()), path
+        assert "no-store" not in response.get("Cache-Control", ""), path
+    who.client.cookies.pop(COOKIE, None)
+    assert COOKIE not in who.client.get("/healthz").cookies
     asset = who.client.get("/assets/ax/ax.css")
-    assert asset["Cache-Control"] == "no-cache"
+    assert COOKIE not in asset.cookies and asset["Cache-Control"] == "no-cache"
     asset.close()
+
+
+def test_a_posted_screen_can_be_reopened_from_the_browser_copy_after_logout(db: None) -> None:
+    """`Vary: Cookie` 가 남으면 로그아웃 뒤 뒤로 가기가 「양식 다시 제출」이 된다."""
+    who = seat("alpha")
+    who.client.defaults["HTTP_ACCEPT"] = "text/html"
+    assert "Cookie" in who.client.get(who.url()).get("Vary", "")
+    posted = who.client.post(who.url(), {"text": ""})
+    body = posted.content.decode()
+    assert posted["Content-Type"].startswith("text/html") and "data-posted" in body
+    assert "Cookie" not in posted.get("Vary", "")
+    assert "data-posted" not in _page(who.client, who.url())

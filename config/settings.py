@@ -43,12 +43,12 @@ INSTALLED_APPS = [
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
     "sandcorp_kit.auth.middleware.CredentialBoundary",
+    # 되살린 화면을 가를 로그인 표시 쿠키(#412) — 세션 바깥.
+    "web.login_mark.LoginMarkMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
-    # 로그인한 사람에게 나간 화면은 no-store(#412) — 막힘 화면까지 덮게 그 바깥.
-    "web.middleware.NoStoreMiddleware",
     # 화면 요청에 온 키트 JSON 거부(401·403)를 앱의 막힘 화면으로 — 키트 미들웨어 바깥.
     "web.blocked.BlockedPageMiddleware",
     # 연결 도우미의 기계 자격(Bearer) — 보호 경로(`/helper/`)만 읽는다. 테넌트 해석 앞.
@@ -67,7 +67,12 @@ TEMPLATES = [
     {
         "BACKEND": "django.template.backends.django.DjangoTemplates",
         "APP_DIRS": True,
-        "OPTIONS": {"context_processors": ["django.template.context_processors.request"]},
+        "OPTIONS": {
+            "context_processors": [
+                "django.template.context_processors.request",
+                "web.login_mark.context",
+            ]
+        },
     }
 ]
 
