@@ -56,6 +56,9 @@ def test_blank_or_ambiguous_fields_swap_confirm_for_fill() -> None:
 def test_slack_text_is_escaped() -> None:
     card = sc.case_card(replace(CASE, customer="A&B <농원>", items=("*굵게*",)))
     assert card.lines[0] == "*A&amp;B &lt;농원&gt;*"
+    # 알림용 글(`status`)에도 사람 이름이 실린다 — 이름은 로그인 제공자에서 온다(#408)
+    held = sc.case_card(replace(CASE, state="held", by="<!channel>", at=DECIDED))
+    assert held.status == "보류 · &lt;!channel&gt; · 04-14 09:05"
 
 
 H: Button = "hold"
