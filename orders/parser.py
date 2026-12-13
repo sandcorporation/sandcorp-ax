@@ -488,6 +488,36 @@ _HALF = re.compile(r"\s?반(?![가-힣])")  # 「두 포 반」 — 반을 버�
 _TIMES = re.compile(rf"{_NUMBER}\s?[xX×*]\s?{_NUMBER}(?!\d|\.\d)")
 
 
+_MARK = re.compile(
+    r"[①-⒛❶-➓]|\d️?⃣"
+    r"|(?<![^\s,;/·])(\()?(\d{1,2})([.)\]])(?!\d)"
+    r"(?![^\S\n]*\d{1,2}[^\S\n]*(?:\.|일|$))(?=[^\S\n]*\S)"
+    r"(?!(?<=\.)[^\S\n]*(?:지하|[A-Za-z]{1,2}-?)?\d+[층호])",  # 「1. 2층」은 곳 둘일 수 있다
+    re.MULTILINE,
+)
+_BULLET = re.compile(r"[^\S\n]*(?:[-*•·][^\S\n]*)?")
+
+
+def _unmark(text: str) -> str:
+    """목록 번호를 같은 길이의 나눔표로 바꾼다. 줄 가운데 번호는 앞 번호에 이어지거나,
+    여는 괄호 없는 「)」일 때만 번호다(「상토 10. 고토」의 10 은 수량)."""
+    last = 0
+
+    def separator(m: re.Match[str]) -> str:
+        nonlocal last
+        if m[2] is not None:
+            start = text.rfind("\n", 0, m.start()) + 1
+            before = text[start : m.start()]
+            lone = not m[1] and m[3] == ")" and before.count("(") <= before.count(")")
+            n = int(m[2])
+            if not (lone or _BULLET.fullmatch(before) or (last and n == last + 1)):
+                return m[0]
+            last = n
+        return ";" * len(m[0])
+
+    return _MARK.sub(separator, text)
+
+
 @lru_cache(maxsize=64)
 def _qty_pattern(tenant_units: frozenset[str]) -> re.Pattern[str]:
     """수량 정규식. 단가표 단위는 대소문자 없이, 영문으로 끝나면 뒤에 영문이 없어야 한다
@@ -707,6 +737,7 @@ def find_qtys(text: str, ref: Reference | None = None) -> list[Qty]:
     # 전화번호의 숫자는 수량이 아니다(#229). 길이는 그대로 둔다.
     masked = PHONE.sub(lambda m: "#" * len(m[0]), text)
     masked = _DUE.sub(lambda m: "#" * len(m[0]), masked)
+    masked = _unmark(masked)
     masked = _mask_item_numbers(ref, masked)  # 전화·기한을 먼저 가려야 「뒤의 수」에 안 든다
     units = ref.units if ref else {}
     done = 0  # 앞 수량이 먹은 자리(「1천개」의 천개, 「2x15」의 15)
@@ -1674,6 +1705,7 @@ def build_lines(ref: Reference, text: str) -> list[Line]:
     body = PHONE.sub(
         lambda m: m[0].replace(".", "-"), src
     )  # 같은 길이 — 줄 원문은 src 에서 되찾는다
+    body = _unmark(body)  # 번호는 조각을 나눌 뿐이다
     unsure = _repeats(ref, body) or _dropped(ref, body)
     spans, start = [], 0
     for sep in [*(m for m in _PIECES.finditer(body) if not m[1]), None]:
