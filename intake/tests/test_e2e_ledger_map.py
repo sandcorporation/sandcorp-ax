@@ -217,3 +217,29 @@ def test_a_cleared_suggestion_stays_cleared_when_the_answer_appears(
 
     expect(page.get_by_role("combobox", name="내용 앱 칸")).to_have_value("name")
     expect(phone).to_have_value("")
+
+
+def test_the_answer_survives_a_rejected_upload(
+    page: Page, live_server: LiveServer, transactional_db: None
+) -> None:
+    """올리기 오류 화면(…/upload/)에서 답이 와도 제안이 보이고, 다시 올려도 남는다(#402)."""
+    who = seat("alpha", role="admin")
+    read(who)
+    page.clock.install()
+    _open(page, live_server, who)
+    file = page.get_by_label("장부 파일")
+    file.set_input_files(files={"name": "장부.txt", "mimeType": "text/plain", "buffer": b"a"})
+    page.get_by_role("button", name="올리기").click()
+    expect(page.get_by_text(".xlsx 나 .csv 파일을 올리세요")).to_be_visible()
+
+    arrive(answer(("B", "name"), ("C", "phone")))
+    page.clock.run_for(3000)
+    phone = page.get_by_role("combobox", name="전화번호 앱 칸")
+    expect(page.locator("[data-say]")).to_have_text("AI 제안을 다 찾았습니다")
+    expect(phone).to_have_value("phone")
+
+    csv = "거래처코드,상호,전화번호,메모\nC001,선우길,010-0000-0000,-\n".encode()
+    file.set_input_files(files={"name": "거래처.csv", "mimeType": "text/csv", "buffer": csv})
+    page.get_by_role("button", name="올리기").click()
+    expect(page.get_by_text("거래처.csv 읽음")).to_be_visible()
+    expect(phone).to_have_value("phone")

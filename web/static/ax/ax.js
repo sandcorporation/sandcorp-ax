@@ -253,13 +253,17 @@ function ledgerRefocus(form, focus) {
   sheet.querySelector(`[name="${CSS.escape(focus.name.replace(/_\d+/, `_${index}`))}"]`)?.focus();
 }
 
+// 화면 주소가 아니라 폼의 주소로 묻는다 — 올리기 오류 화면의 주소(…/upload/)는 고르던 값을 모르는
+// 올리기로 받는다. 이름이 "action" 인 단추가 form.action 을 가려 속성을 읽는다.
+const ledgerUrl = (form) => form.getAttribute("action");
+
 // 새로 그렸으면 true. 받는 사이에 고친 값이 있으면 그리지 않는다 — 다음 차례에 그 값을 실어 다시 받는다.
 async function ledgerRefresh(form) {
   const sent = ledgerValues(form);
   const body = new FormData(form);
   body.set("action", "keep");
   body.delete("file"); // 고르던 값만 — 아직 안 올린 파일은 보내지 않는다
-  const response = await fetch(window.location.href, { method: "POST", body });
+  const response = await fetch(ledgerUrl(form), { method: "POST", body });
   if (!response.ok) return false;
   const page = new DOMParser().parseFromString(await response.text(), "text/html");
   const fresh = page.querySelector("[data-ledger-map]");
@@ -281,7 +285,7 @@ function ledgerPoll(form) {
   const next = () => setTimeout(ask, ledgerReading ? LEDGER_POLL_MS : LEDGER_AI_POLL_MS);
   const ask = async () => {
     try {
-      const response = await fetch(window.location.href, { headers: { Accept: "application/json" }, cache: "no-store" });
+      const response = await fetch(ledgerUrl(form), { headers: { Accept: "application/json" }, cache: "no-store" });
       if (response.ok) {
         const state = await response.json();
         const text = form.querySelector("[data-reading-text]");
@@ -387,7 +391,7 @@ document.addEventListener("change", async (event) => {
   } else if (input.hasAttribute("data-row") && input.value && input.value !== input.dataset.row) {
     const body = new FormData(form);
     body.set("action", "reread");
-    const response = await fetch(window.location.href, { method: "POST", body, headers: { Accept: "application/json" } });
+    const response = await fetch(ledgerUrl(form), { method: "POST", body, headers: { Accept: "application/json" } });
     if (!response.ok) return;
     const result = await response.json();
     form.querySelector("[data-reading-text]").textContent = result.errors.join(" ") || result.status;
