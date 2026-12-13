@@ -47,6 +47,8 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    # 로그인한 사람에게 나간 화면은 no-store(#412) — 막힘 화면까지 덮게 그 바깥.
+    "web.middleware.NoStoreMiddleware",
     # 화면 요청에 온 키트 JSON 거부(401·403)를 앱의 막힘 화면으로 — 키트 미들웨어 바깥.
     "web.blocked.BlockedPageMiddleware",
     # 연결 도우미의 기계 자격(Bearer) — 보호 경로(`/helper/`)만 읽는다. 테넌트 해석 앞.
@@ -86,6 +88,9 @@ LANGUAGE_CODE = "ko-kr"
 
 # 메일은 키트 가드를 거친다.
 EMAIL_BACKEND = "sandcorp_kit.core.mail.GuardedBackend"
+
+# 낡은 CSRF 값(다른 탭에서 로그아웃·다시 로그인)은 영어 기본 화면 대신 앱 화면으로.
+CSRF_FAILURE_VIEW = "web.views.csrf_failed"
 
 # ── 사람 로그인: sandcorp-auth(OIDC) ─────────────────────────────────────────
 LOGIN_URL = "/kit/auth/social/sandcorp/start/"

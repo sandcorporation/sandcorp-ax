@@ -24,6 +24,7 @@
 <div class="ax-pop-panel ax-pop-panel--acct" role="group" aria-label="계정">
 <div class="ax-pop-who"><span class="sc-topbar-avatar" aria-hidden="true">{{ me_name|initial }}</span><span class="sc-topbar-account-text">{{ me_name }}<small>{{ me_role }}</small></span></div>
 <a class="ax-pop-item ax-pop-foot" href="/">{% include "web/_icon.html" with name="home" %}<span class="ax-pop-text">첫 화면</span></a>
+{% include "web/_logout.html" with button="ax-pop-item" icon=True %}
 </div>
 </details>
 </aside>
@@ -38,7 +39,7 @@
 <ul class="sc-list">{% for t in my_tenants %}<li><a class="ax-link ax-grow" href="{{ t.href }}"{% if t.current %} aria-current="true"{% endif %}>{{ t.name }}</a>{% if t.current %}{% include "web/_icon.html" with name="check" %}{% endif %}</li>{% endfor %}</ul>
 {% endif %}
 </nav>
-<div class="sc-drawer-foot ax-drawer-foot"><span class="ax-pop-who"><span class="sc-topbar-avatar" aria-hidden="true">{{ me_name|initial }}</span><span class="sc-topbar-account-text">{{ me_name }}<small>{{ me_role }}</small></span></span><a class="sc-btn sc-btn--secondary sc-btn--sm" href="/">첫 화면</a></div>
+<div class="sc-drawer-foot ax-drawer-foot"><span class="ax-pop-who"><span class="sc-topbar-avatar" aria-hidden="true">{{ me_name|initial }}</span><span class="sc-topbar-account-text">{{ me_name }}<small>{{ me_role }}</small></span></span><span class="ax-drawer-acts"><a class="sc-btn sc-btn--secondary sc-btn--sm" href="/">첫 화면</a>{% include "web/_logout.html" %}</span></div>
 </dialog>
 <div class="sc-app-main">
 <header class="sc-topbar ax-topbar">

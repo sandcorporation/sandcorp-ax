@@ -95,7 +95,7 @@ def test_row_links_to_the_detail_address_and_nothing_writes(who: Seat) -> None:
     body = _page(who)
     assert f'href="{who.url("customers/C/1/")}">김철수</a>' in body
     assert "<caption>거래처</caption>" in body
-    assert 'method="post"' not in body
+    assert 'method="post"' not in body.split("<main", 1)[1]  # 틀의 로그아웃 폼은 본문 밖이다
 
 
 @pytest.mark.parametrize(

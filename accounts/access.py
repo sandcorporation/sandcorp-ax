@@ -8,11 +8,24 @@ from django.conf import settings
 from django.contrib.auth.views import redirect_to_login
 from django.core.exceptions import PermissionDenied
 from django.http import HttpRequest, HttpResponse
+from sandcorp_kit.core.errors import Unauthenticated
 from sandcorp_kit.perm.check import current_principal, require
 
 from accounts import members
 
 type View[**P] = Callable[Concatenate[HttpRequest, P], HttpResponse]
+
+LOGGED_OUT_KEY = "ax_logged_out"
+"""이 브라우저에서 로그아웃했다는 세션 표시(#412)."""
+
+
+def ask_to_log_in(request: HttpRequest, back: str) -> HttpResponse:
+    """로그인하지 않은 요청. 이 브라우저에서 로그아웃한 뒤면 로그인 시작으로 곧장 보내지
+    않고 「로그인이 필요합니다」 화면을 낸다 — 인증 서버 세션이 남아 있으면 묻지 않고 같은 계정이
+    다시 들어온다."""
+    if not request.session.get(LOGGED_OUT_KEY):
+        return redirect_to_login(back, settings.LOGIN_URL)
+    raise Unauthenticated("로그인이 필요하다")
 
 
 def member_page[**P](scope: str) -> Callable[[View[P]], View[P]]:
@@ -22,7 +35,7 @@ def member_page[**P](scope: str) -> Callable[[View[P]], View[P]]:
         @wraps(view)
         def guarded(request: HttpRequest, /, *args: P.args, **kwargs: P.kwargs) -> HttpResponse:
             if not request.user.is_authenticated:
-                return redirect_to_login(request.get_full_path(), settings.LOGIN_URL)
+                return ask_to_log_in(request, request.get_full_path())
             require(current_principal(request), scope)
             return view(request, *args, **kwargs)
 
@@ -51,7 +64,7 @@ def operator_page[**P](view: View[P]) -> View[P]:
     @wraps(view)
     def guarded(request: HttpRequest, /, *args: P.args, **kwargs: P.kwargs) -> HttpResponse:
         if not request.user.is_authenticated:
-            return redirect_to_login(request.get_full_path(), settings.LOGIN_URL)
+            return ask_to_log_in(request, request.get_full_path())
         if not members.is_operator(request.user):
             raise PermissionDenied
         return view(request, *args, **kwargs)

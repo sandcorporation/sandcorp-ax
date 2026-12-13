@@ -8,7 +8,7 @@ tone 이 neutral 이면 색 줄이 중립색, 아니면 위험색.{% endcomment 
 <span class="ax-state-code ax-mono" aria-hidden="true">{% block code %}{% endblock %}</span>
 <h1 id="state-h" class="ax-state-title">{% block heading %}{% endblock %}</h1>
 <p class="ax-state-text">{% block text %}{% endblock %}</p>
-<div class="ax-state-acts">{% block acts %}{% endblock %}</div>
+<div class="ax-state-acts">{% block acts %}{% endblock %}{% include "web/_logout.html" with button="sc-btn sc-btn--secondary" %}</div>
 </section>
 </main>
 {% endblock %}

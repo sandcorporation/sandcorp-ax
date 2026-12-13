@@ -6,7 +6,10 @@ from django.http import HttpRequest, HttpResponse
 from django.http.response import HttpResponseBase
 from django.shortcuts import render
 from django.template import loader
+from django.views import csrf as django_csrf
 from django.views import static as django_static
+
+from web.blocked import login_required_page, wants_page
 
 ROOT = Path(__file__).resolve().parent / "static"
 DESIGN = "design/"  # 판 번호가 든 경로 — 바뀌지 않는다
@@ -28,6 +31,15 @@ def forbidden(request: HttpRequest, exception: Exception | None = None) -> HttpR
 
 def not_found(request: HttpRequest, exception: Exception | None = None) -> HttpResponse:
     return render(request, "web/404.html", status=404)
+
+
+def csrf_failed(request: HttpRequest, reason: str = "") -> HttpResponse:
+    """낡은 CSRF 값 — 저장하지 않고, 지금 로그인 상태에서 이어 갈 화면을 낸다."""
+    if not wants_page(request):
+        return django_csrf.csrf_failure(request, reason=reason)
+    if not request.user.is_authenticated:
+        return login_required_page(request, status=403)
+    return render(request, "web/stale.html", status=403)
 
 
 def server_error(request: HttpRequest) -> HttpResponse:
