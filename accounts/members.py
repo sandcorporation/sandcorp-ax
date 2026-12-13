@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import unicodedata
 from dataclasses import dataclass
 
 from django.conf import settings
@@ -112,14 +113,22 @@ def accept_open(user: User, invite_id: int) -> Invite | None:
     return None
 
 
+def _storable(text: str) -> str:
+    """줄바꿈은 빈칸으로, 제어 글자(NUL 포함)·짝 없는 서러게이트(DB 가 못 받는다)는 뺀다."""
+    spaced = " ".join(text.splitlines())
+    return "".join(c for c in spaced if unicodedata.category(c) not in ("Cc", "Cs"))
+
+
 def _fill_name(users: QuerySet[User], display_name: str) -> None:
     """로그인 제공자가 준 이름을 `first_name` 한 칸에 — `get_full_name()` 이 받은 글 그대로(#408).
 
-    비어 오면 있던 이름을 두고, 길면 열 길이에서 자른다. `update` 라 저장 신호·감사 기록이 없다.
+    비어 오면 있던 이름을 두고, 길면 열 길이에서 자른다. 꺼진 계정은 바꾸지 않는다.
+    `update` 라 저장 신호·감사 기록이 없다.
     """
-    name = display_name.strip()[:NAME_MAX].strip()
+    name = _storable(display_name).strip()[:NAME_MAX].strip()
     if name:
-        users.exclude(first_name=name, last_name="").update(first_name=name, last_name="")
+        rows = users.filter(is_active=True).exclude(first_name=name, last_name="")
+        rows.update(first_name=name, last_name="")
 
 
 def allow_social_login(profile: SocialProfile) -> bool:
@@ -132,7 +141,7 @@ def allow_social_login(profile: SocialProfile) -> bool:
     linked = ExternalIdentity.objects.filter(
         provider=profile.provider, provider_sub=profile.sub, issuer=profile.issuer
     )
-    users = User.objects.filter(pk__in=linked.values("user_id"), is_active=True)
+    users = User.objects.filter(pk__in=linked.values("user_id"))
     _fill_name(users, profile.display_name)
     return True
 

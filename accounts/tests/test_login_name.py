@@ -99,3 +99,30 @@ def test_refused_login_does_not_rename_the_account(idp: FakeOidcIssuer, db: None
 
     assert _log_in(idp, email, "다른 사람") != 302
     assert User.objects.get(email=email).get_full_name() == "김직원"
+
+
+def test_disabled_account_keeps_its_name(idp: FakeOidcIssuer, db: None) -> None:
+    email = _invited()
+    account = User.objects.filter(email=email)
+    account.update(first_name="옛 이름", is_active=False)
+    assert _log_in(idp, email, "새 이름") != 302  # 첫 연결
+    assert account.get().get_full_name() == "옛 이름"
+
+    account.update(is_active=True)
+    assert _log_in(idp, email, "옛 이름") == 302
+    account.update(is_active=False)
+    assert _log_in(idp, email, "새 이름") != 302  # 이어진 계정
+    assert account.get().get_full_name() == "옛 이름"
+
+
+def test_unstorable_characters_are_dropped_and_do_not_block_login(
+    idp: FakeOidcIssuer, db: None
+) -> None:
+    email = _invited()
+    assert _log_in(idp, email, "김직원") == 302  # 이어진 계정
+
+    assert _log_in(idp, email, "새\x00 이\x07름\r\n둘\ud800") == 302
+    assert User.objects.get(email=email).get_full_name() == "새 이름 둘"
+
+    assert _log_in(idp, email, "\x00\ud800") == 302  # 남는 글이 없으면 이름이 안 온 것
+    assert User.objects.get(email=email).get_full_name() == "새 이름 둘"
