@@ -59,6 +59,16 @@ def test_변경_후보가_여럿이고_수량이_맞는_줄이_없으면_고르�
     assert books.refresh_links(REF, _draft("change", "50"), LEDGER).selected_links == []
 
 
+@pytest.mark.parametrize("kind", ["change", "cancel"])
+def test_말한_품목의_주문이_없으면_하나뿐인_주문도_미리_고르지_않는다(kind: drafting.Kind) -> None:
+    draft = _draft(kind)
+    draft.mentioned_codes = ["F02"]
+    ledger = [_row("A", 10, "2026-04-13 09:30")]
+    assert books.refresh_links(REF, draft, ledger).selected_links == []
+    draft.mentioned_codes = ["F01"]
+    assert books.refresh_links(REF, draft, ledger).selected_links == ["A"]
+
+
 def test_중복_의심_문구는_장부에_몇_줄인지와_할_일을_말한다() -> None:
     ledger = [_row("A", 10, "2026-04-13 09:30", "가"), _row("B", 10, "2026-04-13 09:40", "나")]
     (warn,) = books.refresh_links(REF, _draft("inquiry"), ledger).dup_warn

@@ -172,8 +172,18 @@ class Score:
     by_mark: Counter[str] = field(default_factory=Counter)  # 표시 → 틀림
     wrong: list[str] = field(default_factory=list)
 
-    def put(self, name: str, where: str, expected: object, got: object, *, mark: str = "") -> None:
-        """칸 하나. 빈 값은 물음이고, 틀린 값은 표시가 있으면 말없이 틀림에 넣지 않는다."""
+    def put(
+        self,
+        name: str,
+        where: str,
+        expected: object,
+        got: object,
+        *,
+        mark: str = "",
+        ai: object = None,
+    ) -> None:
+        """칸 하나. 빈 값은 물음이고, 틀린 값은 표시가 있으면 말없이 틀림에 넣지 않는다.
+        `ai` 는 이 칸에 AI 가 낸 답(틀린 칸 목록에 보인다)."""
         if expected is None:  # 판정하지 않는 칸
             return
         empty = got is None or got == ""
@@ -192,12 +202,12 @@ class Score:
             self.silent[name] += 1
         shown = expected if expected != "" else "없음"
         tail = f" (표시: {mark})" if mark else ""
-        self.wrong.append(f"{where} {name}: 기대 {shown} / 읽음 {got}{tail}")
+        self.wrong.append(f"{where} {name}: 기대 {shown} / 읽음 {got}{tail}{_by_ai(ai)}")
 
-    def missed(self, name: str, where: str, expected: object) -> None:
+    def missed(self, name: str, where: str, expected: object, *, ai: object = None) -> None:
         """말없이 사라진 값."""
         self.silent[name] += 1
-        self.wrong.append(f"{where} {name}: 기대 {expected} / 읽음 없음")
+        self.wrong.append(f"{where} {name}: 기대 {expected} / 읽음 없음{_by_ai(ai)}")
 
     @property
     def total(self) -> int:
@@ -207,6 +217,32 @@ class Score:
     @property
     def ask_ratio(self) -> float:
         return sum(self.asked.values()) / self.total if self.total else 0.0
+
+
+AI_SHOWN = 240  # 틀린 칸마다 보이는 AI 답의 길이
+
+
+def _shown(value: object) -> str:
+    text = json.dumps(value, ensure_ascii=False)
+    return text if len(text) <= AI_SHOWN else text[:AI_SHOWN] + "…"
+
+
+def _by_ai(ai: object) -> str:
+    return "" if ai is None else f" · AI 답 {_shown(ai)}"
+
+
+# 품목 줄 답에서 칸마다 이 칸을 정한 키.
+_ROW_KEYS = {
+    "품목": ("said", "spec", "word", "past", "code", "matches", "as_before", "question"),
+    "수량": ("said", "qty", "places", "before_qty", "qty_question"),
+    "단위": ("said", "qty", "unit"),
+}
+
+
+def _row_of(name: str, row: Mapping[str, Any] | None) -> object:
+    if row is None:
+        return None
+    return {k: row[k] for k in _ROW_KEYS[name] if k in row}
 
 
 def _said_in(said: str, text: str) -> bool:
@@ -227,10 +263,17 @@ def _lines(
     expected: Mapping[str, Any],
     draft: Draft | None,
     unused: Sequence[str],
+    answer: Mapping[str, Any] | None = None,
 ) -> None:
     if expected.get("kind") == "inquiry":  # 문의는 주문 줄을 판정하지 않는다
         return
     left = list(draft.lines) if draft else []
+    rows = list((answer or {}).get("lines") or ())
+
+    def row_of(line: Line) -> Mapping[str, Any] | None:  # 초안의 줄은 답의 줄과 차례가 같다
+        at = next((i for i, x in enumerate(draft.lines if draft else ()) if x is line), None)
+        return rows[at] if at is not None and at < len(rows) else None
+
     for said, code, qty, unit in expected.get("lines", ()):
         line = _match(said, code, left)
         if line is None:
@@ -238,20 +281,37 @@ def _lines(
             if any(_said_in(said, text) for text in unused):
                 score.asked["품목"] += 1
             else:
-                score.missed("품목", where, f"{said} {code}")
+                got = {"lines": rows, "unused": (answer or {}).get("unused")} if answer else None
+                score.missed("품목", where, f"{said} {code}", ai=got)
             continue
         left.remove(line)
         at = f"{where} 「{said}」"
-        score.put("품목", at, code, line.code, mark=line.marks.get("code", ""))
-        score.put("수량", at, qty, line.qty)
-        score.put("단위", at, unit, line.unit)
+        row = row_of(line)
+        score.put(
+            "품목", at, code, line.code, mark=line.marks.get("code", ""), ai=_row_of("품목", row)
+        )
+        score.put("수량", at, qty, line.qty, ai=_row_of("수량", row))
+        score.put("단위", at, unit, line.unit, ai=_row_of("단위", row))
     for line in left:
         at = f"{where} 「{line.raw}」"
-        score.put("품목", at, "", line.code, mark=line.marks.get("code", ""))
+        score.put(
+            "품목",
+            at,
+            "",
+            line.code,
+            mark=line.marks.get("code", ""),
+            ai=_row_of("품목", row_of(line)),
+        )
 
 
-def judge(score: Score, case: Case, drafts: Sequence[Draft]) -> None:
-    """예문 하나의 초안을 기대 값과 견준다. 건은 차례로 맞춘다."""
+def judge(
+    score: Score,
+    case: Case,
+    drafts: Sequence[Draft],
+    answers: Sequence[tuple[Mapping[str, Any], Mapping[str, Any] | None]] = (),
+) -> None:
+    """예문 하나의 초안을 기대 값과 견준다. 건은 차례로 맞춘다. `answers` 는 초안과 짝인
+    (건 읽기의 건, 품목 답)이고, 있으면 틀린 칸에 그 칸의 AI 답을 붙인다."""
     expect = case.expect
     score.put("건", case.id, len(expect), len(drafts))
     loose = [u.text for u in loose_lines(case.text, drafts)]
@@ -261,8 +321,14 @@ def judge(score: Score, case: Case, drafts: Sequence[Draft]) -> None:
         if draft is None:
             _lines(score, where, expected, None, loose)
             continue
+        said, rows = answers[n] if n < len(answers) else ({}, None)
+        has = n < len(answers)
+
+        def ai(*keys: str, said: Mapping[str, Any] = said, has: bool = has) -> object:
+            return {k: said.get(k) for k in keys} if has else None
+
         kind = expected.get("kind", "order")
-        score.put("종류", where, kind, draft.kind)
+        score.put("종류", where, kind, draft.kind, ai=ai("kind"))
         if kind != "other":
             score.put(
                 "거래처",
@@ -270,17 +336,32 @@ def judge(score: Score, case: Case, drafts: Sequence[Draft]) -> None:
                 expected["customer"],
                 draft.customer.code,
                 mark=draft.marks.get("customer", ""),
+                ai=ai("customer", "party"),
             )
-            score.put("배송일", where, expected["delivery"], draft.delivery_date)
+            score.put(
+                "배송일",
+                where,
+                expected["delivery"],
+                draft.delivery_date,
+                ai=ai("date", "delivery"),
+            )
         if handoffs := expected.get("handoffs"):
             got = {h.to for h in draft.handoffs}
             if set(handoffs) <= got:
                 score.right["넘길 일"] += 1
             else:
-                score.missed("넘길 일", where, ", ".join(handoffs))
-        _lines(score, where, expected, draft, [u.text for u in draft.unused if u.why != "인사"])
+                score.missed("넘길 일", where, ", ".join(handoffs), ai=ai("handoffs"))
+        _lines(
+            score,
+            where,
+            expected,
+            draft,
+            [u.text for u in draft.unused if u.why != "인사"],
+            rows,
+        )
     for n, draft in enumerate(drafts[len(expect) :], len(expect) + 1):
-        _lines(score, f"[{case.id}] 건{n}", {}, draft, ())
+        found = answers[n - 1][1] if n - 1 < len(answers) else None
+        _lines(score, f"[{case.id}] 건{n}", {}, draft, (), found)
 
 
 # ── 실행 ─────────────────────────────────────────────────────────────────────────────────
@@ -310,6 +391,7 @@ class Report:
     costs: list[Decimal] = field(default_factory=list)  # 끝까지 부른 예문마다
     times: list[int] = field(default_factory=list)  # ms
     failures: list[str] = field(default_factory=list)
+    details: list[str] = field(default_factory=list)  # `failures` 와 짝 — 걸린 검사·자리·답
     spent: Decimal = Decimal(0)
     stopped: str = ""  # 다 돌기 전에 멈춘 까닭
 
@@ -364,8 +446,9 @@ def run(
         report.costs.append(meter.spent - spent)
         report.times.append(meter.ms - ms)
         report.failures += [f"[{case.id}] {why}" for why in bundle.failures]
+        report.details += bundle.details
         if bundle.drafts:  # 건 읽기가 실패하면 판정하지 않는다
-            judge(report.score, case, bundle.drafts)
+            judge(report.score, case, bundle.drafts, bundle.answers)
     return report
 
 
@@ -394,7 +477,10 @@ def render(report: Report) -> str:
     if score.wrong:
         out += ["틀린 칸:", *(f"  {line}" for line in score.wrong)]
     if report.failures:
-        out += ["읽기 실패:", *(f"  {line}" for line in report.failures)]
+        out.append("읽기 실패:")
+        for n, line in enumerate(report.failures):
+            detail = report.details[n] if n < len(report.details) else ""
+            out.append(f"  {line}" + (f" — {detail}" if detail else ""))
     if report.stopped:
         out.append(f"멈춤: {report.stopped} — 위는 그때까지의 결과다")
     return "\n".join(out)

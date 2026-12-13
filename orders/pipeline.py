@@ -47,6 +47,9 @@ class Sources:
 class Bundle:
     drafts: tuple[Draft, ...] = ()
     failures: tuple[str, ...] = ()  # 실패한 호출의 까닭(건 읽기가 실패하면 초안이 없다)
+    # 아래 둘은 평가 출력용이다 — 고객 글과 AI 답이 들어 있으니 로그·DB 에 남기지 않는다.
+    details: tuple[str, ...] = ()  # `failures` 와 짝: 걸린 검사·자리·그 부분의 답
+    answers: tuple[tuple[Mapping[str, Any], Mapping[str, Any] | None], ...] = ()  # 초안과 짝
 
     @property
     def capped(self) -> bool:
@@ -198,9 +201,11 @@ def read_bundle(
         trail=trail(call),
     )
     if cases.answer is None:
-        return Bundle(failures=(cases.failure,))
+        return Bundle(failures=(cases.failure,), details=(cases.detail,))
     drafts: list[Draft] = []
     failures: list[str] = []
+    details: list[str] = []
+    answers: list[tuple[Mapping[str, Any], Mapping[str, Any] | None]] = []
     for case in cases.answer["cases"]:
         known = known_for(case, sources, sender_codes)
         code = code_of(text, case, known, received)
@@ -219,5 +224,7 @@ def read_bundle(
             answer = items.answer
             if answer is None:
                 failures.append(items.failure)
+                details.append(items.detail)
         drafts.append(draft_of(text, case, answer, known, basis, received))
-    return Bundle(tuple(drafts), tuple(failures))
+        answers.append((case, answer))
+    return Bundle(tuple(drafts), tuple(failures), tuple(details), tuple(answers))

@@ -606,6 +606,110 @@ TABLE = [
 ]
 
 
+# ── 평가에서 말없이 틀렸던 답(#449) ── 답은 추정해 흉내 낸 것이다.
+
+_BOTTLED = (*PRODUCTS, Product("S01", "생수", "500ml", "박스", pack_per=20, pack_piece="병"))
+
+
+def _chat(name: str, body: str, day: dict[str, Any], want: dict[str, Any]) -> Row:
+    """머리줄 날짜(12/13)가 접수한 날(12/14)보다 앞선 대화."""
+    text = f"[행복식당] [2026-12-13 오후 6:10] {body} 찰보리 2포"
+    case = {**ME, "date": q("2026-12-13", "2026-12-13", 1), "delivery": [day]}
+    return Row(name, text, want, [item("찰보리", line=1, qty=q(2, "2포", 1))], case)
+
+
+def _bottles(name: str, said_line: int, want: dict[str, Any]) -> Row:
+    row = item("생수", "S01", line=said_line, qty=q(40, "40병"), unit=q("병", "병"))
+    return Row(name, order("생수 40병"), want, [row], ME, {"products": _BOTTLED})
+
+
+TABLE += [
+    _chat(
+        "머리줄 날이 아니라 접수한 날에서 센 「내일」은 묻는다",
+        "내일",
+        {"line": 1, "quote": "내일", "from": "2026-12-14", "date": "2026-12-15"},
+        {"day": "", "asks": ["delivery"], "flag": "「내일」"},
+    ),
+    _chat(
+        "머리줄이 앞선 날인데 어디서 셌는지 없는 「내일」은 묻는다",
+        "내일",
+        {"line": 1, "quote": "내일", "date": "2026-12-15"},
+        {"day": "", "asks": ["delivery"]},
+    ),
+    _chat(
+        "머리줄 날에서 센 「내일」은 채운다",
+        "내일",
+        {"line": 1, "quote": "내일", "from": "2026-12-13", "date": "2026-12-14"},
+        {"day": "2026-12-14", "asks": []},
+    ),
+    _chat(
+        "적힌 날은 센 곳을 보지 않는다",
+        "12월 18일",
+        {"line": 1, "quote": "12월 18일", "from": "2026-12-14", "date": "2026-12-18"},
+        {"day": "2026-12-18", "asks": []},
+    ),
+    Row(
+        "뒤에서 다시 말한 품목을 그대로 두면 묻는다",
+        order("찰보리 2포\n참 찰보리 말고 백미 2포요"),
+        {"codes": [None, "P05"], "qtys": [2, 2], "lask": ["code"], "cands": ["P01"]},
+        [item("찰보리", qty=q(2, "2포")), item("백미", line=3, qty=q(2, "2포", 3))],
+        ME,
+    ),
+    Row(
+        "같은 말로 수량을 고쳐 적은 것은 묻지 않는다",
+        order("찰보리 2포\n아니 찰보리 3포"),
+        {"codes": ["P01"], "qtys": [3]},
+        [item("찰보리", qty=q(3, "3포", 3))],
+        ME,
+    ),
+    Row(
+        "인사에 다시 나온 품목 말은 묻지 않는다",
+        order("찰보리 2포\n찰보리 늘 감사합니다"),
+        {"codes": ["P01"]},
+        [item("찰보리", qty=q(2, "2포"))],
+        {**ME, "unused": [at("찰보리 늘 감사합니다", 3, why="인사")]},
+    ),
+    _bottles(
+        "품목을 못 정했는데 낱개로 적은 수량은 비우고 묻는다",
+        1,  # 품목 말의 줄을 틀리게 낸 답
+        {"code": None, "qty": None, "unit": None, "lask": ["code", "qty"]},
+    ),
+    _bottles(
+        "낱개로 적은 수량은 단가표 단위로 바꾼다", 2, {"code": "S01", "qty": 2, "unit": "박스"}
+    ),
+    one(
+        "품목을 못 정해도 단가표 단위로 적은 수량은 남긴다",
+        "콩 3봉",
+        item("콩", "W01", "W02", qty=q(3, "3봉"), unit=q("봉", "봉")),
+        {"code": None, "qty": 3, "unit": "봉"},
+    ),
+    one(
+        "다른 거래처가 다른 품목으로 쓰는 말은 지난 주문으로 잇지 않는다",
+        "보리 2포",
+        item("보리", "P05"),
+        {"code": None, "cands": ["P05", "W01", "W02"], "lask": ["code"]},
+        words={"보리": found(others=("W01", "W02"))},
+        context=bought("P05"),
+    ),
+    one(
+        "다른 거래처가 다른 품목으로 쓰는 말은 AI 가 이어도 묻는다",
+        "보리 2포",
+        item("보리", "P05"),
+        {"code": None, "cands": ["P05", "W01"]},
+        words={"보리": found(others=("W01",))},
+        shown=ALL,
+    ),
+    one(
+        "다른 거래처도 같은 품목으로 쓰는 말은 지난 주문으로 채운다",
+        "보리 2포",
+        item("보리", "P05"),
+        {"code": "P05", "mark": "지난 주문 12/1"},
+        words={"보리": found(others=("P05",))},
+        context=bought("P05"),
+    ),
+]
+
+
 def view(draft: Any) -> dict[str, Any]:
     lines = draft.lines
     out = {

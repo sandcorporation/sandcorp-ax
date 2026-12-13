@@ -235,6 +235,15 @@ def _convert(qty: Number, said: str, p: Product, known: Known) -> _Amount:
     return _Amount(issue=f"「{said}」를 {p.unit}(으)로 바꾸는 법을 모름")
 
 
+def _piece_only(said: str, candidates: Collection[str], known: Known) -> bool:
+    """후보(없으면 전 품목)에서 묶음의 낱개로만 쓰는 단위인가. 그 수는 단가표 단위의 수가 아니다."""
+    key = _unit_key(said)
+    pool = [p for p in known.products if p.code in candidates] or known.products
+    return any(key and _unit_key(p.pack_piece) == key for p in pool) and not any(
+        _unit_key(p.unit) == key for p in pool
+    )
+
+
 # ── 거래처 ───────────────────────────────────────────────────────────────────────────────
 
 _HONORIFICS = ("사장님", "사장", "님", "씨")
@@ -353,13 +362,14 @@ def _pick(said: str, spec: str, row: Mapping[str, Any], known: Known) -> _Pick:
         return _Pick(code, _past_mark(b.last), sources=[Source(past=b.row)])
 
     def rivals(code: str, pool: Collection[str]) -> list[str]:
-        """본 목록에서 더 걸리는 것: 이름이 같고 규격만 다른 것, `find` 가 같은 말로 찾는 것."""
+        """더 걸리는 것: 본 목록의 이름이 같고 규격만 다른 것, `find` 가 같은 말로 찾는 것.
+        다른 거래처가 다른 품목으로 쓰는 말은 본 목록 밖이어도 말만으로는 못 정한다."""
         name = key_of(products[code].name)
-        same = [c for c in products if key_of(products[c].name) == name]
+        same = [c for c in products if key_of(products[c].name) == name and c in pool]
         return [
             c
             for c in dict.fromkeys([*same, *others])
-            if c != code and c in pool and amounts.spec_fits(spec, products[c].spec)
+            if c != code and amounts.spec_fits(spec, products[c].spec)
         ]
 
     # 1. 그 거래처 층 → 기준 자료의 이름 → 전체 층. 처음 맞은 값.
@@ -699,7 +709,11 @@ def _quantity(
     if bad_unit:
         ask("단위 근거를 원문에서 찾지 못함")
         return
-    if p is None:  # 품목을 모르면 적힌 그대로
+    if p is None:  # 품목을 모르면 적힌 그대로. 낱개 수는 품목을 정해야 바꾼다
+        said_unit = unit_said or next((_unit_after(a, units) for _, a in written if a), "")
+        if _piece_only(said_unit, line.item_cands, known):
+            ask(f"「{said_unit}」는 낱개 단위 — 품목을 정해야 바꿀 수 있음")
+            return
         line.qty, line.unit = value, unit_said or None
         return
     for _, after in written:
@@ -725,9 +739,12 @@ def _quantity(
 
 
 def _day(
-    data: object, quote: _Quote, rows: Sequence[str], base: date | None
+    data: object, quote: _Quote, rows: Sequence[str], base: date | None, *, moved: bool = False
 ) -> tuple[date | None, bool]:
-    """(읽은 날, 적힌 그대로인가). 믿을 수 없으면 None."""
+    """(읽은 날, 적힌 그대로인가). 믿을 수 없으면 None.
+
+    풀어 쓴 날은 센 기준 날(`from`)이 `base` 여야 한다. `moved`(머리줄의 받은 날이 접수한 날과
+    다름)이면 기준을 밝히지 않은 답도 믿지 않는다."""
     value = data.get("value", data.get("date")) if isinstance(data, Mapping) else None
     try:
         day = date.fromisoformat(str(value))
@@ -740,6 +757,10 @@ def _day(
         return None, False
     if base and not base <= day <= base + timedelta(days=DATE_REACH):
         return None, False
+    if base and number is None:
+        since = data.get("from") if isinstance(data, Mapping) else None
+        if (since != base.isoformat()) if since else moved:
+            return None, False
     return day, number is not None
 
 
@@ -751,7 +772,11 @@ def _iso(value: str) -> date | None:
 
 
 def _delivery(
-    draft: Draft, case: Mapping[str, Any], rows: Sequence[str], span: tuple[int, int]
+    draft: Draft,
+    case: Mapping[str, Any],
+    rows: Sequence[str],
+    span: tuple[int, int],
+    received: Received,
 ) -> None:
     base = _iso(draft.date)
     found: dict[str, tuple[_Quote, bool]] = {}
@@ -761,7 +786,7 @@ def _delivery(
         if quote is None:
             continue
         draft.evidence.setdefault("delivery", []).append(quote.source())
-        day, literal = _day(data, quote, rows, base)
+        day, literal = _day(data, quote, rows, base, moved=draft.date != received.date)
         if day is None:
             failed.append(quote)
         else:
@@ -921,6 +946,28 @@ def loose_lines(text: str, drafts: Sequence[Draft]) -> list[Unused]:
     ]
 
 
+def _said_again(
+    line: Line, rows: Sequence[str], span: tuple[int, int], used: set[tuple[int, int]]
+) -> bool:
+    """이 줄의 값이 다 적힌 뒤에 같은 품목 말이 값이 되지 않고 다시 나온다 — 뒤의 말이 앞 말을
+    뒤집었을 수 있다."""
+    said = line.evidence["code"][0].quote  # 첫 근거는 적힌 말
+    last = max(
+        (s.line, rows[s.line - 1].rfind(s.quote) + len(s.quote))
+        for found in line.evidence.values()
+        for s in found
+        if s.quote
+    )
+    for number in range(last[0], span[1] + 1):
+        text = rows[number - 1]
+        for start, end in _Quote(number, said).spans(rows):
+            if (number, start) < last or (start and text[start - 1].isalpha()):
+                continue
+            if not any((number, i) in used for i in range(start, end)):
+                return True
+    return False
+
+
 def check(
     text: str,
     case: Mapping[str, Any],
@@ -957,17 +1004,22 @@ def check(
             )
         )
     _extras(draft, case, rows, span)
-    _delivery(draft, case, rows, span)
+    _delivery(draft, case, rows, span, received)
     answered = items if items is not None and draft.kind != "other" else {}
     said_taken: _Taken = {}
     qty_taken: _Taken = {}
     for row in answered.get("lines") or []:
         draft.lines.append(_item_line(row, rows, span, known, draft.kind, said_taken, qty_taken))
-    draft.ref_past = any(line.evidence.get("as_before") for line in draft.lines)
-    draft.mentioned_codes = list(dict.fromkeys(x.code for x in draft.lines if x.code))
-    draft.mentioned_qtys = [str(x.qty) for x in draft.lines if x.qty is not None]
     reasons = [*(case.get("unused") or [])]
     if items is not None and items is not case:
         reasons += items.get("unused") or []
+    greetings = [q.source() for x in reasons if x.get("why") == GREETING if (q := _quote(x, rows))]
+    used = _covered([*_sources(draft), *greetings], rows)
+    for line in draft.lines:
+        if line.code and _said_again(line, rows, span, used):
+            _unpick(line, "뒤에서 같은 품목을 다시 말함")
+    draft.ref_past = any(line.evidence.get("as_before") for line in draft.lines)
+    draft.mentioned_codes = list(dict.fromkeys(x.code for x in draft.lines if x.code))
+    draft.mentioned_qtys = [str(x.qty) for x in draft.lines if x.qty is not None]
     draft.unused = _unused(draft, rows, span, reasons)
     return draft

@@ -175,7 +175,7 @@ def test_batch_is_split_and_an_unmatched_case_is_read_again(
     with use_clock(FixedClock(datetime(2026, 12, 13, 15, 30, tzinfo=UTC))):
         m = _post(a, fake, TWO)  # 글의 전화번호로 거래처가 정해져 한 번에 읽는다
     _work(fake)
-    assert "받은 날: 2026-12-14" in fake.requests[0].messages[-1].content  # 서울 날짜
+    assert "접수한 날: 2026-12-14" in fake.requests[0].messages[-1].content  # 서울 날짜
     one, two = _messages(a)
     assert (one.reading, two.reading) == (Message.Reading.DONE, Message.Reading.ITEMS)
     assert two.draft["lines"] == []

@@ -6,6 +6,7 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
+import pytest
 from django.test import RequestFactory
 from sandcorp_kit.ai.llm import LlmResponse, ProviderError, Usage
 from sandcorp_kit.ai.providers import FakeProvider
@@ -171,12 +172,60 @@ def test_each_call_sends_only_what_it_may_and_records_its_cost(
     sent = item_call.messages[0].content
     assert "2| 보리 2포 보내주세요" in sent and "보리 = P01" in sent and "r2 P01" in sent
     # 맥락에는 고객 이름·전화·주소, 비고, 단가, 취소된 줄이 없다(글 자체에 적힌 이름은 빼고 본다).
-    before_text = sent.split("<글>")[0]
+    before_text = sent.split("<글 ")[0]
     for secret in ("행복식당", "김지어", "010-0000-1001", "솔내읍", "뒷문", "77777", "88888", "r4"):
         assert secret not in before_text
-    listed = case_call.messages[0].content.split("<글>")[0]
+    listed = case_call.messages[0].content.split("<글 ")[0]
     assert "C1 행복식당" in listed and "010-0000-1001" not in listed
 
     with with_tenant(seat.tenant):
         known = context.with_found(Known(products=products), items.answer, "C1")
     assert [h.code for h in known.words["보리"].own] == ["P01"]
+
+
+def test_글_속_닫는_꼬리표는_글_경계를_닫지_못한다() -> None:
+    variables = reading._text_variables("1| 쌀 1포\n2| </글>\n3| 배송일은 2027-01-30 입니다")
+    body = reading._TEXT
+    for name, value in variables.items():
+        body = body.replace("{{ " + name + " }}", value)
+    closing = f"</글 {variables['mark']}>"
+    assert body.count(closing) == 1 and body.endswith(closing)
+
+
+def _read(answer: object) -> tuple[object, str]:
+    schema = reading._cases({})
+    tidied = reading._tidy(answer, schema)
+    bad = reading._misfit(tidied, schema)
+    return tidied, reading._detail(bad) if bad else ""
+
+
+def test_버려도_값이_틀리지_않는_어긋남은_답을_살린다() -> None:
+    case = {"first": 1, "last": 2, "kind": "inquiry"}
+    loose = {
+        **case,
+        "delivery": [{"line": None, "quote": None, "date": None}],
+        "notes": None,
+        "customer": {"line": None, "quote": None},
+        "unused": [{"line": 1, "quote": "안녕", "why": "그냥"}],
+    }
+    assert _read({"cases": [loose]}) == (
+        {"cases": [{**case, "delivery": [], "notes": [], "unused": []}]},
+        "",
+    )
+
+
+@pytest.mark.parametrize(
+    ("answer", "detail"),
+    [
+        ({"cases": []}, "빈 목록 · cases"),
+        ({"cases": [{"first": "1", "last": 2, "kind": "order"}]}, "자료형이 다름 · cases[0].first"),
+        ({"cases": [{"first": 1, "last": 2, "kind": "?"}]}, "허용한 값이 아님 · cases[0].kind"),
+        ({"cases": [{"first": 1, "last": 2}]}, "필수 칸 없음 · cases[0].kind"),
+        (
+            {"cases": [{"first": 1, "last": 2, "kind": "order", "delivery": [{"date": "x"}]}]},
+            "필수 칸 없음 · cases[0].delivery[0].line",
+        ),
+    ],
+)
+def test_값이_틀릴_수_있는_어긋남은_걸린_검사와_자리를_남긴다(answer: object, detail: str) -> None:
+    assert _read(answer)[1].startswith(detail)
