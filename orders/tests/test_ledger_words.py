@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import replace
 from types import SimpleNamespace
 
+import pytest
+
 from intake.flows import Card
 from orders import catalog, confirming
 from orders import draft as drafting
@@ -132,3 +134,49 @@ def test_고친_비고만_장부_줄에_남는다() -> None:
     draft.note = "둘 다 1층으로 변경"
     added = confirming.confirm(REF, draft, confirming.State()).added
     assert [row.note for row in added] == ["둘 다 1층으로 변경"] * 2
+
+
+def _unsure(draft: drafting.Draft, name: str) -> None:
+    """읽기가 그 칸을 정하지 못한 초안: 값은 비고 물음이 남는다."""
+    line = draft.lines[0]
+    if name == "customer":
+        draft.customer = drafting.CustomerPick()
+    elif name == "code":
+        line.code = None
+    elif name == "qty":
+        line.qty = None
+    else:
+        draft.delivery_date = ""
+    target = line if name in ("code", "qty") else draft
+    target.questions.append(drafting.Question(name, "?"))
+
+
+# 종류 → 남으면 확인을 막는 물음. 빠진 것은 그 종류가 장부에 쓰지 않는 칸이다.
+BLOCKING: dict[drafting.Kind, set[str]] = {
+    "order": {"customer", "code", "qty", "delivery"},
+    "change": {"customer", "code", "qty", "delivery"},
+    "cancel": {"customer", "code"},  # 수량·배송일은 취소에 쓰지 않는다
+    "inquiry": {"customer"},  # 문의는 장부의 값을 바꾸지 않는다
+}
+
+
+@pytest.mark.parametrize("kind", BLOCKING)
+def test_남은_물음은_그_칸을_쓰는_종류의_확인을_막는다(kind: drafting.Kind) -> None:
+    ledger = [_row("A", 10, "2026-04-13 09:30")]
+
+    def blocked(name: str) -> bool:
+        draft = _draft(kind)
+        if name:
+            _unsure(draft, name)
+        return bool(confirming.validate(REF, books.refresh_links(REF, draft, ledger)))
+
+    assert not blocked("")
+    assert {x for x in ("customer", "code", "qty", "delivery") if blocked(x)} == BLOCKING[kind]
+
+
+@pytest.mark.parametrize("kind", ["change", "cancel"])
+def test_품목을_못_정하면_하나뿐인_주문도_미리_고르지_않는다(kind: drafting.Kind) -> None:
+    draft = _draft(kind)
+    _unsure(draft, "code")
+    ledger = [_row("A", 10, "2026-04-13 09:30")]
+    assert books.refresh_links(REF, draft, ledger).selected_links == []

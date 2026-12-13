@@ -3,12 +3,13 @@
 import json
 from pathlib import Path
 
-from django.core.management import call_command
+import pytest
+from django.core.management import CommandError, call_command
 from sandcorp_kit.ai.providers import FakeProvider
 from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat
-from orders import reference
+from orders import evaluation, reference
 from orders.models import Product
 from orders.tests.test_intake_read import SUN, _fresh, _post, _sun_case, _two_lines, _work
 
@@ -42,3 +43,12 @@ def test_drafts_use_own_tenant_reference(two_tenants: tuple[Seat, Seat]) -> None
         draft = _fresh(seat, m).draft
         found.append((draft["customer"]["code"], [x["code"] for x in draft["lines"]]))
     assert found == [("C007", ["F01", "F02"]), (None, [None, None])]
+
+
+def test_load_command_refuses_words_outside_the_demo(two_tenants: tuple[Seat, Seat]) -> None:
+    a, _ = two_tenants
+    call_command("load_reference", a.tenant.slug, str(DATA))
+    with pytest.raises(CommandError, match="시연 테넌트"):
+        call_command("load_reference", a.tenant.slug, str(evaluation.REFERENCE))
+    with with_tenant(a.tenant):
+        assert Product.objects.count() == len(json.loads(DATA.read_text())["products"])

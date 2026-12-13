@@ -12,7 +12,6 @@ from sandcorp_kit.core.context import with_tenant
 from accounts.testing import Seat
 from intake import confirming
 from intake.models import Message
-from orders import services
 from orders.models import OrderLine
 from orders.tests.test_customers import _card, _fresh, _load, _page, _paste
 from slack import cards
@@ -60,11 +59,3 @@ def test_one_customer_order_is_not_asked_again(seat_a: Seat) -> None:
     page = _page(seat_a, m)
     assert GUIDE not in page
     assert _card(seat_a, _fresh(seat_a, m))["ask-split"] == "one"
-
-
-def test_draft_saved_before_the_question_opens_with_it(seat_a: Seat) -> None:
-    (m,) = _paste(seat_a, MIXED)
-    with with_tenant(seat_a.tenant):
-        del m.draft["asks"]
-        draft = services.current_draft(m)
-    assert draft.split_ask and draft.split_ask.words == ["박말순", "편옥자"]

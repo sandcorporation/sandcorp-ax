@@ -363,6 +363,9 @@ def test_a_case_closed_as_not_an_order_is_left_alone(two_tenants: tuple[Seat, Se
     _load(a)
     first, second = _two(a)
     other = {"kind": "other", "customer": "", "lines": "0", "delivery_date": "", "note": ""}
+    with with_tenant(a.tenant):
+        first.refresh_from_db()
+        other["draft-version"] = flows.version(first)
     assert a.client.post(a.url(f"m/{first.pk}/"), other).status_code == 303
     _step(a, second, "new")
     assert _step(a, second, "discard").status_code == 303

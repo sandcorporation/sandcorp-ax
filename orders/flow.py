@@ -511,6 +511,21 @@ class OrderFlow(flows.Flow):
             miss.append({"field": "customer", "msg": "고른 거래처 확인 전"})
         return miss
 
+    def notices(self, message: Message) -> list[flows.Alert]:
+        draft = services.fresh(drafting.draft_from_dict(message.draft or {}))
+        if draft is None:
+            return []
+        said = (
+            ("photo", "사진이 있습니다.", "사진은 읽지 않았습니다"),
+            ("more", "추가 주문이 있다고 합니다.", "이 건에는 들어 있지 않습니다"),
+        )
+        out = []
+        for name, title, body in said:
+            if getattr(draft, name):
+                quotes = [f"「{s.quote}」" for s in draft.evidence.get(name, []) if s.quote]
+                out.append(flows.Alert(title, " ".join([*quotes, body]), "warning"))
+        return out
+
     def screen_marks(self, message: Message) -> list[str]:
         new = services.fresh(drafting.draft_from_dict(message.draft))
         return drafting.screen_marks(new) if new else []
@@ -773,6 +788,7 @@ class OrderFlow(flows.Flow):
         out = [flows.Alert("중복 등록 의심.", w, "danger") for w in draft.dup_warn]
         if card.extra.get("resent"):
             out.append(flows.Alert("중복 의심.", "같은 글이 확인 전에 또 있습니다", "warning"))
+        out += self.notices(card.message)
         out += [
             flows.Alert("확인하세요.", w, "warning", at_ok=w.startswith(MAYBE_ITEM))
             for w in draft.warnings

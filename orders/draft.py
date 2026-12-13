@@ -280,6 +280,11 @@ def screen_marks(draft: Draft) -> list[str]:
     return out
 
 
+def unpicked_item(line: Line) -> bool:
+    """품목 물음이 남은 줄 — 읽기가 어느 품목인지 정하지 못했다."""
+    return not line.code and any(q.name == "code" for q in line.questions)
+
+
 def unmark(target: Draft | Line, name: str) -> None:
     """사람이 고친 칸: 표시·물음·지난 주문과 단어지도 근거를 거둔다. 원문 인용은 남는다."""
     target.marks.pop(name, None)

@@ -7,7 +7,17 @@ from dataclasses import dataclass, field, replace
 from typing import TypedDict
 
 from orders.catalog import Reference, customer_label, md
-from orders.draft import Ask, CustomerPick, Draft, Kind, Line, UnitMemo, as_float, tidy
+from orders.draft import (
+    Ask,
+    CustomerPick,
+    Draft,
+    Kind,
+    Line,
+    UnitMemo,
+    as_float,
+    tidy,
+    unpicked_item,
+)
 from orders.ledger import (
     CANCELLED,
     Row,
@@ -139,7 +149,11 @@ def validate(ref: Reference, draft: Draft, ledger: Sequence[Row] | None = None) 
         if first is None or not 0 < ordered_qty(draft, first) < QTY_LIMIT:
             miss.append({"field": "line0.qty", "msg": "바꿀 수량"})
         # 새 주문으로 읽은 건을 변경으로 바꿔도 곳 물음은 남는다
-        miss += _unanswered(draft, [a for a in (draft.places_ask,) if a])
+        miss += _unanswered(draft, [a for a in (draft.places_ask, draft.date_ask) if a])
+        if not draft.delivery_date and any(q.name == "delivery" for q in draft.questions):
+            miss.append({"field": "deliveryDate", "msg": "배송일"})
+        if first and unpicked_item(first):  # 못 정한 품목의 수량을 다른 품목 주문에 쓰지 않는다
+            miss.append({"field": "line0.code", "msg": "바꿀 품목"})
         link = next(
             (x for x in draft.links if draft.selected_links and x.id == draft.selected_links[0]),
             None,

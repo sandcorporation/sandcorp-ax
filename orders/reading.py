@@ -165,7 +165,7 @@ _CASE_FIELDS: dict[str, JSON] = {
     "customer": _quoted({"code": _STR_OR_NULL}),
     "party": _object({"name": _quoted(), "phone": _quoted(), "address": _quoted()}, optional=True),
     "delivery": _array(_quoted({"date": _STR}, ["date"], optional=False)),
-    "notes": _array(_quoted(optional=False)),
+    "notes": _array(_quoted({"date": _STR_OR_NULL}, optional=False)),
     "more": _quoted(),
     "photo": _quoted(),
     "handoffs": _array(
@@ -234,7 +234,8 @@ _CASE_RULES = (
     "- customer: 글에서 거래처를 부르는 말. code 는 후보 가운데 맞다고 보는 것, 모르면 null.\n"
     "- party: 글에 적힌 주문처의 이름(존칭 제외)·전화·주소.\n"
     "- delivery: 배송일을 말하는 곳마다 하나. date 는 받은 날을 기준으로 푼 YYYY-MM-DD.\n"
-    "- notes: 배송·포장 같은 비고. more: 추가 주문이 더 있다는 말. photo: 사진을 보냈다는 말.\n"
+    "- notes: 배송·포장 같은 비고. 비고가 날을 가리키면 date 에 받은 날을 기준으로 푼 "
+    "YYYY-MM-DD, 아니면 null. more: 추가 주문이 더 있다는 말. photo: 사진을 보냈다는 말.\n"
     "- handoffs: 사람에게 넘길 일 — 상담(불만·교환·가격 흥정), 경리(입금·계산서), 담당 영업.\n"
     "- unused: 값이 되지 않은 말과 까닭 — 인사(인사와 부탁하는 말)·정정됨·취소됨·모름.\n"
 )

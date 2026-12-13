@@ -232,3 +232,16 @@ def test_only_the_previous_customers_values_are_emptied(two_tenants: tuple[Seat,
     assert [x.price for x in draft.lines[:2]] == [None, None]
     assert draft.lines[0].evidence["code"] == [drafting.Source(1, "말")]  # 원문 인용은 남는다
     assert (draft.lines[4].qty, draft.lines[4].unit, draft.lines[4].conversion) == (3, None, "")
+
+
+def test_an_untouched_line_is_replaced_by_the_new_line_of_the_same_code() -> None:
+    """인용이 겹치지 않아도 코드가 같으면 한 줄이다."""
+    old = drafting.Line(
+        raw="복합", code="F01", qty=10, evidence={"code": [drafting.Source(1, "복합")]}
+    )
+    new = drafting.Line(
+        raw="비료", code="F01", qty=10, evidence={"code": [drafting.Source(2, "비료")]}
+    )
+    draft = drafting.Draft(lines=[old])
+    reread.merge(draft, drafting.Draft(lines=[new]), ["복합 열 개", "비료 말이에요"])
+    assert [(x.raw, x.code) for x in draft.lines] == [("비료", "F01")]

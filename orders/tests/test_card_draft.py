@@ -122,7 +122,7 @@ def test_screen_confirm_needs_the_current_version_and_learns(
     two_tenants: tuple[Seat, Seat],
 ) -> None:
     a, _ = two_tenants
-    m = seed(a, read_draft(note="내일 새벽에 두고 가세요"))
+    m = seed(a, read_draft(note="내일 새벽에 두고 가세요(4/15)"))
     page = a.client.get(a.url()).content.decode()
     for shown in ("AI가 이음", "원문 「열포」", "원문 「천기봉」", "품목 찾기", "쓰이지 않은 원문"):
         assert shown in page
@@ -136,9 +136,9 @@ def test_screen_confirm_needs_the_current_version_and_learns(
     assert (line.code, line.customer_code, str(line.delivery_on)) == ("F01", "C004", "2026-04-15")
     with with_tenant(a.tenant):
         assert Word.objects.filter(key="복합", code="F01", customer="C004").exists()
-        # 새 초안의 비고(원문 인용)도 배차표에서 받은 날 기준으로 날이 풀린다
+        # 읽기가 비고에 붙인 날짜는 배차표까지 그대로 간다
         [row] = dispatch.dispatch_rows(reference.current(), services.ledger_rows(), "2026-04-15")
-    assert "내일(4/15)" in row["note"]
+    assert "내일 새벽에 두고 가세요(4/15)" in row["note"]
 
 
 def test_a_value_the_staff_did_not_change_from_a_past_order_is_not_learned(
@@ -212,3 +212,31 @@ def test_a_question_shows_choices_and_the_reply_and_is_dropped_when_answered(
     with with_tenant(a.tenant):
         m.refresh_from_db()
     assert not m.draft["lines"][0]["questions"] and m.draft["lines"][0]["code"] == "F02"
+
+
+def test_photo_and_more_orders_are_said_on_the_card_and_slack(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    a, _ = two_tenants
+    draft = read_draft(photo=True, more=True)
+    draft.evidence["photo"] = [drafting.Source(3, "늘 고맙습니다")]
+    m = seed(a, draft)
+    page = a.client.get(a.url()).content.decode()
+    with with_tenant(a.tenant):
+        m.refresh_from_db()
+        said = "\n".join(slack_card.case_card(slack_cases.case_of(m)).lines)
+    for shown in ("사진이 있습니다.", "사진은 읽지 않았습니다", "추가 주문이 있다고 합니다."):
+        assert shown in page and shown in said
+
+
+def test_a_unit_filled_by_itself_is_shown_without_blocking(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    a, _ = two_tenants
+    draft = read_draft()
+    draft.lines[0].unit_flag = "단위 없음 — 단가표 단위(포)로 채움"
+    m = seed(a, draft)
+    assert draft.lines[0].unit_flag in a.client.get(a.url()).content.decode()
+    with with_tenant(a.tenant):
+        m.refresh_from_db()
+        assert not slack_cases.case_of(m).missing

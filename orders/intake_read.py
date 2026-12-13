@@ -69,7 +69,8 @@ def _head(paste: Paste) -> MailHead | None:
 def _received(paste: Paste, head: MailHead | None) -> Received:
     """접수한 것. 대화에 머리줄이 있으면 읽기가 그것을 쓴다."""
     at = timezone.localtime(paste.pasted_at)
-    sender = (head.sender_name or head.sender) if head else ""
+    # 손으로 전달한 메일의 보낸 이는 전달한 직원이다 — 거래처 근거로 쓰지 않는다
+    sender = (head.sender_name or head.sender) if head and not head.manual else ""
     return Received(f"{at:%Y-%m-%d}", f"{at:%Y-%m-%d %H:%M}", sender)
 
 

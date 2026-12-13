@@ -387,6 +387,24 @@ TABLE = [
         words={"보리": found(own=(hits("P01"),))},
     ),
     one(
+        "AI 가 단위를 안 줬는데 모르는 단위 말이 남으면 적힌 단위로 보고 묻는다(판)",
+        "찰보리 3판",
+        item("찰보리", qty=q(3, "3판")),
+        {"qty": 3, "unit": None, "lask": ["qty"]},
+    ),
+    one(
+        "AI 가 단위를 안 줬는데 모르는 단위 말이 남으면 적힌 단위로 보고 묻는다(개)",
+        "찰보리 3개",
+        item("찰보리", qty=q(3, "3개")),
+        {"qty": 3, "unit": None, "lask": ["qty"]},
+    ),
+    one(
+        "단위가 아예 없으면 단가표 단위로 채우고 표시한다",
+        "찰보리 3",
+        item("찰보리", qty=q(3, "3")),
+        {"qty": 3, "unit": "포", "lask": [], "uflag": "단위 없음 — 단가표 단위(포)로 채움"},
+    ),
+    one(
         "AI 가 낸 단위와 수 뒤의 단위가 다르면 묻는다",
         "흑미 2박스",
         item("흑미", qty=q(2, "2박스"), unit=q("봉", "박스")),
@@ -613,6 +631,7 @@ def view(draft: Any) -> dict[str, Any]:
             "lask": [x.name for x in line.questions],
             "qty": line.qty,
             "unit": line.unit,
+            "uflag": line.unit_flag,
             "qopts": next((x.options for x in line.questions if x.name == "qty"), []),
             "question": (ask.text, ask.reply) if ask else None,
             "past": next((s.past for s in line.evidence.get("code", []) if s.past), ""),

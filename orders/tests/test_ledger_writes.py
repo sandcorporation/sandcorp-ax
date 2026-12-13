@@ -40,6 +40,8 @@ from proposals.models import CustomerProposal
 from proposals.tests.test_services import WRITE, _overlap
 from proposals.transitions import EXISTS, NOT_SEEN, TWO_ROWS, Rejected
 
+pytestmark = pytest.mark.usefixtures("recorded_drafts")
+
 CUSTOMERS = SheetMap(tab="거래처", id_col="A", columns={"name": "B", "phone": "C", "address": "D"})
 NEW_ROW = {"name": "들녘농원", "code": "C100", "phone": "010-0000-9999"}
 T0 = datetime(2030, 1, 1, tzinfo=UTC)  # 일감이 만들어진 시각보다 뒤

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from sandcorp_kit.ai.llm import LlmRequest, LlmResponse, ProviderError, Usage
@@ -307,6 +308,10 @@ def test_a_failure_says_why_and_can_be_confirmed_by_hand(
     url = a.url(f"m/{m.pk}/")
     added = {"customer": "C004", "action": "add_line"}
     assert a.client.post(url, form(m, a, **added)).status_code == 303
+    if steps == ["case", "boom"]:  # 거래처를 바꾸면 그 거래처로 품목을 다시 읽는다. 또 끊긴다
+        assert _fresh(a, m).reading == "items"
+        fake.script(answers["boom"])
+        _work(fake)
     values = {"code-0": "F01", "qty-0": "3", "unit-0": "포", "delivery_date": "2026-12-20"}
     assert a.client.post(url, form(m, a, **values)).status_code == 303
     [line] = lines_of(a)
@@ -337,3 +342,36 @@ def test_new_customer_is_proposed_after_reading_and_old_records_are_emptied(
         assert AiRun.objects.count() == 2
         retention.purge()
         assert set(AiRun.objects.values_list("input_text", "output")) == {("", None)}
+
+
+def test_the_staff_who_forwarded_a_mail_is_not_the_customer_clue() -> None:
+    paste = cast(Paste, SimpleNamespace(pasted_at=datetime(2026, 12, 14, tzinfo=UTC)))
+
+    def sender(manual: bool) -> str:
+        head = SimpleNamespace(sender_name="선우길", sender="s@example.test", manual=manual)
+        return intake_read._received(paste, cast(MailHead, head)).sender
+
+    assert (sender(False), sender(True)) == ("선우길", "")
+
+
+def test_a_date_in_the_note_is_written_beside_the_words_and_printed(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    a, _ = two_tenants
+    _load(a)
+    text = "선우길입니다\n복합 열포 4포\n내일 오전이 좋아요\n20일엔 경비실"
+    notes = [
+        _quote(3, "내일 오전", date="2026-12-15"),
+        _quote(4, "20일엔 경비실", date="2026-12-21"),  # 글의 날과 달라 붙이지 않는다
+    ]
+    case = _case(1, 4, customer=_quote(1, "선우길", code="C007"), notes=notes)
+    items = {"lines": [_line(2, "복합", "F01", "4포", 4)]}
+    fake = FakeProvider().script(_answer({"cases": [case]}), _answer(items))
+    m = _post(a, fake, text)
+    _work(fake)
+    _work(fake)
+    m = _fresh(a, m)
+    assert m.draft["note"] == "내일 오전(12/15) / 20일엔 경비실"
+    assert a.client.post(a.url(f"m/{m.pk}/"), form(m, a)).status_code == 303
+    page = a.client.get(a.url("dispatch/?day=2026-12-15")).content.decode()
+    assert "내일 오전(12/15) / 20일엔 경비실" in page

@@ -75,6 +75,7 @@ class Case:
     subject: str = ""  # 메일로 받은 건의 메일 제목
     proposal: CustomerPart | None = None  # 거래처 부분(없으면 줄·단추 없음)
     screen: Sequence[str] = ()  # 화면에서만 확인하는 표시 — 있으면 [확인] 대신 [화면에서 확인]
+    notices: Sequence[str] = ()  # 초안 값에 담기지 않은 것을 알리는 줄
 
     @property
     def special(self) -> bool:
@@ -181,6 +182,7 @@ def _card(case: Case, status: str, buttons: tuple[Button, ...]) -> Shape:
         *items,
         *delivery,
         *([escape("표시: " + " · ".join(case.screen))] if case.screen else []),
+        *(escape(n) for n in case.notices),
         *_customer(case.proposal),
         shown,
         f"받은 시각 {_time(case.received_at)}",

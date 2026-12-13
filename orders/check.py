@@ -692,6 +692,10 @@ def _quantity(
             ask("곳별 합이 수량과 다름")
             return
 
+    if not unit_said:  # 단위를 안 준 답: 수 뒤에 모르는 말이 남았으면 그것이 적힌 단위다
+        unit_said = next((a for _, a in written if a and not _unit_after(a, units)), "")
+        line.unit_raw = unit_said or None
+
     if bad_unit:
         ask("단위 근거를 원문에서 찾지 못함")
         return
@@ -713,6 +717,8 @@ def _quantity(
         return
     line.qty, line.unit = amount.qty, amount.unit
     line.conversion = " · ".join(filter(None, [line.conversion, amount.conversion]))
+    if not unit_said and not any(_unit_after(after, units) for _, after in written):
+        line.unit_flag = f"단위 없음 — 단가표 단위({p.unit})로 채움"
 
 
 # ── 배송일 ───────────────────────────────────────────────────────────────────────────────
@@ -809,10 +815,18 @@ def _extras(
             draft.evidence[f"party.{name}"] = [quote.source()]
     if (said := _quote(case.get("customer"), rows, span)) is not None:
         draft.evidence["customer"] = [said.source()]
-    notes = [q for x in case.get("notes") or [] if (q := _quote(x, rows, span))]
-    if notes:
-        draft.note = " / ".join(q.quote.strip() for q in notes)
-        draft.evidence["note"] = [q.source() for q in notes]
+    notes: list[str] = []
+    for data in case.get("notes") or []:
+        if not (quote := _quote(data, rows, span)):
+            continue
+        # 다른 날 배차표를 보는 사람이 읽도록 「내일」 뒤에 날을 붙인다. 대조는 배송일과 같다(#96)
+        day, _ = _day(data, quote, rows, _iso(draft.date))
+        written = all(amounts.written_day(quote.quote))
+        notes.append(
+            quote.quote.strip() + (f"({_md(day.isoformat())})" if day and not written else "")
+        )
+        draft.evidence.setdefault("note", []).append(quote.source())
+    draft.note = " / ".join(notes)
     for name in ("more", "photo"):
         if quote := _quote(case.get(name), rows, span):
             setattr(draft, name, True)

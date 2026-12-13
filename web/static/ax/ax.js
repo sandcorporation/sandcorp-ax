@@ -546,7 +546,7 @@ window.addEventListener("pageshow", () => {
   for (const form of document.querySelectorAll("form[data-sent]")) delete form.dataset.sent;
 });
 
-// 거래처를 고르면 화면의 값을 남기고 그 거래처로 품목을 다시 읽는다(#444). 사람이 바꾼 때만.
+// 거래처를 고르면 화면의 값을 남기고 그 거래처로 품목을 다시 읽는다. 사람이 바꾼 때만.
 // 글쇠로 옮겨 다니는 중에는 Enter 나 칸을 벗어날 때까지 기다린다 — 지나친 거래처마다 읽으면 과금된다.
 (() => {
   const isPick = (el) => el.name === "customer" || el.name === "customer_other";

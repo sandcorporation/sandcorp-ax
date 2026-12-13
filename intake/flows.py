@@ -269,6 +269,10 @@ class Flow:
             if not str(form.get(f.name, "")).strip()
         ]
 
+    def notices(self, message: Message) -> list[Alert]:
+        """초안 값에 담기지 않은 것을 알리는 말 — 확인 화면과 Slack 카드에 함께 보인다."""
+        return []
+
     def screen_marks(self, message: Message) -> list[str]:
         """카드를 안 보고는 확인할 수 없게 하는 표시들(Slack 카드에 그대로 보인다)."""
         return []

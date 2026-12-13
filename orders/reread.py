@@ -115,7 +115,7 @@ def merge(draft: Draft, found: Draft, rows: Sequence[str]) -> None:
                 if new[i].code == old.code:
                     new[i].dup_ok = old.dup_ok
                 out.append(new[i])
-        elif not any(_same(rows, old, x) for x in new) and (
+        elif not any(_same(rows, old, x) or (old.code and x.code == old.code) for x in new) and (
             old.raw or old.code or old.qty is not None
         ):
             out.append(old)

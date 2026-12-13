@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+import pytest
 from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.core.models import Membership
 
@@ -34,6 +35,8 @@ from orders.tests.test_ledger_writes import (
 )
 from proposals.models import CustomerProposal
 from proposals.transitions import EXISTS
+
+pytestmark = pytest.mark.usefixtures("recorded_drafts")
 
 PATH = "writes/customers/"
 FAILED = {"error": "저장 실패: 디스크"}

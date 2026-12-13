@@ -68,6 +68,7 @@ def case_of(message: Message) -> slack_card.Case:
         flow=flow.label,
         subject=flows.mail_subject(message),
         screen=screen,
+        notices=tuple(f"{a.title} {a.body}" for a in flow.notices(message)) if open_ else (),
     )
 
 

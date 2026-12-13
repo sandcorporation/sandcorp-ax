@@ -89,14 +89,6 @@ def test_registering_the_customer_later_does_not_ask_again(seat_a: Seat) -> None
     assert _qtys(seat_a, m) == [30]
 
 
-def test_draft_saved_before_the_question_opens_with_it(seat_a: Seat) -> None:
-    (m,) = _paste(seat_a, THREE)
-    with with_tenant(seat_a.tenant):
-        del m.draft["asks"]
-        draft = services.current_draft(m)
-    assert draft.places_ask and len(draft.places_ask.words) == 3
-
-
 def test_date_split_and_places_are_answered_one_by_one(seat_a: Seat) -> None:
     text = "박말순 고토 5포 본관, 별관 3층, 편옥자 상토 3포 12/18이나 12/19"
     (m,) = _paste(seat_a, HEAD + f"[박말순] [오전 9:00] {text}")

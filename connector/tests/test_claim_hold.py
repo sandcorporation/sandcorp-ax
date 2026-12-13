@@ -30,7 +30,7 @@ from intake.tests.test_ledger_copy import (
 from intake.tests.test_ledger_upload import URL, send
 from orders.tests.test_export import _order
 
-pytestmark = pytest.mark.django_db(transaction=True)
+pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.usefixtures("recorded_drafts")]
 
 COLUMNS = FARM_MAP["주문"][2]
 NO_ID: Choices = FARM_MAP | {"주문": ("orders", "", COLUMNS)}

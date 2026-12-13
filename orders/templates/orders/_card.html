@@ -83,7 +83,8 @@
 <div class="sc-field"><label class="sc-field-label" for="{{ m.id }}-qty-{{ i }}">수량 <span class="ax-req" aria-hidden="true">*</span></label>
 <input id="{{ m.id }}-qty-{{ i }}" name="qty-{{ i }}" class="sc-input ax-mono" inputmode="decimal" value="{{ line.qty|default_if_none:'' }}"{% if "qty" in miss %} aria-invalid="true"{% endif %}{% if ai_line.qty %} list="{{ m.id }}-qty-ai-{{ i }}" placeholder="{{ ai_line.qty }}"{% endif %}>
 {% if ai_line.qty %}<datalist id="{{ m.id }}-qty-ai-{{ i }}"><option value="{{ ai_line.qty }}" label="AI 후보"></option></datalist>{% endif %}
-{% include "orders/_basis.html" with mark=line.marks.qty quotes=line.evidence|quote_of:"qty" %}</div>
+{% include "orders/_basis.html" with mark=line.marks.qty quotes=line.evidence|quote_of:"qty" %}
+{% if line.unit_flag %}<span class="sc-field-hint sc-tone-warning">{{ line.unit_flag }}</span>{% endif %}</div>
 <div class="sc-field"><label class="sc-field-label" for="{{ m.id }}-unit-{{ i }}">단위</label>
 <input id="{{ m.id }}-unit-{{ i }}" name="unit-{{ i }}" class="sc-input" value="{{ line.unit|default_if_none:'' }}"{% if "unit" in miss %} aria-invalid="true"{% endif %}></div>
 </div>
@@ -96,7 +97,6 @@
 {% if ai_line %}<span class="sc-badge ax-badge--ai">AI 후보 · 파서가 비운 칸</span>{% endif %}
 {% if line.raw and not line.evidence.code %}<span class="ax-muted">원문 「{{ line.raw }}」</span>{% endif %}
 {% if line.conversion %}<span class="ax-tone-accent">환산 {{ line.conversion }}</span>{% endif %}
-{% if line.unit_flag %}<span class="sc-tone-warning">{{ line.unit_flag }}</span>{% endif %}
 {% if line.qty_reason %}<span class="ax-muted">{{ line.qty_reason }}</span>{% endif %}
 {% with price=ref|list_price:line.code %}<span class="{% if price is None %}sc-tone-warning{% else %}ax-muted{% endif %}">단가(참고) <span class="ax-mono" data-list-price>{% if price is None %}없음{% else %}{{ price }}{% endif %}</span></span>{% endwith %}
 {% if line.item_reason %}<span id="{{ m.id }}-why-{{ i }}" class="ax-muted">{{ line.item_reason }}</span>{% endif %}
