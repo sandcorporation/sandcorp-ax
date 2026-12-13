@@ -49,6 +49,12 @@ document.addEventListener("change", (event) => {
       radio.checked = radio.value === date.value;
     }
   }
+  // 날이 들어가면 못 읽은 말의 경고를 거두고 물음과의 연결도 끊는다
+  const note = input.form.querySelector('[id$="-date-ask-w"]');
+  if (!note) return;
+  note.hidden = Boolean(date.value);
+  if (date.value) note.closest("fieldset").removeAttribute("aria-describedby");
+  else note.closest("fieldset").setAttribute("aria-describedby", note.id);
 });
 
 // 처리 바꾸기 단추(data-set-kind): 처리 칸을 그 값으로 바꾼다(위 change 처리가 칸·단추 글을 맞춘다).

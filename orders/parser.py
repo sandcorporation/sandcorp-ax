@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import bisect
 import itertools
 import re
 from collections import Counter
@@ -2468,11 +2469,6 @@ _BETWEEN = rf"(?:\s*{_JOINERS}\s*|(?<=\d)\s+)"
 # 층·호는 토막 뒤에서 확인한다 — 조건으로 두면 긴 숫자 나열을 자리마다 다시 훑는다
 _PLACES = re.compile(rf"({_SEGMENT}(?:{_BETWEEN}{_SEGMENT})*)(\s?[층호])?")
 _WORD_BEFORE = re.compile(r"([^\W_]+)[^\S\n]*\Z")
-# 층·호 앞에 쉼표·이음말로 이은 이름 둘(「본관, 별관 3층」). 「사과」를 안 가르게 조사 앞은 두 글자
-_NAME_PAIR = re.compile(
-    r"(?:([^\W_]+)\s*(?:[,·・ㆍ/&、，]|및|또는)\s*|([^\W\d_]{2,}?)(?:이?랑|하고|과|와)\s+)"
-    r"([^\W_]+)[^\S\n]*\Z"
-)
 # 두 층·호 사이에 낱말이 있고 문장 끝·부탁 말이 없으면 늘어놓은 두 곳이다(#352)
 _WORD = re.compile(r"[^\W\d_]{2}|[A-Za-z]")
 _STOP = re.compile(
@@ -2826,8 +2822,10 @@ def _own_quantities(groups: Sequence[Sequence[_Atom]], at: Sequence[int]) -> boo
 def places(ref: Reference, text: str) -> list[str]:
     """수량을 나눠 가질 수 있는 곳 — 둘 이상이면 곳마다인지 합친 수인지 알 수 없다."""
     masked = _placeless(ref, text)
-    qtys = [q.index for q in find_qtys(text, ref)]
+    qtys = sorted(q.index for q in find_qtys(text, ref))
     found: list[list[_Atom]] = []
+    # 앞에 적은 곳마다 한 번만 셈한다 — (끝 자리, 이름, 층·호, 그 뒤 첫 문장 끝이 끝나는 자리)
+    seen: list[tuple[int, set[str], set[tuple[str, str]], int]] = []
     groups = _groups(masked, _atoms(ref, masked))
     for i, group in enumerate(groups):
         at = group[0].start
@@ -2835,25 +2833,22 @@ def places(ref: Reference, text: str) -> list[str]:
         last = i + 1 == len(groups) or _gap(masked, group[-1], groups[i + 1][0]) == "far"
         if last and _FALLBACK.search(text, max(0, at - 25), at):
             continue
-        for seen in found:
-            between = text[seen[-1].end : group[0].start]
-            # 사이에 낱말만 있으면 늘어놓은 두 곳. 문장이 끝났거나 수량이 있으면 다시 부른 것(#352)
-            apart = (
-                _WORD.search(between)
-                and not _STOP.search(between)
-                and not any(seen[-1].end <= q < group[0].start for q in qtys)
-            )
-            known, more = _named(seen), _named(group)
-            if _floored(group):
-                again = _within(_floored(group), _floored(seen))
-                again = again and (known <= more or more <= known)
-                again = again and not apart
-            else:
-                again = more <= known
-            if again:
-                break
+        more, floors = _named(group), _floored(group)
+        for end, known, floored, stop in seen:
+            if not floors:
+                if more <= known:
+                    break
+            elif _within(floors, floored) and (known <= more or more <= known):
+                # 사이에 낱말만 있으면 늘어놓은 두 곳. 문장 끝이나 수량이 끼면 다시 부른 것(#352)
+                q = bisect.bisect_left(qtys, end)
+                said = q < len(qtys) and qtys[q] < at
+                if stop <= at or said or not _WORD.search(text, end, at):
+                    break
         else:
             found.append(group)
+            end = group[-1].end
+            stopped = _STOP.search(text, end)
+            seen.append((end, more, floors, stopped.end() if stopped else len(text) + 1))
     if len(found) > 1 and _own_quantities(found, [q.index for q in _counted_qtys(ref, text)]):
         return []
     return [" ".join(a.name + a.unit for a in group) for group in found]
@@ -2880,21 +2875,33 @@ def _count_places(
     text: str,
     lines: list[Line],
     at: Sequence[int],
-    counted: set[int],
+    counted: dict[int, int],
 ) -> None:
     """줄마다 제 원문에 적힌 곳을 센다. 곳이 품목 줄 밖에 따로 있거나, 한 글 줄에 곳이 붙은 품목과
-    없는 품목(`counted` — 수량을 적은 줄)이 섞였거나, 어느 줄에도 곳이 둘이 아니면 누구 것인지
-    알 수 없어 모두 `total` 곳이다."""
+    없는 품목이 섞였거나, 어느 줄에도 곳이 둘이 아니면 누구 것인지 알 수 없어 모두 `total` 곳이다.
+    `counted` 는 수량을 적은 줄 → 그 수량이 끝나는 자리. 곳을 품목 앞에 적은 글 줄은 앞 수량
+    뒤에서 끊고, 앞뒤에 다 적었으면 그 글 줄의 수량을 비운다."""
     own, start, apart = [1] * len(lines), 0, False
     for row in text.split("\n"):
         end = start + len(row)
         here = sorted((pos, i) for i, pos in enumerate(at) if start <= pos <= end)
         if here:
+            before = False
+            if len(here) > 1:
+                head = text[start : here[0][0]]
+                # 앞 문장의 곳(「3층 사무실입니다.」)은 품목 앞에 적은 곳이 아니다
+                opening = max((m.end() for m in _STOP.finditer(head)), default=0)
+                before = bool(places(ref, head[opening:]))
+            if before and places(ref, text[max(counted.get(i, p) for p, i in here) : end]):
+                for _, i in here:
+                    _unknown_owner(lines[i])
             cuts = [
                 start,
                 *(
-                    _item_start(ref, text, prev, pos, lines[i])
-                    for (prev, _), (pos, i) in itertools.pairwise(here)
+                    counted[j]
+                    if before and j in counted
+                    else _item_start(ref, text, prev, pos, lines[i])
+                    for (prev, j), (pos, i) in itertools.pairwise(here)
                 ),
                 end,
             ]
@@ -2911,6 +2918,12 @@ def _count_places(
     unknown = apart or max(own, default=1) < 2
     for line, count in zip(lines, own, strict=True):
         line.places = total if unknown else count
+
+
+def _unknown_owner(line: Line) -> None:
+    line.qty = line.qty_raw = None
+    line.unit_flag = line.conversion = ""
+    line.qty_reason = "곳이 어느 품목 것인지 알 수 없음"
 
 
 def share_places(lines: list[Line], got: Reading) -> None:
@@ -2973,17 +2986,15 @@ def _dropped(ref: Reference, text: str) -> bool:
 ITEM_TEXT_MAX = 500  # 주문 줄 `item_raw` 의 길이
 
 
-# 홀로 선 줄에 이것이 있으면 달라는 말이다 — 글머리표, 「도·하나·좀·추가·주세요·필요·부탁」
+# 홀로 선 줄에 이것이 있으면 달라는 말이다 — 글머리표, 「도·하나·추가·주세요」
 _WANTED = re.compile(
-    r"^[^\S\n]*[-*•·]|(?<=[가-힣]{2})도(?![가-힣])|(?:하나|좀)(?![가-힣])"
-    r"|추가|필요(?!\s?없)|부탁|주[세셰새]요|주셔요|줘"
+    r"^[^\S\n]*[-*•·]|(?<=[가-힣]{2})도(?![가-힣])|하나(?![가-힣])"
+    r"|추가|주[세셰새][요여용]|주셔요|줘"
 )
-
-
-# 물건이 아니라 답·처리를 바라는 맺음말(「협조 부탁드립니다」) — 홀로 선 줄에서만 뺀다
-_CLOSING_ASK = re.compile(
-    r"(?:(?<![가-힣])답|답장|회신|(?:송장|계좌)(?:\s?번호)?|협조|양해|검토|참고|처리|선처|관심)\Z"
-)
+# 「좀·필요·부탁」은 맺음말(「답장 부탁드려요」)과 꼴이 같아 알리기만 한다
+_SOFT_ASK = re.compile(r"좀(?![가-힣])|필요(?!\s?없)|부탁")
+# 막지 않고 알리는 말의 머리 — 확인 단추 자리에 보이고, 카드를 안 보는 확인 길은 이 건을 뺀다
+MAYBE_ITEM = "품목일 수 있음: "
 
 
 def _lone_name(ref: Reference, row: str, piece: str) -> str:
@@ -2991,18 +3002,18 @@ def _lone_name(ref: Reference, row: str, piece: str) -> str:
     if not _unnamed(ref, row) or _small_talk(row.strip(), (), set()):
         return ""
     name = _unnamed(ref, piece)
-    return "" if _PLACE_WORD.fullmatch(name) or _CLOSING_ASK.search(name) else name
+    return "" if _PLACE_WORD.fullmatch(name) else name
 
 
 def build_lines(ref: Reference, text: str, maybe: list[str] | None = None) -> list[Line]:
     """품목 줄. `maybe` 에는 막지 않고 알리기만 할, 홀로 선 이름을 담는다."""
     lines: list[Line] = []
     at: list[int] = []  # 줄마다 그 줄이 읽힌 자리(곳 세기)
-    counted: set[int] = set()  # 수량을 적은 줄
+    counted: dict[int, int] = {}  # 수량을 적은 줄 → 그 수량이 끝나는 자리
 
-    def add(line: Line, pos: int, said: bool = False) -> None:
-        if said:
-            counted.add(len(lines))
+    def add(line: Line, pos: int, qty_end: int | None = None) -> None:
+        if qty_end is not None:
+            counted[len(lines)] = qty_end
         lines.append(line)
         at.append(pos)
 
@@ -3058,8 +3069,10 @@ def build_lines(ref: Reference, text: str, maybe: list[str] | None = None) -> li
                     continue
                 if _WANTED.search(row):
                     add(make_line(ref, src[lo:hi], name, None, whole), lo)
-                # 사람 이름 꼴은 서명·받는 사람이라 알리지 않는다
-                elif maybe is not None and not re.fullmatch(rf"{_SURNAME}{_GIVEN}{{2}}", name):
+                # 이름만 선 사람 이름 꼴은 서명·받는 사람이라 알리지 않는다
+                elif maybe is not None and (
+                    _SOFT_ASK.search(row) or not re.fullmatch(rf"{_SURNAME}{_GIVEN}{{2}}", name)
+                ):
                     maybe.append(name)
             continue
         raw = src[lo + _lead(seg[: qs[0].index]) : hi].strip()
@@ -3091,7 +3104,7 @@ def build_lines(ref: Reference, text: str, maybe: list[str] | None = None) -> li
                 else:  # 흐린 말(「비료」)로 걸린 조각도 거래처·시간 말은 뺀다(#267)
                     item_text = _item_words(item_text)
             line = make_line(ref, raw, item_text, None if unsure else q, whole)
-            add(line, lo + q.index, said=True)
+            add(line, lo + q.index, lo + q.end)
             prev = q.end
         # 마지막 수량 뒤에 남은 품목은 수량 빈 줄로 막는다(#321·#335)
         tail = seg[qs[-1].end :]
@@ -3143,7 +3156,7 @@ def read(ref: Reference, text: str, day: str) -> Reading:
     maybe: list[str] = []
     lines = build_lines(ref, text, maybe)
     names = ", ".join(dict.fromkeys(maybe))
-    return Reading(lines, delivery, flag, asks, [f"품목일 수 있음: {names}"] if names else [])
+    return Reading(lines, delivery, flag, asks, [f"{MAYBE_ITEM}{names}"] if names else [])
 
 
 def parse(

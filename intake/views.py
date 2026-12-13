@@ -225,12 +225,14 @@ def _page(
         card = current.card
         state = ai_status.get(card.message.pk)
         ai_alerts = [flows.Alert("AI 후보 없음.", state.reason)] if state and state.reason else []
+        alerts = flow.alerts(card)
         context |= {
             "card": card,
             "m": card.message,
             "d": card.draft,
             "version": flows.version(card.message),
-            "alerts": [*flow.alerts(card), *ai_alerts],
+            "alerts": [a for a in alerts if not a.at_ok] + ai_alerts,
+            "ok_notes": [a.body for a in alerts if a.at_ok],
             "raw": flow.evidence(card),
             "ok_label": flow.ok_label(card),
             "ok_labels": _ok_labels(flow),

@@ -65,6 +65,7 @@ class Alert:
     title: str
     body: str
     tone: str = "warning"
+    at_ok: bool = False  # 초안 위가 아니라 확인 단추 자리에 보인다
 
 
 @dataclass

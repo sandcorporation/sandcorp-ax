@@ -37,14 +37,15 @@ WANTED = [
     ("- 호미", "호미"),
     ("· 호미", "호미"),
     ("• 지우개", "지우개"),
+    ("- 장갑", "장갑"),
+    ("장갑도", "장갑"),
     ("장갑도 주세요", "장갑"),
     ("장갑 하나", "장갑"),
-    ("장갑 좀", "장갑"),
+    ("장갑 주세요", "장갑"),
     ("장갑 추가", "장갑"),
     ("장갑추가요", "장갑"),
-    ("호미 부탁드려요", "호미"),
-    ("호미 필요해요", "호미"),
     ("딱풀 주세요", "딱풀"),
+    ("호미 부탁해요 주세요", "호미"),
 ]
 
 
@@ -200,7 +201,6 @@ def _each(text: str) -> list[P.Number]:
         ("상토 10포 2층, 3층, 고토 5포", [20, 10]),
         ("상토10포 고토5포 2층,3층", [20, 10]),
         ("상토 10포랑 고토 5포 2층이랑 3층", [20, 10]),
-        ("2층, 3층 상토 10포, 4층 고토 5포", [30, 15]),
         ("상토 10포 2층, 3층\n고토 5포 4층", [20, 5]),
         ("상토 10포 2층, 3층 / 고토 5포 4층", [20, 5]),
         ("상토 10포 2층, 3층, 고토 5포 4층", [20, 5]),
@@ -208,6 +208,35 @@ def _each(text: str) -> list[P.Number]:
 )
 def test_places_of_unknown_owner_multiply_every_line(text: str, totals: list[int]) -> None:
     assert _each(text) == totals
+
+
+# 곳을 품목 앞에 적은 줄
+@pytest.mark.parametrize(
+    ("text", "totals"),
+    [
+        ("2층, 3층 상토 10포, 4층 고토 5포", [20, 5]),
+        ("2층 3층 상토 10포 4층 고토 5포", [20, 5]),
+        ("본관, 별관 상토 10포, 창고 고토 5포", [20, 5]),
+        ("2층 상토 10포, 3층, 4층 고토 5포", [10, 10]),
+        # 앞 문장의 곳은 품목 앞에 적은 곳이 아니다
+        ("1층 사무실입니다. 상토 10포 2층, 3층, 고토 5포", [30, 15]),
+    ],
+)
+def test_places_written_before_each_item_belong_to_it(text: str, totals: list[int]) -> None:
+    assert _each(text) == totals
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "2층, 3층 상토 10포, 4층 고토 5포 5층",
+        "본관 상토 10포, 고토 5포 2층, 3층",
+    ],
+)
+def test_places_at_both_ends_of_a_row_leave_the_quantities_empty(text: str) -> None:
+    draft = _draft(text)
+    assert [line.qty for line in draft.lines] == [None, None]
+    assert any(m["field"] == "line0.qty" for m in P.validate(AGRI, draft, []))
 
 
 @pytest.mark.parametrize(
@@ -278,25 +307,24 @@ def test_an_unknown_item_next_to_such_words_still_blocks(said: str, name: str) -
     assert [n for n in _items(_draft(f"상토 10포{said}")) if name in n]
 
 
+# 「좀·필요·부탁」만 붙은 줄은 맺음말과 꼴이 같아 막지 않고 알리기만 한다
 @pytest.mark.parametrize(
-    "row",
+    ("row", "name"),
     [
-        "답장 부탁드려요",
-        "회신 부탁드립니다",
-        "송장 번호 부탁",
-        "협조 부탁드립니다",
-        "양해 부탁드려요",
-        "검토 부탁드립니다",
-        "많은 관심 부탁",
-        "선처 부탁드립니다",
-        "답 주세요",
-        "싱싱한 놈으로 주세요",
+        ("장갑 부탁드려요", "장갑"),
+        ("답장 부탁드려요", "답장"),
+        ("지게차 필요해요", "지게차"),
+        ("잔돈 좀", "잔돈"),
+        ("장갑 좀", "장갑"),
+        ("호미 필요해요", "호미"),
+        ("협조 부탁드립니다", "협조"),
     ],
 )
-def test_a_closing_that_asks_for_no_goods_does_not_block(row: str) -> None:
+def test_a_lone_row_with_only_a_soft_ask_is_told_without_blocking(row: str, name: str) -> None:
     draft = _draft(f"상토 10포\n{row}")
     assert not _blocked(draft)
-    assert not _maybe(draft)
+    [notice] = _maybe(draft)
+    assert name in notice
 
 
 @pytest.mark.parametrize("said", ["내일상차", "내일하차", "내일수령", "내일 인수", "내일출고"])
@@ -315,3 +343,9 @@ def test_a_department_before_its_room_is_one_place(place: str) -> None:
 @pytest.mark.parametrize("name", ["포도", "삽도"])
 def test_a_two_letter_name_ending_in_do_is_not_read_as_a_particle(name: str) -> None:
     assert not _blocked(_draft(f"상토 10포\n{name}"))
+
+
+# 곳 낱말만 되풀이한 긴 글 — 시험 CPU 한도(1초)가 곳 견주기의 시간을 지킨다
+@pytest.mark.parametrize("unit", ["3층 로비, ", "3층 회의실에 두고 4층 로비, "])
+def test_a_long_run_of_places_is_read_in_time(unit: str) -> None:
+    assert P.places(AGRI, (unit * 500)[:3000])

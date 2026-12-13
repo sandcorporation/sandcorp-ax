@@ -101,7 +101,11 @@ def test_date_split_and_places_are_answered_one_by_one(seat_a: Seat) -> None:
     with with_tenant(seat_a.tenant):
         assert [a.kind for a in services.current_draft(m).asks or ()] == ["date", "places", "split"]
     answers: dict[str, str] = {"customer": "C001"}
-    for name, value in [("ask-date", "2026-12-18"), ("ask-split", "one"), ("ask-places", "each")]:
+    for name, value in [
+        ("delivery_date", "2026-12-18"),
+        ("ask-split", "one"),
+        ("ask-places", "each"),
+    ]:
         assert _post(seat_a, m, **answers).status_code == 400
         answers[name] = value
     assert _post(seat_a, m, **answers).status_code == 303
