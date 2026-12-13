@@ -46,6 +46,25 @@ BLOCKS: dict[str, Block] = {
 }
 
 
+def _render(request: HttpRequest, code: str, status: int) -> HttpResponse:
+    block = BLOCKS[code]
+    if block.to_login:
+        # 보낸 폼의 주소로 되돌아오면 405 다 — 화면을 연 요청만 그 주소로 돌아온다.
+        opened = code == "unauthenticated" and request.method in ("GET", "HEAD")
+        back = request.get_full_path() if opened else "/"
+        href = f"{settings.LOGIN_URL}?{urlencode({'next': back})}"
+    else:
+        href = "/"
+    # 보낸 폼이 로그인에 막혔으면 저장되지 않았다고 말한다.
+    unsaved = code == "unauthenticated" and request.method not in ("GET", "HEAD")
+    context = {"blocked": block, "href": href, "code": code, "unsaved": unsaved}
+    return render(request, "web/blocked.html", context, status=status)
+
+
+def login_required_page(request: HttpRequest, status: int) -> HttpResponse:
+    return _render(request, "unauthenticated", status)
+
+
 def wants_page(request: HttpRequest) -> bool:
     """브라우저 화면 요청인가. API 주소·HTML 을 받지 않는 요청(fetch·도우미)은 아니다."""
     if "/api/" in request.path or request.path.startswith("/helper/"):
@@ -80,15 +99,4 @@ class BlockedPageMiddleware:
             return response
         if code == "tenant_forbidden" and not request.user.is_authenticated:
             code = "unauthenticated"  # 로그인하지 않은 사람에겐 공간보다 로그인이 먼저다
-        block = BLOCKS[code]
-        if block.to_login:
-            back = request.get_full_path() if code == "unauthenticated" else "/"
-            href = f"{settings.LOGIN_URL}?{urlencode({'next': back})}"
-        else:
-            href = "/"
-        return render(
-            request,
-            "web/blocked.html",
-            {"blocked": block, "href": href, "code": code},
-            status=response.status_code,
-        )
+        return _render(request, code, response.status_code)

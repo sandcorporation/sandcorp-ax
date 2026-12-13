@@ -1,14 +1,14 @@
 """첫 화면과 운영자 관리 화면(테넌트 만들기·첫 관리자·정지·삭제)."""
 
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urljoin
 
 from django import forms
 from django.conf import settings
 from django.contrib.auth.models import User
-from django.contrib.auth.views import redirect_to_login
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
+from sandcorp_kit.auth import session
 from sandcorp_kit.core.errors import NotFound
 from sandcorp_kit.core.models import Membership, Tenant
 from sandcorp_kit.perm.check import check, current_principal
@@ -17,7 +17,7 @@ from sandcorp_kit.usage.errors import LimitConflict
 from sandcorp_kit.usage.limits import MANAGE_SCOPE
 
 from accounts import members, tenancy, tenants
-from accounts.access import member_page, operator_page
+from accounts.access import LOGGED_OUT_KEY, ask_to_log_in, member_page, operator_page
 from accounts.models import Invite
 from intake import korean, shell
 from intake.money import usd
@@ -27,10 +27,23 @@ from intake.ops import NOT_AI, LimitForm, flow_summary, limit_initial, set_month
 HOME_LOGIN_URL = f"{settings.LOGIN_URL}?{urlencode({'next': '/'})}"
 
 
+def _auth_home() -> str:
+    """인증 서버 첫 화면 — 거기에 그쪽 로그아웃 단추가 있다. 로그인 수단이 없으면 빈 글."""
+    providers = settings.SANDCORP_KIT["AUTH"]["PROVIDERS"]
+    issuer = str(providers.get("sandcorp", {}).get("issuer", ""))
+    return urljoin(issuer, "/") if issuer else ""
+
+
 def home(request: HttpRequest) -> HttpResponse:
     user = request.user
     if not isinstance(user, User):
-        return render(request, "accounts/home.html", {"tenants": [], "login_url": HOME_LOGIN_URL})
+        anonymous = {
+            "tenants": [],
+            "login_url": HOME_LOGIN_URL,
+            # AX 에서만 나가면 [로그인]이 같은 계정으로 되돌아온다 — 로그아웃한 사람에게만 알린다
+            "auth_home": _auth_home() if request.session.get(LOGGED_OUT_KEY) else "",
+        }
+        return render(request, "accounts/home.html", anonymous)
     joined = members.active_tenants(user)
     invites = members.open_invites(user.email)
     operator = members.is_operator(user)
@@ -40,10 +53,18 @@ def home(request: HttpRequest) -> HttpResponse:
         "tenants": joined,
         "invites": invites,
         "operator": operator,
-        "login_url": HOME_LOGIN_URL,
         "notice": request.session.pop(shell.NOTICE_KEY, None),
     }
     return render(request, "accounts/home.html", context)
+
+
+@require_POST
+def log_out(request: HttpRequest) -> HttpResponse:
+    """AX 세션을 지우고 첫 화면으로. 이미 나간 뒤(두 번 누름·다른 탭)에 눌러도 같은 곳이다."""
+    if request.user.is_authenticated:
+        session.logout(request)
+    request.session[LOGGED_OUT_KEY] = True
+    return HttpResponseRedirect("/", status=303)
 
 
 @require_POST
@@ -51,7 +72,7 @@ def accept_invite(request: HttpRequest, invite_id: int) -> HttpResponse:
     """초대 받아들이기 — 로그인한 사람이 자기 메일의 열린 초대를 누를 때만."""
     user = request.user
     if not isinstance(user, User):
-        return redirect_to_login("/", settings.LOGIN_URL)
+        return ask_to_log_in(request, "/")
     invite = members.accept_open(user, invite_id)
     if invite is None:
         raise Http404

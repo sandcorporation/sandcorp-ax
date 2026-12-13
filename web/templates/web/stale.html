@@ -1,0 +1,7 @@
+{% extends "web/_state.html" %}
+{% block title %}{% if leaving %}로그아웃하지 않았습니다{% else %}저장하지 않았습니다{% endif %} · AX{% endblock %}
+{% block tone %}neutral{% endblock %}
+{% block code %}403{% endblock %}
+{% block heading %}{% if leaving %}로그아웃하지 않았습니다{% else %}저장하지 않았습니다{% endif %}{% endblock %}
+{% block text %}화면을 연 뒤 로그인이 바뀌었습니다.{% endblock %}
+{% block acts %}<a class="sc-btn" href="/">첫 화면으로</a><button type="button" class="sc-btn sc-btn--secondary" data-back hidden>이전 화면</button>{% endblock %}

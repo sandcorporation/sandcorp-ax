@@ -4,7 +4,56 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}AX{% endblock %}</title>
-<link rel="stylesheet" href="{% design 'fonts.css' %}">
+{% if login_mark %}{% comment %}되살린 화면(뒤로·앞으로 가기, 탭 다시 열기)의 로그인 표시가 쿠키와 다르면 — 로그아웃했거나
+사람이 바뀌었다 — 가리고 서버에서 다시 받는다(web/login_mark.py). 서버에서 갓 받은 화면은 견주지 않아, 쿠키를
+못 읽는 브라우저도 한 번만 다시 받는다. 떠날 때 가려 두어야 bfcache 로 되살아난 첫 그림에 내용이 없다.
+본문보다 먼저 돌아야 해서 여기에 둔다.
+
+그 앞에, 표시가 바뀐 것을 본 화면은 BroadcastChannel 로 알린다 — Chrome 은 메시지를 받은 보존 화면을 버려, 옛
+화면이 한 프레임도 나가지 않는다. 로그인한 화면은 채널을 열어 두되 받은 것에는 아무것도 하지 않는다(보이는 탭의
+고치던 값이 남아야 한다). 아는 표시(localStorage)와 다를 때만 알려, 평소의 뒤로 가기는 그대로 되살아난다.
+채널·저장소가 없는 브라우저에는 가리고 다시 받기만 남는다.{% endcomment %}<style>html[data-ax-veil], html[data-ax-veil] * { visibility: hidden !important }</style>
+<script data-mark="{{ login_mark }}"{% if request.method == "POST" %} data-posted{% endif %}>
+(() => {
+  const { mark, posted } = document.currentScript.dataset;
+  const root = document.documentElement;
+  const same = () => document.cookie.split("; ").includes("ax_login_mark=" + mark);
+  const veil = () => root.setAttribute("data-ax-veil", "");
+  const again = () => {
+    veil();
+    document.title = "AX";
+    // POST 응답 화면을 다시 읽으면 「양식 다시 제출」이 뜬다 — 첫 화면을 GET 으로 연다.
+    if (posted === undefined) location.reload();
+    else location.replace("/");
+  };
+  if (performance.getEntriesByType("navigation")[0]?.type === "back_forward" && !same()) return again();
+  if (window.BroadcastChannel) {
+    const channel = new BroadcastChannel("ax-login");
+    channel.onmessage = () => {};
+    try {
+      if (localStorage.axMark !== mark) {
+        localStorage.axMark = mark;
+        channel.postMessage(null);
+      }
+    } catch {}
+  }
+  addEventListener("pagehide", veil);
+  addEventListener("pageshow", (event) => {
+    if (!event.persisted) return;
+    if (same()) root.removeAttribute("data-ax-veil");
+    else again();
+  });
+})();
+</script>
+{% else %}{% comment %}로그인 안 한 화면에서 표시 쿠키가 없으면 나간 것이다 — 보존해 둔 업무 화면을 버리게 되도록 일찍 알린다.
+쿠키가 남아 있으면(문맥 없이 그리는 500 화면) 알리지 않는다.{% endcomment %}<script>
+if (window.BroadcastChannel && !document.cookie.split("; ").some((c) => c.startsWith("ax_login_mark="))) {
+  const channel = new BroadcastChannel("ax-login");
+  channel.postMessage(null);
+  channel.close();
+}
+</script>
+{% endif %}<link rel="stylesheet" href="{% design 'fonts.css' %}">
 <link rel="stylesheet" href="{% design 'sandcorp.css' %}">
 <link rel="stylesheet" href="/assets/ax/ax.css">
 <script src="/assets/ax/ax.js" defer></script>

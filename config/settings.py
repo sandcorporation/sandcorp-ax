@@ -43,6 +43,8 @@ INSTALLED_APPS = [
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
     "sandcorp_kit.auth.middleware.CredentialBoundary",
+    # 되살린 화면을 가를 로그인 표시 쿠키(#412) — 세션 바깥.
+    "web.login_mark.LoginMarkMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
@@ -65,7 +67,12 @@ TEMPLATES = [
     {
         "BACKEND": "django.template.backends.django.DjangoTemplates",
         "APP_DIRS": True,
-        "OPTIONS": {"context_processors": ["django.template.context_processors.request"]},
+        "OPTIONS": {
+            "context_processors": [
+                "django.template.context_processors.request",
+                "web.login_mark.context",
+            ]
+        },
     }
 ]
 
@@ -86,6 +93,9 @@ LANGUAGE_CODE = "ko-kr"
 
 # 메일은 키트 가드를 거친다.
 EMAIL_BACKEND = "sandcorp_kit.core.mail.GuardedBackend"
+
+# 낡은 CSRF 값(다른 탭에서 로그아웃·다시 로그인)은 영어 기본 화면 대신 앱 화면으로.
+CSRF_FAILURE_VIEW = "web.views.csrf_failed"
 
 # ── 사람 로그인: sandcorp-auth(OIDC) ─────────────────────────────────────────
 LOGIN_URL = "/kit/auth/social/sandcorp/start/"

@@ -87,7 +87,7 @@ def test_detail_shows_fields_orders_cases_and_handoffs(two_tenants: tuple[Seat, 
     assert ">보류</span>" in body
     assert f'href="{a.url("handoffs/")}?h={handoff.pk}#h-{handoff.pk}"' in body
     assert ">안 넘김</span>" in body
-    assert 'method="post"' not in body
+    assert 'method="post"' not in body.split("<main", 1)[1]  # 틀의 로그아웃 폼은 본문 밖이다
 
 
 def test_empty_subsections_say_so(two_tenants: tuple[Seat, Seat]) -> None:
