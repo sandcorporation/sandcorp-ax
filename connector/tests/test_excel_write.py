@@ -315,6 +315,58 @@ def test_fake_helper_writes_xlsx_and_is_off_in_production(
             call_command("fake_helper", "alpha", str(tmp_path / "helper.json"), "--once")
 
 
+def test_fake_helper_writes_leading_sign_text_as_text(
+    two_tenants: tuple[Seat, Seat], tmp_path: Path
+) -> None:
+    a, _ = two_tenants
+    text = "=1+1"
+    a.user.first_name = text  # 「받은 사람」
+    a.user.save(update_fields=["first_name"])
+    _confirmed(a)
+    columns = {"by": "B", "note": "C", "source": "D", "item_raw": "E", "customer_name": "F"}
+    with with_tenant(a.tenant):
+        job = Job.objects.get()
+        for line in job.payload["lines"]:
+            assert line["cells"]["by"] == text
+            line["cells"] |= dict.fromkeys(columns, text)
+        job.save(update_fields=["payload"])
+        first = job.payload["lines"][0]["id"]
+    book = Workbook()
+    ws = book.active
+    assert ws is not None
+    ws.title = "주문장부"
+    ws.append(["id", "받은 사람", "비고", "원문", "품목 원문", "거래처"])
+    book.save(tmp_path / "orders.xlsx")
+    spec = {"tab": "주문장부", "id_col": "A", "columns": columns, "fill_ids": True}
+    conf = {"workbook": str(tmp_path / "orders.xlsx"), "sheets": {"orders": spec}}
+    (tmp_path / "helper.json").write_text(json.dumps(conf, ensure_ascii=False))
+    call_command("import_sheet_maps", "alpha", str(tmp_path / "helper.json"))
+
+    def written() -> dict[str, list[tuple[str, Any]]]:
+        ws = load_workbook(tmp_path / "orders.xlsx")["주문장부"]
+        return {
+            str(ws.cell(n, 1).value): [
+                (ws.cell(n, c).data_type, ws.cell(n, c).value) for c in range(2, 7)
+            ]
+            for n in (2, 3)
+        }
+
+    with use_clock(FixedClock(T0 + timedelta(minutes=1))):
+        call_command("fake_helper", "alpha", str(tmp_path / "helper.json"), "--once")
+    assert list(written().values()) == [[("s", text)] * 5] * 2
+    assert _write(a).status == "done"
+
+    with use_clock(FixedClock(T0 + timedelta(minutes=2))):  # 있는 줄 고쳐 쓰기
+        line = {"id": first, "update_only": True, "cells": {"note": "=2+2"}}
+        with with_tenant(a.tenant):
+            again = jobs.create(Job.Kind.WRITE, {"sheet": "orders", "lines": [line]})
+        call_command("fake_helper", "alpha", str(tmp_path / "helper.json"), "--once")
+    assert written()[first][:3] == [("s", text), ("s", "=2+2"), ("s", text)]
+    with with_tenant(a.tenant):
+        again.refresh_from_db()
+    assert again.status == "done" and again.result["lines"][first]["match"]
+
+
 def test_open_writes_stay_reachable_past_recent_decisions(two_tenants: tuple[Seat, Seat]) -> None:
     """실패한 쓰기는 최근 결정 20건 밖으로 밀려도 따로 모여 두 단추를 쓸 수 있다."""
     a, _ = two_tenants
