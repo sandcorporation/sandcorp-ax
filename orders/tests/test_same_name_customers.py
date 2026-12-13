@@ -1,5 +1,5 @@
-"""동명 거래처 표시 규칙 하나(#404): 구분 값은 동명 구분 역할의 칸, 역할이 없으면 동명일 때만
-주소."""
+"""동명 거래처 표시 규칙 하나(#404·#304): 구분 값은 동명 구분 역할의 칸, 역할이 없으면
+동명일 때만 주소."""
 
 from typing import Any
 
@@ -51,6 +51,19 @@ def test_the_choose_reason_names_what_tells_them_apart() -> None:
     assert P.resolve_customer(_ref(same), "김영수").warn == "후보끼리 주소가 같음 — 전화번호로 구분"
     bare = [c | {"address": ""} for c in CUSTOMERS]
     assert P.resolve_customer(_ref(bare), "김영수").reason.endswith("— 전화로 고르세요")
+
+
+def test_ledger_rows_tell_same_names_apart_and_keep_other_names_bare() -> None:
+    ref = _ref()
+    rows = [
+        P.Row(id=c, received_at="2026-04-14", customer_code=c, customer_name=n, qty=1)
+        for c, n in (("A2", "김영수"), ("B1", "박말순"))
+    ]
+    assert [P.row_customer_label(ref, r) for r in rows] == [
+        "김영수 · 청계면 2길 · 010-0000-0002",
+        "박말순",
+    ]
+    assert "김영수 · 청계면 2길 · 010-0000-0002 · " in P.row_summary(ref, rows[0])
 
 
 def test_the_address_does_not_change_which_customers_the_ai_is_offered() -> None:

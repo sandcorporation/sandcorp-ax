@@ -351,6 +351,11 @@ def customer_label(ref: Reference, c: Customer | None) -> str:
     return " · ".join(filter(None, (c.name, ref.twin(c), c.phone))) if c else ""
 
 
+def short_customer_label(ref: Reference, c: Customer) -> str:
+    """이름만으로 가려지면 이름, 동명이면 `customer_label`."""
+    return customer_label(ref, c) if ref.shares_name(c) else c.name
+
+
 def product_label(p: Product | None) -> str:
     return f"{p.code} {p.name} {p.spec}/{p.unit}" if p else ""
 
@@ -1143,7 +1148,7 @@ def sheet_rows(ref: Reference, lines: Iterable[SheetLine]) -> list[Row]:
 def row_customer_label(ref: Reference, row: Row) -> str:
     c = ref.customer(row.customer_code)
     if c:
-        return c.name
+        return short_customer_label(ref, c)
     return f"{row.customer_name} (거래처 미확정)" if row.customer_cands else row.customer_name
 
 
