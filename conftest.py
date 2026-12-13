@@ -351,6 +351,7 @@ def recorded_drafts(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequ
     mine = recorded["by_test"].get(request.module.__name__, {})
 
     def drafts(self: OrderFlow, text: str, today: str) -> list[tuple[str, dict[str, Any]]]:
+        text = text.replace("\r\n", "\n")  # 화면의 입력칸은 CRLF 로 보낸다
         entry = mine.get(text) or recorded["drafts"].get(text)
         assert entry, f"녹화한 초안이 없는 글: {text!r}"
         by = date.fromisoformat(today) - date.fromisoformat(entry["day"])
