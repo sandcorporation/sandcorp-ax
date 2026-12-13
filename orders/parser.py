@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import date, timedelta
 from functools import cached_property, lru_cache
 from typing import Any, Literal, TypedDict
@@ -280,6 +280,16 @@ class Consult:
 
 
 @dataclass
+class Ask:
+    """줄로 담을 수 없어 사람이 골라야 확인되는 것. 답 전까지 `validate` 가 막는다."""
+
+    kind: str
+    words: list[str]  # 글에 적힌 말 — 화면과 Slack 에 그대로
+    options: list[str]
+    answer: str = ""  # 배송일 물음은 `delivery_date` 가 답이다
+
+
+@dataclass
 class Draft:
     original: str
     text: str
@@ -308,6 +318,7 @@ class Draft:
     source: str = "카톡"
     more: bool = False
     unit_memory: dict[str, UnitMemo] = field(default_factory=dict)
+    asks: list[Ask] | None = None  # None = 물음을 셈하기 전의 초안
 
     @property
     def date_guessed(self) -> bool:
@@ -1974,6 +1985,20 @@ def apply_memory(ref: Reference, draft: Draft) -> Draft:
 # ── 초안 ─────────────────────────────────────────────────────────────────────────────────
 
 
+@dataclass(frozen=True)
+class Reading:
+    lines: list[Line]
+    date: str
+    date_flag: str
+    asks: list[Ask]
+
+
+def read(ref: Reference, text: str, day: str) -> Reading:
+    """주문 글의 줄·배송일·물음. 새 해석·종류 바꾸기·옛 초안 열기가 같이 쓴다."""
+    delivery, flag = delivery_from(text, day)
+    return Reading(build_lines(ref, text), delivery, flag, [])
+
+
 def parse(
     ref: Reference,
     text: str,
@@ -2029,8 +2054,9 @@ def parse(
         draft.warnings.append("사진은 해석하지 않음 — 원본을 붙여 두고 직접 입력")
 
     if kind == "order":
-        draft.lines = build_lines(ref, body_text)
-        draft.delivery_date, draft.date_flag = delivery_from(body_text, day)
+        got = read(ref, body_text, day)
+        draft.lines, draft.asks = got.lines, got.asks
+        draft.delivery_date, draft.date_flag = got.date, got.date_flag
         names = _party_names(ref, who, body_text, draft.customer.code)
         buyer = ref.customer(draft.customer.code)
         draft.note = order_note(ref, body_text, names, _phones(buyer.phone) if buyer else set())
@@ -2086,12 +2112,23 @@ def set_kind(ref: Reference, draft: Draft, kind: Kind, ledger: Sequence[Row]) ->
     draft.kind = kind
     if kind in ("order", "change") and not draft.lines:
         draft.lines = [Line()]
-    if kind == "order" and not draft.delivery_date:
-        draft.delivery_date, draft.date_flag = delivery_from(draft.text, draft.date)
+    if kind == "order" and (draft.asks is None or not draft.delivery_date):
+        got = read(ref, draft.text, draft.date)
+        if draft.asks is None:
+            draft.asks = got.asks
+        if not draft.delivery_date:
+            draft.delivery_date, draft.date_flag = got.date, got.date_flag
     return refresh_links(ref, draft, ledger)
 
 
 # ── 확인 전 검사 ─────────────────────────────────────────────────────────────────────────
+
+
+_ASK_MSG = {
+    "date": "배송일({})",
+    "places": "수량({} 곳마다인지)",
+    "split": "손님마다 빈 줄로 띄우세요",
+}
 
 
 def validate(ref: Reference, draft: Draft, ledger: Sequence[Row] | None = None) -> list[Missing]:
@@ -2113,6 +2150,10 @@ def validate(ref: Reference, draft: Draft, ledger: Sequence[Row] | None = None) 
                 miss.append({"field": f"line{i}.unit", "msg": f"{i + 1}줄 단위({issue})"})
         if not draft.delivery_date:
             miss.append({"field": "deliveryDate", "msg": "배송일"})
+        for ask in draft.asks or ():
+            if not (ask.answer or (ask.kind == "date" and draft.delivery_date)):
+                msg = _ASK_MSG[ask.kind].format("·".join(ask.words))
+                miss.append({"field": f"ask.{ask.kind}", "msg": msg})
         if ledger is not None:
             for dup in find_duplicates(ref, draft, ledger):
                 ok = draft.lines[dup.line].dup_ok
@@ -2409,13 +2450,21 @@ def draft_to_dict(draft: Draft) -> dict[str, Any]:
     return data
 
 
+def _known[T](cls: type[T], data: Mapping[str, Any]) -> T:
+    """모르는 칸은 버린다 — 뒤 판이 저장한 초안도 열린다."""
+    names = {f.name for f in fields(cls)}  # type: ignore[arg-type]
+    return cls(**{k: v for k, v in data.items() if k in names})
+
+
 def draft_from_dict(data: Mapping[str, Any]) -> Draft:
     d = dict(data)
-    d["customer"] = CustomerPick(**d["customer"])
-    d["lines"] = [Line(**x) for x in d.get("lines", [])]
-    d["past_orders"] = [PastOrder(**x) for x in d.get("past_orders", [])]
-    d["links"] = [Link(**x) for x in d.get("links", [])]
-    d["consult"] = Consult(**d.get("consult", {}))
-    d["handoffs"] = [Handoff(**x) for x in d.get("handoffs", [])]
-    d["unit_memory"] = {k: UnitMemo(**v) for k, v in d.get("unit_memory", {}).items()}
-    return Draft(**d)
+    d["customer"] = _known(CustomerPick, d["customer"])
+    d["lines"] = [_known(Line, x) for x in d.get("lines", [])]
+    d["past_orders"] = [_known(PastOrder, x) for x in d.get("past_orders", [])]
+    d["links"] = [_known(Link, x) for x in d.get("links", [])]
+    d["consult"] = _known(Consult, d.get("consult", {}))
+    d["handoffs"] = [_known(Handoff, x) for x in d.get("handoffs", [])]
+    d["unit_memory"] = {k: _known(UnitMemo, v) for k, v in d.get("unit_memory", {}).items()}
+    if d.get("asks") is not None:
+        d["asks"] = [_known(Ask, x) for x in d["asks"]]
+    return _known(Draft, d)

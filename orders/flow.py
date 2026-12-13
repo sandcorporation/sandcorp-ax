@@ -83,6 +83,7 @@ def edits(post: QueryDict) -> services.Edits:
         dup_ok={at[i]: post.getlist(f"dup-{i}") for i in range(count)},
         lines_posted=count > 0,
         dropped=tuple(at[i] for i in range(count) if post.get(f"drop-{i}")),
+        answers={k.removeprefix("ask-"): str(post[k]) for k in post if k.startswith("ask-")},
     )
 
 
@@ -393,6 +394,9 @@ class OrderFlow(flows.Flow):
             }
         )
         form.setlist("link", list(draft.selected_links))
+        for ask in draft.asks or ():
+            if ask.answer:
+                form[f"ask-{ask.kind}"] = ask.answer
         for i, line in enumerate(draft.lines):
             form[f"code-{i}"] = line.code or ""
             form[f"qty-{i}"] = "" if line.qty is None else qty_text(line.qty)
@@ -448,7 +452,11 @@ class OrderFlow(flows.Flow):
             [line.get(k) for k in ("code", "qty", "unit", "dup_ok")]
             for line in draft.get("lines", [])
         ]
-        return [draft.get("kind"), lines, draft.get("delivery_date"), draft.get("note")]
+        shape = [draft.get("kind"), lines, draft.get("delivery_date"), draft.get("note")]
+        # 물음이 있을 때만 더한다 — 늘 더하면 배포 때 열려 있던 카드가 모두 「바뀌었음」이 된다
+        if asked := [[a.get("kind"), a.get("answer")] for a in draft.get("asks") or ()]:
+            shape.append(asked)
+        return shape
 
     def customer_code(self, draft: Mapping[str, Any]) -> str:
         picked = draft.get("customer") or {}

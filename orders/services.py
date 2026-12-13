@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -195,6 +196,7 @@ class Edits:
     dup_ok: dict[int, list[str]]
     lines_posted: bool = True  # 줄 칸을 보냈나(뺀 줄 빼고 남은 것이 `lines`)
     dropped: tuple[int, ...] = ()  # 「줄 빼기」를 고른 줄 번호
+    answers: Mapping[str, str] = field(default_factory=dict)  # 물음 종류 → 고른 답
 
 
 def current_draft(
@@ -206,6 +208,9 @@ def current_draft(
     ref = ref or reference.current()
     rows = draft_ledger() if rows is None else rows
     draft = parser.draft_from_dict(message.draft)
+    if draft.asks is None and draft.kind == "order":
+        # 물음만 셈한다. 줄은 사람이 고쳤을 수 있어 다시 읽지 않는다
+        draft.asks = parser.read(ref, draft.text, draft.date).asks
     if draft.ref_past:
         draft.past_orders = parser.past_orders(ref, draft, rows)
     return parser.refresh_links(ref, draft, rows)
@@ -237,6 +242,9 @@ def apply_edits(draft: parser.Draft, edits: Edits) -> parser.Draft:
         draft.date_flag = ""
     draft.delivery_date = edits.delivery_date
     draft.note = edits.note
+    for ask in draft.asks or ():  # 답 칸이 없는 폼은 저장한 답을 지우지 않는다
+        if (answer := edits.answers.get(ask.kind, "")) in ask.options:
+            ask.answer = answer
     parser.keep_dropped(draft, dropped)
     draft.selected_links = [x for x in edits.selected_links if x in linkable]
     return draft
