@@ -405,6 +405,17 @@ def short_customer_label(ref: Reference, c: Customer) -> str:
     return customer_label(ref, c) if ref.shares_name(c) else c.name
 
 
+def _apart(ref: Reference, c: Customer | None) -> str:
+    """배차표에서 이름 뒤에 붙이는 동명 구분 — 확인 화면의 `short_customer_label` 그대로,
+    그 표시까지 같은 거래처가 있으면 코드를 더한다. 이름이 하나뿐이면 빈 글."""
+    if c is None or not ref.shares_name(c):
+        return ""
+    label = short_customer_label(ref, c)
+    if any(o.code != c.code and customer_label(ref, o) == label for o in ref.customers):
+        label = f"{label} · {c.code}"
+    return label.removeprefix(c.name)
+
+
 def product_label(p: Product | None) -> str:
     return f"{p.code} {p.name} {p.spec}/{p.unit}" if p else ""
 
@@ -1359,19 +1370,68 @@ def order_note(
     return " / ".join(filter(None, [extract_note("\n".join(used)), *rest, *asked]))
 
 
-def keep_dropped(draft: Draft, dropped: Sequence[Line]) -> None:
+def keep_dropped(draft: Draft, dropped: Sequence[Line], ref: Reference | None = None) -> None:
     """사람이 뺀 줄의 원문은 「뺀 줄: …」로 비고 끝에 싣는다 — 어떤 꼴이든 잃지 않는다(#374).
 
     글 줄의 다른 품목이 남으면 뺀 조각만 적는다(줄 전체는 남는 줄의 「받은 품목 글」에 있다).
     """
     kept = {line.line_text for line in draft.lines}
     texts = dict.fromkeys(
-        line.raw if line.line_text in kept else line.line_text or line.raw for line in dropped
+        _without_kept(ref, draft, line) if line.line_text in kept else line.line_text or line.raw
+        for line in dropped
     )
     for text in filter(None, texts):
         moved = f"뺀 줄: {text}"
         if f" / {moved} / " not in f" / {draft.note} / ":
             draft.note = " / ".join(filter(None, [draft.note, moved]))
+
+
+def _without_kept(ref: Reference | None, draft: Draft, dropped: Line) -> str:
+    """뺀 품목과 남는 품목이 한 조각이면 남는 품목의 「이름 수량」만 잘라 낸 나머지(#423).
+
+    남는 품목마다 그 자리가 꼭 하나로 짚이지 않거나, 수량 바로 뒤에 조사·말이 붙어 있으면
+    어느 품목의 말인지 몰라 조각 전체를 돌려준다.
+    """
+    raw = dropped.raw
+    mates = [x for x in draft.lines if (x.raw, x.line_text) == (raw, dropped.line_text)]
+    if ref is None or not mates:
+        return raw
+    buyer = ref.customer(draft.customer.code)
+    own = {buyer.name, buyer.base, buyer.contact} if buyer else set()
+    names = {a.word for a in ref.aliases}
+    qtys = find_qtys(raw, ref)
+    cuts: list[tuple[int, int]] = []
+    for line in mates:
+        # 사람이 코드를 고쳤을 수 있어 원문 낱말의 이름으로 짚는다 — 수량이 같은 품목을 가린다
+        item = norm(line.item)
+        mine = max((n for n in names if item.endswith(n)), key=len, default="")
+        found = []
+        for q in qtys:
+            if (q.value, q.unit) != (line.qty_raw, line.unit_raw):
+                continue
+            words = list(re.finditer(r"\S+", raw[: q.index]))
+            for i, word in enumerate(words):  # 가장 긴 품목 이름부터
+                if (name := norm(raw[word.start() : q.index])) in names:
+                    # 조각 앞머리의 거래처 이름은 그 줄의 거래처 칸에 있다
+                    lead = all(w[0] in own for w in words[:i])
+                    if name == mine:
+                        found.append((0 if lead else word.start(), q.end))
+                    break
+        if len(found) != 1 or raw[found[0][1] :][:1].strip():
+            return raw
+        cuts += found
+    left, done = [], 0
+    for start, end in sorted(cuts):
+        if start < done:
+            return raw
+        left.append(raw[done:start].strip())
+        done = end
+    left.append(raw[done:].strip())
+    rest = list(filter(None, left))
+    # 남은 글을 이어 붙이지 않는다 — 원문 한 덩이일 때만 뺀 품목의 글로 본다
+    if len(rest) == 1 and dropped.item and dropped.item in rest[0]:
+        return rest[0]
+    return raw
 
 
 DATE_GUESSED = "날짜 말이 없어 다음날로 채움"
@@ -3643,6 +3703,7 @@ class DispatchRow(TypedDict):
     seq: str
     customer: str
     twin: str  # 동명 구분 값
+    apart: str  # 동명일 때만: 이름 뒤에 붙이는 「 · 구분 값 · 전화」
     phone: str
     item: str
     qty: str
@@ -3667,6 +3728,7 @@ def dispatch_rows(ref: Reference, ledger: Sequence[Row], day: str) -> list[Dispa
                 "seq": r.seq or "",
                 "customer": c.name if c else r.customer_name,
                 "twin": ref.twin(c),
+                "apart": _apart(ref, c),
                 "phone": c.phone if c else "",
                 "item": row_item_label(ref, r),
                 "qty": f"{_n(r.qty)}{r.unit or ''}",

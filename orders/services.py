@@ -251,7 +251,7 @@ def apply_edits(draft: parser.Draft, edits: Edits) -> parser.Draft:
     for ask in draft.asks or ():  # 답 칸이 없는 폼은 저장한 답을 지우지 않는다
         if (answer := edits.answers.get(ask.kind, "")) in ask.options:
             ask.answer = answer
-    parser.keep_dropped(draft, dropped)
+    parser.keep_dropped(draft, dropped, ref)
     draft.selected_links = [x for x in edits.selected_links if x in linkable]
     return draft
 

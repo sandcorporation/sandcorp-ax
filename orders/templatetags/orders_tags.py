@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import date
 
 from django import template
+from django.utils.html import format_html
 
 from orders import parser
 from proposals.transitions import STOP_LABELS
@@ -19,6 +20,15 @@ def customer_label(ref: parser.Reference, code: str | None) -> str:
 def customer_line(c: parser.Customer, ref: parser.Reference) -> str:
     """거래처를 이미 손에 든 목록용(코드로 다시 찾지 않는다)."""
     return parser.customer_label(ref, c)
+
+
+@register.filter
+def unbroken(text: str, word: str) -> str:
+    """글 안의 `word`(전화번호)가 좁은 칸에서 붙임표마다 꺾이지 않게 감싼다."""
+    head, found, tail = text.partition(word) if word else (text, "", "")
+    if not found:
+        return text
+    return format_html('{}<span style="white-space: nowrap">{}</span>{}', head, word, tail)
 
 
 @register.filter
