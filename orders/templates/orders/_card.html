@@ -15,6 +15,14 @@
 </div>{% endif %}
 </div>
 
+{% with ask=d.split_ask %}{% if ask %}
+<fieldset class="ax-box" data-kinds="order"{% if d.kind != "order" %} hidden disabled{% endif %}{% if "ask.split" in card.missing %} aria-invalid="true"{% endif %}>
+<legend class="sc-field-label">손님 확인 · {{ ask.words|join:", " }}</legend>
+{% if not ask.answer %}<p class="sc-tone-warning">손님마다 빈 줄로 띄우세요</p>{% endif %}
+<label class="ax-opt" for="{{ m.id }}-ask-split"><input type="radio" id="{{ m.id }}-ask-split" name="ask-split" value="one"{% if ask.answer == "one" %} checked{% endif %}><span style="min-width: 0"><span class="ax-opt-l">한 손님 주문</span></span></label>
+</fieldset>
+{% endif %}{% endwith %}
+
 {% if card.extra.customer and d.kind == "order" %}{% elif card.extra.customer_options %}{% with opts=card.extra.customer_options %}
 <fieldset class="ax-box"{% if "customer" in card.missing %} aria-invalid="true"{% endif %}{% if d.customer.reason %} aria-describedby="{{ m.id }}-customer-why"{% endif %}>
 <legend class="sc-field-label">거래처 후보 · {{ opts|length }}건</legend>
