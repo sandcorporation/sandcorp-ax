@@ -1,6 +1,7 @@
 {% extends "web/app.html" %}
 {% load ax intake_tags %}
 {% block main %}
+<div hidden data-queue="{{ flow_def.key }}" data-open="{% for g in groups %}{% for r in g.rows %}{{ r.card.message.id }} {% endfor %}{% endfor %}"></div>
 <div class="sc-page-head ax-head"><h1 class="sc-page-head-title">확인할 건</h1><dl class="ax-stats ax-head-stats" role="group" aria-label="현황"><div class="ax-stat"><dt class="ax-stat-label">남음</dt><dd class="ax-stat-value">{{ pending }}</dd></div><div class="ax-stat{% if held %} ax-stat--warn{% endif %}"><dt class="ax-stat-label">보류</dt><dd class="ax-stat-value">{{ held }}</dd></div><div class="ax-stat"><dt class="ax-stat-label">건당</dt><dd class="ax-stat-value">{{ median|seconds }}</dd></div></dl></div>
 {% if notice %}<div role="alert" tabindex="-1" autofocus class="sc-alert sc-alert--error ax-alert">{% include "web/_icon.html" with name="warn" %}<span>{{ notice }}</span></div>{% endif %}
 {% if flow.enabled %}<form method="post" autocomplete="off" action="{{ inbox_url }}" class="sc-panel ax-paste" aria-labelledby="paste-l">
@@ -46,7 +47,8 @@
 {% endfor %}
 </nav>
 
-<section class="sc-panel ax-detail" aria-labelledby="dt-h">
+{# 고치던 값(ax.js, 이슈 422): 건·본 판이 같을 때만 되살리고, 거절된 화면의 값은 저장 안 한 값이다. #}
+<section class="sc-panel ax-detail" aria-labelledby="dt-h"{% if current %} data-keep="{{ m.id }}" data-seen="{{ version }}|{{ m.state }}" data-customer="{{ m.customer_code }}"{% if card.errors or card.dups or cf.posted %} data-unsaved{% endif %}{% endif %}>
 {% if dropped_view %}
 <div class="sc-panel-section ax-dt-head">
 <h2 id="dt-h" class="ax-dt-title" tabindex="-1"><span class="ax-muted" style="font-size: 0.8125rem; font-weight: 500; margin-right: 6px"><span class="ax-mono">{{ dropped_view.no }}</span>번</span> {{ dropped_view.name }}</h2>
@@ -69,6 +71,8 @@
 </div>
 <div class="sc-panel-section ax-dt-body">
 {% include "intake/_mail_head.html" %}
+<div hidden role="status" data-keep-note="kept" class="sc-alert ax-alert ax-alert--warning">{% include "web/_icon.html" with name="warn" %}<span>저장하지 않은 값</span></div>
+<div hidden role="status" data-keep-note="lost" class="sc-alert ax-alert ax-alert--warning">{% include "web/_icon.html" with name="warn" %}<span>그 사이 바뀌어 고치던 값을 되살리지 않았습니다</span></div>
 {% if alerts %}<ul aria-label="경고" class="ax-alerts">
 {% for a in alerts %}<li class="sc-alert ax-alert {% if a.tone == 'danger' %}sc-alert--error{% elif a.tone == 'warning' %}ax-alert--warning{% endif %}">{% include "web/_icon.html" with name="warn" %}<span><strong>{{ a.title }}</strong> {{ a.body }}</span></li>{% endfor %}
 </ul>{% endif %}

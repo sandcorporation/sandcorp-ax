@@ -1,18 +1,20 @@
 """동명 거래처 표시 규칙 하나(#404·#302·#304): 구분 값은 동명 구분 역할의 칸, 역할이 없으면
 동명일 때만 주소. 정해지기 전 제목은 이름만."""
 
-from datetime import timedelta
+from datetime import date, timedelta
 from typing import Any
 
+import pytest
 from sandcorp_kit.core.clock import FixedClock, now, use_clock
 from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat
 from connector.models import Job
+from connector.testing import bind_all
 from intake import flows, retention
 from intake import services as intake_services
-from intake.models import Handoff, LedgerEntry, Message, Paste, PrintMark
-from orders import ai
+from intake.models import Handoff, LedgerEntry, Message, Paste, PrintMark, Printout
+from orders import ai, dispatch, reference
 from orders import parser as P
 from orders.flow import OrderFlow
 from orders.models import Customer, OrderLine
@@ -161,3 +163,85 @@ def test_stored_text_has_the_name_only_and_the_screens_still_tell_them_apart(
         )
     assert len(done) == 2 and all("김영수" in str(lines) for lines in done)
     assert "청계면" not in kept and "010-0000-1012" not in kept
+
+
+def _board_row(code: str, name: str) -> P.Row:
+    return P.Row(
+        id=code,
+        received_at="2026-04-14",
+        customer_code=code,
+        customer_name=name,
+        qty=1,
+        delivery_date="2026-04-15",
+    )
+
+
+@pytest.mark.parametrize(
+    ("change", "apart"),
+    [
+        ({}, [" · 가람면 1길 · 010-0000-0001", " · 청계면 2길 · 010-0000-0002"]),
+        # 전화가 같거나 비면 확인 화면처럼 주소가 가른다
+        (
+            {"phone": "010-0000-0009"},
+            [" · 가람면 1길 · 010-0000-0009", " · 청계면 2길 · 010-0000-0009"],
+        ),
+        ({"phone": ""}, [" · 가람면 1길", " · 청계면 2길"]),
+        # 확인 화면 표시가 똑같아지면 거래처 코드
+        ({"phone": "", "address": ""}, [" · A1", " · A2"]),
+        (
+            {"phone": "010-0000-0009", "address": ""},
+            [" · 010-0000-0009 · A1", " · 010-0000-0009 · A2"],
+        ),
+    ],
+)
+def test_board_rows_tell_same_names_apart(change: dict[str, str], apart: list[str]) -> None:
+    ref = _ref([c | change if c["name"] == "김영수" else c for c in CUSTOMERS])
+    rows = [_board_row(c.code, c.name) for c in ref.customers]
+    got = {x["id"]: x["apart"] for x in P.dispatch_rows(ref, rows, "2026-04-15")}
+    assert got == {"A1": apart[0], "A2": apart[1], "B1": ""}
+
+
+def test_board_and_printout_tell_which_of_two_same_names(two_tenants: tuple[Seat, Seat]) -> None:
+    """둘 중 하나만 그날 실려도 가린다(#424). 이름이 하나뿐인 줄은 전과 같다."""
+    a, _ = two_tenants
+    bind_all(a.tenant, "orders")
+    row = SHEET_ROW | {"delivery_date": "2026-04-15", "seq": "오전"}
+    with with_tenant(a.tenant):
+        reference.replace({"customers": CUSTOMERS, "products": []})
+    _sheet(
+        a,
+        ("XL1", row | {"customer_code": "A2", "customer_name": "김영수"}),
+        ("XL2", row | {"customer_code": "B1", "customer_name": "박말순"}),
+    )
+    told = (
+        '<strong>김영수</strong><span class="ax-apart"><span class="ax-apart-sep"> · </span>'
+        '청계면 2길 · <span style="white-space: nowrap">010-0000-0002</span></span></td>'
+    )
+    day = "dispatch/?day=2026-04-15&round=오전"
+    board = a.client.get(a.url(day)).content.decode()
+    assert told in board
+    assert 'aria-label="김영수 · 청계면 2길 · 010-0000-0002 ' in board
+    assert "<strong>박말순</strong></td>" in board and 'aria-label="박말순 ' in board
+
+    form = {"day": "2026-04-15", "action": "print:오전"}
+    sheet = a.client.post(a.url("dispatch/"), form)["Location"]
+    page = a.client.get(sheet).content.decode()
+    assert (  # 인쇄 모양은 한 줄 그대로
+        "<strong>김영수</strong> · 청계면 2길 · "
+        '<span style="white-space: nowrap">010-0000-0002</span></td>' in page
+    )
+    assert '<strong>박말순</strong><div class="ax-mono">010-0000-0003</div></td>' in page
+
+
+def test_a_printout_saved_before_shows_as_before(two_tenants: tuple[Seat, Seat]) -> None:
+    """지난 출력의 줄에는 `apart` 가 없다 — 저장한 구분 값과 전화를 그대로 그린다."""
+    a, _ = two_tenants
+    old = {"customer": "김영수", "twin": "청계면 2길", "phone": "010-0000-0002"}
+    with with_tenant(a.tenant):
+        p = Printout.objects.create(
+            flow=dispatch.FLOW, day=date(2026, 4, 15), group="오전", at=T0, rows=[old]
+        )
+    page = a.client.get(a.url(f"dispatch/{p.pk}/")).content.decode()
+    assert (
+        '<strong>김영수</strong> · 청계면 2길<div class="ax-mono">010-0000-0002</div></td>' in page
+    )

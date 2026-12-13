@@ -331,7 +331,8 @@ def test_배차표는_배송일별_취소_제외_단가_칸_없음() -> None:
     rows = P.dispatch_rows(ref(), st.ledger, "2026-04-15")
     assert len(rows) == 1
     assert [k for k in rows[0] if k != "id"] == [
-        "date", "driver", "seq", "customer", "twin", "phone", "item", "qty", "note", "alert",
+        "date", "driver", "seq", "customer", "twin", "apart",
+        "phone", "item", "qty", "note", "alert",
         "cancelled", "duplicated",
     ]  # fmt: skip
     assert rows[0]["twin"] == "솔내읍"
