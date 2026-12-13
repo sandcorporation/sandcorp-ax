@@ -104,6 +104,8 @@ _OIDC_ISSUER = env.text("OIDC_ISSUER")
 _OIDC_CLIENT_ID = env.text("OIDC_CLIENT_ID")
 _OIDC_CLIENT_SECRET = env.text("OIDC_CLIENT_SECRET")
 # 발급자·ID·비밀 중 하나라도 비면 로그인 수단이 없다. `redirect_uri` 가 비면 요청 주소로 만든다.
+# 로그아웃 뒤 돌아올 주소를 적으면 로그아웃이 인증 서버의 세션도 끝낸다. 비면 앱 세션만 지운다.
+_OIDC_POST_LOGOUT = env.text("OIDC_POST_LOGOUT_REDIRECT_URI")
 _LOGIN_PROVIDERS = (
     {
         "sandcorp": {
@@ -114,6 +116,7 @@ _LOGIN_PROVIDERS = (
             "redirect_uri": env.text("OIDC_REDIRECT_URI"),
             "scope": LOGIN_SCOPE,
             "id_token_alg": env.text("OIDC_ID_TOKEN_ALG", default="EdDSA"),
+            **({"post_logout_redirect_uri": _OIDC_POST_LOGOUT} if _OIDC_POST_LOGOUT else {}),
         }
     }
     if _OIDC_ISSUER and _OIDC_CLIENT_ID and _OIDC_CLIENT_SECRET

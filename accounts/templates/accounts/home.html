@@ -14,7 +14,6 @@
 <div class="ax-wordmark ax-wordmark--ink" aria-hidden="true"><span class="ax-wordmark-mark"></span>AX</div>
 <h1 id="home-h" class="ax-home-title">로그인</h1>
 <a class="sc-btn" href="{{ login_url }}">로그인</a>
-{% if auth_home %}<p class="ax-home-text">다른 계정으로 로그인하려면 <a class="ax-link" href="{{ auth_home }}">인증 서버</a>에서도 로그아웃하세요.</p>{% endif %}
 {% elif not tenants and not invites and not operator %}
 <h1 id="home-h" class="ax-home-title">이 계정은 아직 어느 회사에도 초대되지 않았습니다</h1>
 <p class="ax-home-text"><span class="ax-home-mail">{{ request.user.email }}</span> 으로 들어왔습니다. 받은 초대 메일의 주소로 로그인하거나, 회사 관리자에게 초대를 요청하세요.</p>

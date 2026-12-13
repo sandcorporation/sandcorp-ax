@@ -45,13 +45,17 @@ def member_page[**P](scope: str) -> Callable[[View[P]], View[P]]:
 
 
 def member_api[**P](scope: str) -> Callable[[View[P]], View[P]]:
-    """직원 API: 로그인 없으면 401, 스코프가 없으면 403(키트 오류 형식)."""
+    """직원 API: 로그인 없으면 401, 스코프가 없으면 403(키트 오류 형식).
+
+    답에는 주문 글이 든다 — 브라우저에 남기지 않는다(로그아웃 뒤 뒤로 가기)."""
 
     def decorate(view: View[P]) -> View[P]:
         @wraps(view)
         def guarded(request: HttpRequest, /, *args: P.args, **kwargs: P.kwargs) -> HttpResponse:
             require(current_principal(request), scope)
-            return view(request, *args, **kwargs)
+            response = view(request, *args, **kwargs)
+            response["Cache-Control"] = "no-store"
+            return response
 
         return guarded
 

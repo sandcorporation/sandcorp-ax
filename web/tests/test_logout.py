@@ -6,15 +6,23 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
+from urllib.parse import parse_qsl, urlsplit
 
 import pytest
+from django.conf import settings
 from django.contrib.auth.models import User
 from django.template import loader
 from django.test import Client, override_settings
+from sandcorp_kit.audit.models import AuditEvent
+from sandcorp_kit.auth.discovery import clear_discovery_cache
+from sandcorp_kit.auth.models import ExternalIdentity
 from sandcorp_kit.auth.outbound import use_network
 from sandcorp_kit.auth.testing import FakeOidcIssuer
+from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.core.models import Tenant
 
@@ -27,10 +35,11 @@ from orders.tests.test_customers import PHONED, _card, _confirm, _fresh, _load, 
 PAGE = {"Accept": "text/html,application/xhtml+xml"}
 FORM = re.compile(r'<form [^>]*action="/logout/"[^>]*>.*?</form>', re.S)
 TOKEN = re.compile(r'name="csrfmiddlewaretoken" value="([^"]+)"')
-AUTH_HOME = 'href="https://idp.example.test/"'
 LOGIN_NEEDED = 'data-blocked="unauthenticated"'
 NOT_SAVED = "저장하지 않았습니다"
 COOKIE = "ax_login_mark"
+END_SESSION = "https://idp.example.test/oauth/logout"
+BACK = "https://ax.example.test/"
 MARK = re.compile(r'<script data-mark="([^"]+)"')
 
 
@@ -117,16 +126,6 @@ def test_logout_is_post_only_and_checks_csrf(db: None) -> None:
 
     again = client.post("/logout/", {"csrfmiddlewaretoken": token})  # 두 번 누름·다른 탭
     assert again.status_code == 303 and again["Location"] == "/"
-    assert AUTH_HOME in _page(client, "/")
-
-
-def test_first_screen_points_to_the_auth_server_only_after_logout(db: None) -> None:
-    who = seat("alpha")
-    assert AUTH_HOME not in _page(Client(), "/")  # 처음 온 사람
-    who.client.post("/logout/")
-    first = _page(who.client, "/")
-    assert AUTH_HOME in first and "로그아웃하세요" in first
-    assert _forms(first) == []
 
 
 def test_other_account_button_logs_out_first(db: None) -> None:
@@ -137,7 +136,124 @@ def test_other_account_button_logs_out_first(db: None) -> None:
     (form,) = _forms(_page(client, "/"))
     assert "다른 계정으로 로그인" in form
     client.post("/logout/")
-    assert not _signed_in(client) and AUTH_HOME in _page(client, "/")
+    assert not _signed_in(client) and "로그아웃하세요" not in _page(client, "/")
+
+
+_IDP = FakeOidcIssuer(
+    "https://idp.example.test",
+    "test-client",
+    "test-only-client-secret",
+    id_token_alg="EdDSA",
+)
+
+
+@pytest.fixture
+def idp() -> Iterator[FakeOidcIssuer]:
+    clear_discovery_cache()  # 발견 문서는 프로세스에 10분 남는다
+    _IDP.end_session_endpoint = END_SESSION
+    with use_network(_IDP.network):
+        yield _IDP
+    _IDP.tamper.clear()
+    clear_discovery_cache()
+
+
+def _sign_in(client: Client, idp: FakeOidcIssuer, email: str) -> None:
+    """키트의 시작 → 콜백 길로 로그인한다(발급자만 가짜)."""
+    authorize = client.get("/kit/auth/social/sandcorp/start/?next=/")["Location"]
+    idp.tamper["id_token"] = {"email_verified": True}
+    query = idp.authorize(authorize, sub=f"sub-{email}", email=email, name=email)
+    assert client.get("/kit/auth/social/sandcorp/callback/", query).status_code == 302
+
+
+# ── 인증 서버 로그아웃(#414) ───────────────────────────────────────────────────────
+
+
+@contextmanager
+def _returning_to(address: str) -> Iterator[None]:
+    """제공자 설정에 돌아올 주소를 적은 배포."""
+    kit = settings.SANDCORP_KIT
+    provider = kit["AUTH"]["PROVIDERS"]["sandcorp"] | {"post_logout_redirect_uri": address}
+    auth = kit["AUTH"] | {"PROVIDERS": {"sandcorp": provider}}
+    with override_settings(SANDCORP_KIT=kit | {"AUTH": auth}):
+        yield
+
+
+def _member(email: str = "first@alpha.example.test") -> Tenant:
+    tenant = Tenant.objects.create(slug="alpha", name="alpha 상사")
+    with with_tenant(tenant):
+        members.invite(email, "owner", None)
+    return tenant
+
+
+def _logged_in_through_the_auth_server(idp: FakeOidcIssuer) -> Client:
+    tenant = _member()
+    client = Client()
+    _sign_in(client, idp, "first@alpha.example.test")
+    _join(tenant, "first@alpha.example.test")
+    return client
+
+
+def _log_out(client: Client) -> str:
+    """로그아웃하고 보낸 곳. 어느 갈래든 앱 세션은 지워지고 안내 표시는 남는다."""
+    done = client.post("/logout/")
+    assert done.status_code == 303 and done["Cache-Control"] == "no-store"
+    assert not _signed_in(client) and "kit_auth_id_token" not in client.session
+    assert client.session["ax_logged_out"] is True
+    return str(done["Location"])
+
+
+def _query(address: str) -> dict[str, str]:
+    assert address.startswith(f"{END_SESSION}?")
+    return dict(parse_qsl(urlsplit(address).query))
+
+
+def test_logout_goes_through_the_auth_server_with_the_id_token(
+    idp: FakeOidcIssuer, db: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    with _returning_to(BACK):
+        client = _logged_in_through_the_auth_server(idp)
+        token = client.session["kit_auth_id_token"]
+        caplog.set_level(logging.DEBUG)
+        sent = _query(_log_out(client))
+        first = _page(client, "/")
+
+    assert sent == {
+        "id_token_hint": token,
+        "client_id": "test-client",
+        "post_logout_redirect_uri": BACK,
+    }
+    kept = [r.getMessage() for r in caplog.records]
+    kept.append(str(list(AuditEvent.objects.values())))
+    kept += [first, str(dict(client.session))]
+    assert not [text for text in kept if token in text or END_SESSION in text]
+    assert "로그아웃하세요" not in first and _forms(first) == []
+
+
+def test_a_session_from_before_the_deploy_is_sent_without_a_hint(
+    idp: FakeOidcIssuer, db: None
+) -> None:
+    """ID 토큰이 없는 세션 — 인증 서버가 확인 화면을 띄운다."""
+    who = seat("alpha")
+    ExternalIdentity.objects.create(
+        user=who.user, provider="sandcorp", provider_sub="s", issuer=idp.issuer, linked_at=now()
+    )
+    with _returning_to(BACK):
+        sent = _query(_log_out(who.client))
+    assert sent == {"client_id": "test-client", "post_logout_redirect_uri": BACK}
+
+
+@pytest.mark.parametrize("branch", ["no-endpoint", "discovery-fails", "not-configured"])
+def test_logout_ends_the_app_session_when_there_is_nowhere_to_go(
+    idp: FakeOidcIssuer, db: None, branch: str
+) -> None:
+    with _returning_to(BACK) if branch != "not-configured" else nullcontext():
+        client = _logged_in_through_the_auth_server(idp)
+        clear_discovery_cache()
+        if branch == "no-endpoint":
+            idp.end_session_endpoint = None
+        elif branch == "discovery-fails":
+            idp.tamper["network_down"] = True
+        assert _log_out(client) == "/"
 
 
 # ── 다른 탭 ─────────────────────────────────────────────────────────────────────────
@@ -176,31 +292,9 @@ def test_operator_screens_do_not_slip_back_in_through_the_auth_server(db: None) 
         ops.post("/ops/tenants/", {"name": "새 고객", "slug": "new", "admin_email": ""}),
         ops.post("/invites/1/accept/"),
     ):
-        assert response.status_code == 401 and LOGIN_NEEDED in response.content.decode()
+        assert response.status_code in {401, 403} and LOGIN_NEEDED in response.content.decode()
     assert not Tenant.objects.filter(slug="new").exists()
     assert Client().get("/ops/tenants/").status_code == 302  # 로그아웃한 적 없으면 전처럼
-
-
-_IDP = FakeOidcIssuer(
-    "https://idp.example.test",
-    "test-client",
-    "test-only-client-secret",
-    id_token_alg="EdDSA",
-)
-
-
-@pytest.fixture
-def idp() -> Iterator[FakeOidcIssuer]:
-    with use_network(_IDP.network):
-        yield _IDP
-
-
-def _sign_in(client: Client, idp: FakeOidcIssuer, email: str) -> None:
-    """키트의 시작 → 콜백 길로 로그인한다(발급자만 가짜)."""
-    authorize = client.get("/kit/auth/social/sandcorp/start/?next=/")["Location"]
-    idp.tamper["id_token"] = {"email_verified": True}
-    query = idp.authorize(authorize, sub=f"sub-{email}", email=email, name=email)
-    assert client.get("/kit/auth/social/sandcorp/callback/", query).status_code == 302
 
 
 def _join(tenant: Tenant, email: str) -> None:
@@ -245,6 +339,23 @@ def test_a_tab_of_the_previous_person_cannot_save_as_the_next(
     assert done.status_code == 303 and not _signed_in(client)
     with with_tenant(tenant):
         assert not Message.objects.exists()
+
+
+def test_a_tab_of_another_company_says_nothing_was_saved(db: None) -> None:
+    """다른 회사 사람으로 바뀐 뒤 옛 탭에서 보낸 것 — 테넌트 문지기가 CSRF 검사보다 먼저 막는다."""
+    who, other = seat("alpha"), seat("bravo")
+    saved = other.client.post(who.url(), {"text": PHONED}, headers=PAGE)
+    body = saved.content.decode()
+    assert saved.status_code == 403 and 'data-blocked="tenant_forbidden"' in body
+    assert NOT_SAVED in body
+    assert NOT_SAVED not in _page(other.client, who.url())
+
+
+def test_message_json_is_not_kept_by_the_browser(db: None) -> None:
+    who = seat("alpha")
+    for path in ("api/messages", "api/pastes"):
+        response = who.client.get(who.url(path))
+        assert response.status_code == 200 and response["Cache-Control"] == "no-store", path
 
 
 def test_stale_csrf_without_a_login(db: None) -> None:
@@ -330,3 +441,13 @@ def test_a_posted_screen_can_be_reopened_from_the_browser_copy_after_logout(db: 
     assert posted["Content-Type"].startswith("text/html") and "data-posted" in body
     assert "Cookie" not in posted.get("Vary", "")
     assert "data-posted" not in _page(who.client, who.url())
+
+
+def test_a_posted_screen_without_a_login_can_be_reopened_too(db: None) -> None:
+    """나간 뒤 옛 탭의 [확인] → [로그인] → 뒤로 가기가 `ERR_CACHE_MISS` 가 되지 않는다."""
+    who = seat("alpha")
+    who.client.post("/logout/")
+    posted = who.client.post(who.url(), {"text": PHONED}, headers=PAGE)
+    # 401 답은 브라우저가 저장하지 않아 403 이다.
+    assert posted.status_code == 403 and LOGIN_NEEDED in posted.content.decode()
+    assert "Cookie" not in posted.get("Vary", "")

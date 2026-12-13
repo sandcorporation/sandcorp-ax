@@ -9,20 +9,31 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Generator
+import threading
+from collections.abc import Generator, Iterator
 from dataclasses import dataclass
+from html import escape
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qsl, urlsplit
 
 import pytest
+from django.conf import settings
 from django.db import connections
-from django.test import Client
+from django.test import Client, override_settings
 from playwright.sync_api import Browser, Locator, Page, expect, sync_playwright
 from pytest_django import DjangoDbBlocker
 from pytest_django.live_server_helper import LiveServer
+from sandcorp_kit.auth.discovery import clear_discovery_cache
+from sandcorp_kit.auth.models import ExternalIdentity
+from sandcorp_kit.auth.outbound import use_network
+from sandcorp_kit.auth.testing import FakeOidcIssuer
+from sandcorp_kit.core.clock import now
 
 from accounts.testing import Seat, seat
 from conftest import call_failed_key
 from orders.tests.test_customers import PHONED, _load, _paste
+from web.tests.test_logout import _returning_to, _sign_in
 
 pytestmark = [pytest.mark.e2e, pytest.mark.timeout(3, func_only=True)]
 
@@ -35,8 +46,17 @@ SENDER = "길동농장"
 # 로그인한 화면이 bfcache 에서 되살아나면(pageshow persisted) 화면의 스크립트보다 먼저
 # 그때의 가림을 적는다. 다시 읽어도 남게 sessionStorage 에. 로그인 안 한 화면은 되살아나도 된다.
 RESTORED = """addEventListener("pageshow", (event) => {
-  if (event.persisted && document.querySelector("script[data-mark]"))
+  if (event.persisted && document.querySelector("script[data-mark]")) {
     sessionStorage.axRestored = getComputedStyle(document.body).visibility;
+    sessionStorage.axRestoredAt = (sessionStorage.axRestoredAt || "") + location.pathname + " ";
+  }
+});"""
+# 로그아웃을 누른 화면이 떠나기 시작하는 순간 보이던 상태를 적는다.
+LEFT = """addEventListener("submit", (event) => {
+  if (event.target.getAttribute("action") !== "/logout/") return;
+  addEventListener("beforeunload", () => {
+    sessionStorage.axLeft ||= getComputedStyle(document.body).visibility;
+  });
 });"""
 NO_CHANNEL = "delete window.BroadcastChannel;"
 NO_COOKIES = 'Object.defineProperty(document, "cookie", { get: () => "" });'
@@ -50,7 +70,9 @@ def chromes(
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("DJANGO_ALLOW_ASYNC_UNSAFE", "1")
         with sync_playwright() as playwright:
-            args = ["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost"]
+            # 127.0.0.1 은 가짜 인증 서버 — 앱(localhost)과 출처·사이트가 다르다.
+            rules = "MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1"
+            args = [f"--host-resolver-rules={rules}"]
             launched = {
                 "bfcache": playwright.chromium.launch(
                     channel="chrome",
@@ -98,6 +120,7 @@ def _screen(
     )
     context.add_cookies(_cookie(who.client, live_server.url))  # type: ignore[arg-type]
     context.add_init_script(RESTORED)
+    context.add_init_script(LEFT)
     context.tracing.start(screenshots=True, snapshots=True)
     opened = context.new_page()
     opened.set_default_timeout(2_500)
@@ -324,24 +347,209 @@ def test_back_after_another_person_signs_in_shows_nothing_of_the_first(
     assert _restored(page) is None
 
 
+def _account_menu(page: Page) -> tuple[Locator, Locator]:
+    """계정 메뉴를 여는 단추와 그 안의 [로그아웃]."""
+    if page.viewport_size["width"] < 720:  # type: ignore[index]
+        opener, holder = page.get_by_role("button", name="더보기"), page.get_by_role("dialog")
+    else:
+        opener = page.locator("summary.ax-acct-btn")
+        holder = page.get_by_role("group", name="계정")
+    return opener, holder.get_by_role("button", name="로그아웃")
+
+
 def test_logout_by_keyboard(signed_in: Screen) -> None:
     page = signed_in.page
-    narrow = page.viewport_size["width"] < 720  # type: ignore[index]
-    opener = (
-        page.get_by_role("button", name="더보기") if narrow else page.locator("summary.ax-acct-btn")
-    )
+    opener, button = _account_menu(page)
     opener.focus()
     page.keyboard.press("Enter")
-    holder = page.get_by_role("dialog") if narrow else page.get_by_role("group", name="계정")
-    button = holder.get_by_role("button", name="로그아웃")
     _tab_to(page, button)
     _shot(page, "menu")
     page.keyboard.press("Enter")
     expect(page.get_by_role("link", name="로그인", exact=True)).to_be_visible()
-    expect(page.get_by_role("link", name="인증 서버")).to_be_visible()
     _shot(page, "first")
 
     _back(page)
 
     _login_needed(page)
     _shot(page, "back")
+
+
+# ── 인증 서버까지 로그아웃(#414) ───────────────────────────────────────────────────
+
+
+class _AuthServer(ThreadingHTTPServer):
+    """다른 출처의 가짜 인증 서버 로그아웃 끝점. ID 토큰 힌트가 있으면 바로 돌려보내고, 없으면
+    확인 화면을 낸다. 로그인 화면도 여기다."""
+
+    daemon_threads = True
+
+    def __init__(self) -> None:
+        super().__init__(("127.0.0.1", 0), _AuthHandler)
+        self.url = f"http://127.0.0.1:{self.server_address[1]}"
+        self.asked: list[dict[str, str]] = []
+
+
+class _AuthHandler(BaseHTTPRequestHandler):
+    server: _AuthServer
+
+    def do_GET(self) -> None:
+        query = dict(parse_qsl(urlsplit(self.path).query))
+        if urlsplit(self.path).path == "/oauth/authorize":
+            return self._page(200, "<h1>인증 서버 로그인</h1>")
+        if "post_logout_redirect_uri" not in query:
+            return self._page(404, "")
+        self.server.asked.append(query)
+        if "id_token_hint" in query:
+            return self._go(query["post_logout_redirect_uri"])
+        back = escape(query["post_logout_redirect_uri"])
+        self._page(
+            200,
+            f'<form method="post"><input type="hidden" name="to" value="{back}">'
+            "<button>로그아웃 확인</button></form>",
+        )
+
+    def do_POST(self) -> None:
+        body = self.rfile.read(int(self.headers["Content-Length"])).decode()
+        self._go(dict(parse_qsl(body))["to"])
+
+    def _go(self, to: str) -> None:
+        self.send_response(303)
+        self.send_header("Location", to)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _page(self, status: int, body: str) -> None:
+        sent = f"<!doctype html><meta charset=utf-8><title>auth</title>{body}".encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(sent)))
+        self.end_headers()
+        self.wfile.write(sent)
+
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+
+@pytest.fixture(scope="module")
+def auth_server() -> Iterator[_AuthServer]:
+    server = _AuthServer()
+    serving = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05})
+    serving.start()
+    yield server
+    server.shutdown()
+    serving.join()
+    server.server_close()
+
+
+@pytest.fixture
+def idp(auth_server: _AuthServer, live_server: LiveServer) -> Iterator[FakeOidcIssuer]:
+    """돌아올 주소를 적은 배포와, 로그아웃 끝점이 `auth_server` 인 발급자."""
+    issuer = FakeOidcIssuer(
+        "https://idp.example.test",
+        "test-client",
+        "test-only-client-secret",
+        id_token_alg="EdDSA",
+    )
+    issuer.end_session_endpoint = f"{auth_server.url}/oauth/logout"
+    auth_server.asked.clear()
+    kit = settings.SANDCORP_KIT
+    local = {"ALLOW": [auth_server.url, live_server.url]}  # http 는 여기 적은 출처만
+    clear_discovery_cache()
+    with (
+        override_settings(SANDCORP_KIT=kit | {"OUTBOUND": local}),
+        use_network(issuer.network),
+        _returning_to(f"{live_server.url}/"),
+    ):
+        yield issuer
+    clear_discovery_cache()
+
+
+def _link(screen: Screen, idp: FakeOidcIssuer) -> None:
+    ExternalIdentity.objects.create(
+        user=screen.who.user,
+        provider="sandcorp",
+        provider_sub=f"sub-{screen.who.user.email}",
+        issuer=idp.issuer,
+        linked_at=now(),
+    )
+
+
+def _press_log_out(page: Page) -> None:
+    page.evaluate("""() => document.querySelector('form[action="/logout/"]').requestSubmit()""")
+
+
+def _first_screen(page: Page, live_server: LiveServer) -> None:
+    expect(page).to_have_url(f"{live_server.url}/")
+    expect(page.get_by_role("link", name="로그인", exact=True)).to_be_visible()
+
+
+def test_logout_goes_through_the_auth_server_to_the_first_screen(
+    idp: FakeOidcIssuer, auth_server: _AuthServer, signed_in: Screen, live_server: LiveServer
+) -> None:
+    page = signed_in.page
+    _link(signed_in, idp)
+    client = Client()
+    _sign_in(client, idp, signed_in.who.user.email)
+    page.context.add_cookies(_cookie(client, live_server.url))  # type: ignore[arg-type]
+    page.goto(signed_in.who.url("api/messages"))  # 주문 글이 든 JSON 도 남지 않는다
+    expect(page.locator("body")).to_contain_text("items")
+    page.goto(signed_in.inbox)
+
+    _press_log_out(page)
+
+    _first_screen(page, live_server)
+    (asked,) = auth_server.asked
+    assert asked["id_token_hint"] and asked["client_id"] == "test-client"
+    _back(page)
+    _login_needed(page)
+    _back(page)
+    expect(page.locator("body")).not_to_contain_text("items")
+    _nothing_of_theirs(page)
+
+
+@pytest.mark.parametrize("steps", [1, 2], ids=["pressed", "earlier"])
+def test_back_from_the_auth_servers_confirm_screen_shows_nothing(
+    idp: FakeOidcIssuer, auth_server: _AuthServer, signed_in: Screen, steps: int
+) -> None:
+    """ID 토큰이 없는 옛 세션 — 앱의 로그아웃 화면이 한 번도 뜨지 않은 채 뒤로 간다.
+    한 칸은 누른 화면, 두 칸(뒤로 단추를 길게 눌러)은 그 앞 화면이다."""
+    page = signed_in.page
+    _link(signed_in, idp)
+    page.goto(signed_in.who.url("customers/"))
+    page.goto(signed_in.inbox)
+    opener, button = _account_menu(page)
+    opener.click()
+
+    button.dblclick()  # 두 번 눌러도 인증 서버로 가는 길이 끊기지 않는다
+
+    expect(page.get_by_role("button", name="로그아웃 확인")).to_be_visible()
+    (asked,) = auth_server.asked
+    assert "id_token_hint" not in asked
+
+    page.evaluate(f"history.go(-{steps})")
+
+    _login_needed(page)
+    assert page.evaluate("sessionStorage.axLeft") == "hidden"  # 누른 화면은 가리고 떠났다
+    # 앞선 화면은 누를 때 버려졌다. 누른 화면만 가려진 채 되살아난다.
+    assert _restored(page) == ("hidden" if steps == 1 else None)
+
+
+def test_back_to_a_screen_posted_after_logout_is_not_a_browser_error(
+    idp: FakeOidcIssuer, auth_server: _AuthServer, either: Screen
+) -> None:
+    """나간 뒤 옛 탭의 [확인] → 「로그인이 필요합니다」 → [로그인] → 뒤로(`ERR_CACHE_MISS`)."""
+    idp.authorize_url = f"{auth_server.url}/oauth/authorize"
+    page = either.page
+    other = page.context.new_page()
+    other.goto(either.who.url("customers/"))
+    _log_out(other)
+    page.get_by_role("button", name="확인", exact=True).click()
+    expect(page.get_by_role("heading", name="로그인이 필요합니다")).to_be_visible()
+    page.get_by_role("link", name="로그인", exact=True).click()
+    expect(page.get_by_role("heading", name="인증 서버 로그인")).to_be_visible()
+    page.context.clear_cookies()  # 인증 서버에서 다시 로그인하고 오면 쿠키가 바뀌어 있다
+
+    _back(page)
+
+    expect(page.get_by_role("heading", name="로그인이 필요합니다")).to_be_visible()
+    _nothing_of_theirs(page)

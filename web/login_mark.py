@@ -53,6 +53,8 @@ class LoginMarkMiddleware:
         user = getattr(request, "user", None)
         if user is None:  # 로그인 확인 전에 끝난 요청
             return response
+        if page and request.method == "POST":
+            _reopenable(response)
         if not user.is_authenticated:
             if NAME in request.COOKIES:
                 response.delete_cookie(NAME, samesite="Lax")
@@ -69,8 +71,6 @@ class LoginMarkMiddleware:
                 secure=settings.SESSION_COOKIE_SECURE,
                 samesite="Lax",
             )
-        if page and request.method == "POST":
-            _reopenable(response)
         return response
 
 

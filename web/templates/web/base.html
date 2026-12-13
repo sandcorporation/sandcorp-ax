@@ -12,7 +12,11 @@
 그 앞에, 표시가 바뀐 것을 본 화면은 BroadcastChannel 로 알린다 — Chrome 은 메시지를 받은 보존 화면을 버려, 옛
 화면이 한 프레임도 나가지 않는다. 로그인한 화면은 채널을 열어 두되 받은 것에는 아무것도 하지 않는다(보이는 탭의
 고치던 값이 남아야 한다). 아는 표시(localStorage)와 다를 때만 알려, 평소의 뒤로 가기는 그대로 되살아난다.
-채널·저장소가 없는 브라우저에는 가리고 다시 받기만 남는다.{% endcomment %}<style>html[data-ax-veil], html[data-ax-veil] * { visibility: hidden !important }</style>
+채널·저장소가 없는 브라우저에는 가리고 다시 받기만 남는다.
+
+[로그아웃](data-logout)은 떠나기 전에 알리고 가린다. 인증 서버 화면으로 곧장 가면 거기서 뒤로 올 때까지
+앱의 로그아웃 화면이 한 번도 뜨지 않는다. 가린 그림이 실제로 그려진 뒤에 보내려고 두 프레임을 기다린다.
+가려진 동안의 둘째 누름은 버린다 — 다시 보내면 인증 서버로 가던 길이 첫 화면으로 바뀐다.{% endcomment %}<style>html[data-ax-veil], html[data-ax-veil] * { visibility: hidden !important }</style>
 <script data-mark="{{ login_mark }}"{% if request.method == "POST" %} data-posted{% endif %}>
 (() => {
   const { mark, posted } = document.currentScript.dataset;
@@ -27,8 +31,9 @@
     else location.replace("/");
   };
   if (performance.getEntriesByType("navigation")[0]?.type === "back_forward" && !same()) return again();
+  let channel;
   if (window.BroadcastChannel) {
-    const channel = new BroadcastChannel("ax-login");
+    channel = new BroadcastChannel("ax-login");
     channel.onmessage = () => {};
     try {
       if (localStorage.axMark !== mark) {
@@ -37,6 +42,15 @@
       }
     } catch {}
   }
+  addEventListener("submit", (event) => {
+    const form = event.target;
+    if (event.defaultPrevented || !form.hasAttribute("data-logout")) return;
+    event.preventDefault();
+    if (root.hasAttribute("data-ax-veil")) return;
+    channel?.postMessage(null);
+    veil();
+    requestAnimationFrame(() => requestAnimationFrame(() => form.submit()));
+  });
   addEventListener("pagehide", veil);
   addEventListener("pageshow", (event) => {
     if (!event.persisted) return;
