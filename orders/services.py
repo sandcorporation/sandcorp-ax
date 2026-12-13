@@ -209,8 +209,11 @@ def current_draft(
     rows = draft_ledger() if rows is None else rows
     draft = parser.draft_from_dict(message.draft)
     if draft.asks is None and draft.kind == "order":
-        # 물음만 셈한다. 줄은 사람이 고쳤을 수 있어 다시 읽지 않는다
-        draft.asks = parser.read(ref, draft.text, draft.date).asks
+        # 물음과 저절로 채운 날만 다시 셈한다. 줄은 사람이 고쳤을 수 있어 읽지 않는다
+        got = parser.read(ref, draft.text, draft.date)
+        draft.asks = got.asks
+        if draft.date_guessed:
+            draft.delivery_date, draft.date_flag = got.date, got.date_flag
     if draft.ref_past:
         draft.past_orders = parser.past_orders(ref, draft, rows)
     return parser.refresh_links(ref, draft, rows)

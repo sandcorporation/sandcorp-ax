@@ -163,7 +163,8 @@ CASES = [
     # 되풀이 말이 있는 건은 어느 줄의 날짜·시각·층·호든, 없어도 같은 꼴이 둘이면 막는다(#345)
     ("agri", "고토 10포씩\n2층 3층", [("G1", None, None)], BLOCKED),
     ("office", "복사지 3박스씩 2층 3층에", [("P1", None, None)], BLOCKED),
-    ("agri", "상토 10포 5일, 12일", [("S1", None, None)], BLOCKED),
+    # 두 날짜·요일은 수량을 비우지 않고 배송일 물음이 막는다(#303, test_dates)
+    ("agri", "상토 10포 5일, 12일", [("S1", 10, "포")], OK),
     ("agri", "상토 21포씩 보내주세요\n15일에\n25일에", [("S1", None, None)], BLOCKED),
     ("agri", "상토 23포씩 오전 10시, 오후 2시까지", [("S1", None, None)], BLOCKED),
     ("agri", "상토 24포 매일 3시에", [("S1", None, None)], BLOCKED),
@@ -172,8 +173,8 @@ CASES = [
     ("agri", "상토 10포 매주 화요일", [("S1", None, None)], BLOCKED),
     ("office", "볼펜 10EA 301호, 302호", [("B1", None, None)], BLOCKED),
     ("office", "볼펜 10EA 2층, 3층", [("B1", None, None)], BLOCKED),
-    ("agri", "상토 10포 화요일 목요일에", [("S1", None, None)], BLOCKED),
-    ("office", "볼펜 10EA 12월 20일까지, 27일까지", [("B1", None, None)], BLOCKED),
+    ("agri", "상토 10포 화요일 목요일에", [("S1", 10, "포")], OK),
+    ("office", "볼펜 10EA 12월 20일까지, 27일까지", [("B1", 10, "EA")], OK),
     ("office", "볼펜 10EA 301호 2층", [("B1", 10, "EA")], OK),
     ("agri", "상토 10포 24일 10시", [("S1", 10, "포")], OK),
     ("agri", "상토 10포 12월 20일까지", [("S1", 10, "포")], OK),

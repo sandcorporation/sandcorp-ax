@@ -288,6 +288,16 @@ class Ask:
     options: list[str]
     answer: str = ""  # 배송일 물음은 `delivery_date` 가 답이다
 
+    @property
+    def choices(self) -> list[tuple[str, str]]:
+        """(고를 값, 그 값을 말한 말)."""
+        return list(zip(self.options, self.words, strict=False))
+
+    @property
+    def unread(self) -> list[str]:
+        """고를 값으로 못 읽은 말."""
+        return self.words[len(self.options) :]
+
 
 @dataclass
 class Draft:
@@ -319,6 +329,10 @@ class Draft:
     more: bool = False
     unit_memory: dict[str, UnitMemo] = field(default_factory=dict)
     asks: list[Ask] | None = None  # None = 물음을 셈하기 전의 초안
+
+    @property
+    def date_ask(self) -> Ask | None:
+        return next((a for a in self.asks or () if a.kind == "date"), None)
 
     @property
     def date_guessed(self) -> bool:
@@ -674,7 +688,8 @@ def _mask_item_numbers(ref: Reference | None, text: str) -> str:
         leads = "|".join(
             r"\s*".join(map(re.escape, w)) for w in sorted(p.aliases, key=len, reverse=True)
         )
-        pattern = rf"(?i)(?:{leads})\s*({r'\s*'.join(map(re.escape, tail))})"
+        # 꼬리 뒤의 「일」은 날짜다(「상토 20일 배송」)
+        pattern = rf"(?i)(?:{leads})\s*({r'\s*'.join(map(re.escape, tail))})(?!\s?일(?!요))"
         text = re.sub(
             pattern,
             lambda m: m[0][: m.start(1) - m.start()] + re.sub(r"\d", "#", m[1]),
@@ -714,11 +729,224 @@ def _digit_tail(name: str) -> str:
 PHONE = re.compile(r"(?<![\d-])0\d{1,2}[- .]?\d{3,4}[- .]?\d{4}(?![\d-])")
 
 
-# 기한 말의 숫자(「12월 20일까지」「3시 전에」)는 수량이 아니다(#277). 길이는 그대로 둔다.
-_DUE = re.compile(
-    r"(?:\d{1,2}월\s?)?\d{1,2}일\s?(?:까지|전에|안에|중)|\d{1,2}월\s?\d{1,2}일|"
-    r"\d{1,2}시(?:\s?\d{1,2}분)?\s?(?:까지|전에|안에|쯤|중)"
+# ── 날짜 말 ──────────────────────────────────────────────────────────────────────────────
+# 날짜 말은 여기 한 곳에서 찾는다. 배송일·비고의 날짜 붙임·수량에서 가리기가 같이 쓴다.
+_WD = "[월화수목금토일]"
+_MONTH = r"(?:1[0-2]|0?[1-9])"
+# 날짜 뒤에 붙인 요일 — 「18일(금)」「18일 금요일」
+_DAY_OF_WEEK = rf"(?:\s?\(\s?(?P<pw>{_WD})(?:요일|욜)?\s?\)|\s?(?P<pw2>{_WD})(?:요일|욜))?"
+# 「N일」 뒤에 오면 날짜가 아니라 기간·횟수다
+_NOT_A_DAY = r"(?!\s?(?:간|동안|치|분|마다|째|차|장|씩|당|권|용|걸|뒤|후|에\s?한\s?번)|\s?\d+\s?회)"
+# 때 말 뒤에 다른 낱말이 이어지면 이름이다(「월말상사」)
+_ENDS = r"(?=$|[^가-힣]|까지|에|쯤|경|중|안|전|부터|마다|이|은|는|도|요|만)"
+_SPANS = {
+    **{"하루": 1, "이틀": 2, "사흘": 3, "나흘": 4, "닷새": 5, "엿새": 6, "이레": 7},
+    **{"여드레": 8, "아흐레": 9, "열흘": 10, "보름": 15},
+}
+_SPAN_WORD = rf"(?:{'|'.join(_SPANS)}|(?:일|한)\s?주일?|두\s?주일?)"
+_DOTTED = (
+    rf"(?<![\d/.\-])(?P<pm>{_MONTH})\.\s?(?P<pd>3[01]|[12]\d|0?[1-9])"
+    rf"(?=\.(?!\d)|\s?\(\s?{_WD}|\s?(?:까지|배송|도착|출고|납품))\.?"
 )
+_DATE_SAID = re.compile(
+    "|".join(
+        (
+            r"(?P<span>(?<![\d.])\d{1,2}\s?일?\s?[~∼]\s?\d{1,2}\s?일)",
+            rf"(?P<within>(?:(?<![\d.])\d{{1,3}}\s?(?:일|주일?)|{_SPAN_WORD})\s?"
+            r"(?:안에|안으로|이내|내로|내에))",
+            r"(?P<recur>(?:매주|매달|매월|격주)(?:\s?(?:[월화수목금토일](?:요일|욜)|\d{1,2}\s?일))?"
+            + _ENDS
+            + ")",
+            r"(?P<part>(?:(?<!\d)\d{1,2}\s?월|이번\s?달|이달|다음\s?달|담\s?달|내달|올해|내년)\s?"
+            r"(?:초순|중순|하순|초|중(?!순)|말(?!고|씀)|(?:\d|첫|둘|셋|넷|다섯)(?:째)?\s?주))",
+            rf"(?:(?P<yr>내년|올해|(?<!\d)(?:20)?\d\d\s?년)\s?)?(?:(?<![\d/.])(?P<mo>\d{{1,2}})\s?월"
+            rf"|(?P<mrel>이번\s?달|다음\s?달|담\s?달|내달))\s?(?P<d>\d{{1,2}})"
+            rf"(?:\s?일{_NOT_A_DAY}|(?=\s?(?:까지|배송|도착|출고|납품)))",
+            rf"(?<![\d/.\-])(?P<sm>{_MONTH})/"
+            r"(?P<sd>3[01]|[12]\d|0?[1-9])(?![\d/.\-])"
+            r"(?!\s?(?:포|박스|봉|개|롤|말(?!까)|통|상자|병|자루|권|대|장|묶음|층|호|인치|[kKgGlLeE]))",
+            _DOTTED,
+            rf"(?P<off>(?<![\d.])\d{{1,3}}\s?(?:일|주일?)|{_SPAN_WORD})\s?(?:뒤|후)"
+            r"(?!\s?(?:에\s?)?입금)",
+            r"(?P<few>(?:며칠|(?:한|두|세|\d)\s?달)\s?(?:뒤|후|내|안))",
+            rf"(?:(?P<wk>다다음|이번|다음|지난|저번|담|차(?=\s?주)|금(?=\s?주)|매|오는)\s?(?:주\s?)?)?"
+            rf"(?P<wd>{_WD})(?:요일|욜)",
+            rf"(?<![\d/.\-])(?<!\d)(?:(?P<drel>이번\s?달|다음\s?달|담\s?달|내달)\s?)?"
+            rf"(?P<dd>3[01]|[12]\d|0?[1-9])\s?일{_NOT_A_DAY}",
+            r"(?P<rel>(?<![실국안시])(?:내일모레|내일)|오늘|금일|낼모레|모레|글피"
+            r"|낼(?=\s?(?:까지|배송|도착|오전|오후|아침|중|에|$))|당일(?=\s?(?:배송|도착|출고|납품)))",
+            r"(?P<vague>(?:(?:이번|다음|담|다다음)\s?주(?:\s?(?:초|중반|중|말|후반|초반))?"
+            r"|(?:(?:이번|다음|담)\s?)?주말|주중|월초|월말|연말|연초|다음\s?달|담\s?달|내달|내년"
+            r"|(?<![가-힣])(?:설날?|추석|명절|연휴|크리스마스|성탄절|김장|파종|정식|수확|모내기|장마)\s?(?:연휴\s?)?"
+            r"(?:전|후|(?:지나|끝나|쇠)(?:고|서|면)?)"
+            r"|(?<![가-힣])(?:차주|금주)(?=\s?(?:에|까지|중|초|말|쯤|배송|도착|안|$))|(?:이번\s?달|이달|올해)(?=\s?(?:안|중|내|까지))"
+            r"|(?:첫|둘|셋|넷|다섯)째\s?주|장날"
+            r"|(?<!\d)\d{1,2}\s?월(?=\s?(?:에|까지|쯤|경|안|중으로|전에)))" + _ENDS + ")",
+        )
+    )
+)
+_WEEKDAY_AFTER = re.compile(_DAY_OF_WEEK)
+# 인사말의 때 말(「즐거운 주말」「다음 주에 봬요」)은 날짜가 아니다
+_GREET_BEFORE = re.compile(r"(?:즐거운|좋은|행복한|편안한|따뜻한|멋진|남은)\s?\Z")
+_GREET_AFTER = re.compile(
+    r"(?:도|은|에)?\s?(?:하루도?\s?)?(?:잘\s?(?:보내|쉬)|되세요|되십시오|되시|보내세요|수고|고생|"
+    r"좋은|즐거운|행복|봐요|뵐|뵙|봬|만나)"
+)
+# 지난 일의 날(「어제 받은」「10일에 주문한」)은 배송일이 아니다
+_PAST_BEFORE = re.compile(r"(?:지난|저번|작년|어제|그제)\s?\Z")
+_PAST_AFTER = re.compile(
+    r"\s?(?:에|에는|자로|날|꺼|거)?\s?(?:주문한|주문했|주문드린|받은|받았|보낸|보냈|보내신|보내주신|"
+    r"주신|하신|말한|말씀드린|통화한|시킨|들어온|산\s|가져간)"
+)
+# 돈 말과 한 마디에 있는 날은, 그 뒤에 배송 말이 없으면 배송일이 아니다(「입금은 20일에 할게요」)
+_PAY_WORD = r"(?:입금|결제|송금|계산서|명세서|영수증|수금|정산|잔금|대금|외상|청구|납부)"
+_PAID_AFTER = re.compile(rf"\s?(?:까지|에|에는|자로|날)?\s?(?:{_PAY_WORD})")
+_DELIVER = re.compile(r"배송|배달|보내|도착|납품|갖다|가져|받|출고|실어|내려|필요|부탁")
+_CLAUSE_END = re.compile(r"[,.!?\n;·]")
+
+
+def _said_dates(text: str) -> list[tuple[re.Match[str], bool]]:
+    """글에 적힌 날짜 말과, 그것이 배송일을 말하는가."""
+    found = []
+    for m in _DATE_SAID.finditer(text):
+        before, after = text[: m.start()], text[m.end() :]
+        if (m["rel"] or m["vague"]) and (_GREET_BEFORE.search(before) or _GREET_AFTER.match(after)):
+            continue
+        clause_before = _CLAUSE_END.split(before)[-1]
+        clause_after = _CLAUSE_END.split(after)[0]
+        paid = bool(_PAID_AFTER.match(clause_after)) or (
+            bool(re.search(_PAY_WORD, clause_before + clause_after))
+            and not _DELIVER.search(clause_after)
+        )
+        past = bool(_PAST_BEFORE.search(before) or _PAST_AFTER.match(after))
+        found.append((m, not (past or paid or m["wk"] in ("지난", "저번"))))
+    return found
+
+
+def _date_end(text: str, m: re.Match[str]) -> int:
+    """날짜 말의 끝 — 뒤에 붙인 요일까지."""
+    numbered = m["mo"] or m["mrel"] or m["dd"] or m["sm"] or m["pm"]
+    tail = _WEEKDAY_AFTER.match(text, m.end()) if numbered else None
+    return tail.end() if tail else m.end()
+
+
+def _calendar(year: int, month: int, day: int) -> date | None:
+    year, month = year + (month - 1) // 12, (month - 1) % 12 + 1
+    try:
+        return date(year, month, day)
+    except ValueError:
+        return None
+
+
+def _day_of(m: re.Match[str], base: date) -> date | None:
+    """날짜 말이 가리키는 날. 하나로 못 정하면 None."""
+    next_month = base.month + 1
+    if word := m["rel"]:
+        ahead = {"내일모레": 2, "낼모레": 2, "내일": 1, "낼": 1, "모레": 2, "글피": 3}
+        return base + timedelta(days=ahead.get(word, 0))
+    if word := m["off"]:
+        count = re.match(r"\d*", word)[0]  # type: ignore[index]
+        if word in _SPANS:
+            return base + timedelta(days=_SPANS[word])
+        weeks = "주" in word
+        n = int(count) if count else (2 if word.startswith("두") else 1)
+        return base + timedelta(days=n * (7 if weeks else 1))
+    if m["wd"]:
+        target, today = (_DAY[m["wd"]] - 1) % 7, base.weekday()
+        if m["wk"] == "매":
+            return None
+        if m["wk"] in ("다음", "담", "차"):
+            return base + timedelta(days=7 - today + target)
+        if m["wk"] == "다다음":
+            return base + timedelta(days=14 - today + target)
+        if m["wk"] in ("이번", "금"):
+            return base + timedelta(days=target - today)
+        return base + timedelta(days=(target - today) % 7)
+    if m["sm"] or m["pm"]:
+        month, day = int(m["sm"] or m["pm"]), int(m["sd"] or m["pd"])
+        found = [_calendar(base.year + i, month, day) for i in (0, 1)]
+    elif m["mo"] or m["mrel"]:
+        day = int(m["d"])
+        month = int(m["mo"]) if m["mo"] else next_month - ("이번" in m["mrel"])
+        if not 1 <= month <= (12 if m["mo"] else 13):
+            return None
+        if m["yr"]:
+            digits = re.sub(r"\D", "", m["yr"])
+            year = int(digits) % 100 + 2000 if digits else base.year + ("내년" in m["yr"])
+            return _calendar(year, month, day)
+        found = [_calendar(base.year + i, month, day) for i in ((0, 1) if m["mo"] else (0,))]
+    elif m["dd"]:
+        day = int(m["dd"])
+        if m["drel"]:
+            return _calendar(base.year, next_month - ("이번" in m["drel"]), day)
+        found = [_calendar(base.year, base.month + i, day) for i in (0, 1, 2)]
+    else:  # 기간·되풀이·때 말
+        return None
+    return next((d for d in found if d and d >= base), None)
+
+
+def _delivery_day(text: str, m: re.Match[str], base: date) -> str:
+    """배송일로 채울 날. 지났거나, 60일보다 멀거나, 붙인 요일이 어긋나면 ""."""
+    day = _day_of(m, base)
+    if day is None or not 0 <= (day - base).days <= DATE_REACH:
+        return ""
+    tail = _WEEKDAY_AFTER.match(text, m.end())
+    weekday = tail and (tail["pw"] or tail["pw2"])
+    if weekday and _date_end(text, m) > m.end() and day.weekday() != (_DAY[weekday] - 1) % 7:
+        return ""
+    return day.isoformat()
+
+
+def _date_spans(text: str, base: str, delivery: str) -> list[slice]:
+    """배송일 칸에 담긴 날짜 말의 자리."""
+    if not delivery:
+        return []
+    start = date.fromisoformat(base)
+    return [
+        slice(m.start(), _date_end(text, m))
+        for m, due in _said_dates(text)
+        if due and _delivery_day(text, m, start) == delivery
+    ]
+
+
+def read_dates(text: str, base: str) -> list[tuple[str, str]]:
+    """배송일을 말하는 날짜 말마다 (적힌 말, 그 날). 날을 못 정하면 그 날은 ""."""
+    start = date.fromisoformat(base)
+    text = _unmark(PHONE.sub(lambda m: "#" * len(m[0]), text))
+    out = []
+    covered = 0
+    for m, due in _said_dates(text):
+        if due and m.start() >= covered:
+            covered = _date_end(text, m)
+            out.append((text[m.start() : covered].strip(), _delivery_day(text, m, start)))
+    return out
+
+
+def _mask_dates(text: str) -> str:
+    """날짜 말을 같은 길이로 가린다 — 그 안의 수는 수량이 아니다."""
+    for m, _ in _said_dates(text):
+        end = _date_end(text, m)
+        text = text[: m.start()] + "#" * (end - m.start()) + text[end:]
+    return text
+
+
+_DATE_TAIL = re.compile(r"(?:까지|쯤|에는|에|은|는|도|요|부터|전에|안에|이랑|랑|하고|이나)*")
+
+
+def _drop_dates(text: str) -> str:
+    """날짜 말과 거기 붙은 조사를 빈칸으로 — 「초」「말까지」가 모르는 품목이 되지 않게."""
+    for m, _ in reversed(_said_dates(text)):
+        end = _DATE_TAIL.match(text, _date_end(text, m)).end()  # type: ignore[union-attr]
+        text = text[: m.start()] + " " * (end - m.start()) + text[end:]
+    return text
+
+
+# 시각 말의 숫자(「3시 전에」)는 수량이 아니다(#277). 길이는 그대로 둔다.
+_CLOCK_DUE = re.compile(r"\d{1,2}시(?:\s?\d{1,2}분)?\s?(?:까지|전에|안에|쯤|중)")
+
+
+def _mask_times(text: str) -> str:
+    return _CLOCK_DUE.sub(lambda m: "#" * len(m[0]), _mask_dates(text))
 
 
 def _digits(
@@ -752,8 +980,7 @@ def find_qtys(text: str, ref: Reference | None = None) -> list[Qty]:
     out = []
     # 전화번호의 숫자는 수량이 아니다(#229). 길이는 그대로 둔다.
     masked = PHONE.sub(lambda m: "#" * len(m[0]), text)
-    masked = _DUE.sub(lambda m: "#" * len(m[0]), masked)
-    masked = _unmark(masked)
+    masked = _mask_times(_unmark(masked))
     masked = _mask_item_numbers(ref, masked)  # 전화·기한을 먼저 가려야 「뒤의 수」에 안 든다
     units = ref.units if ref else {}
     done = 0  # 앞 수량이 먹은 자리(「1천개」의 천개, 「2x15」의 15)
@@ -938,6 +1165,7 @@ def order_note(
     names: Sequence[str],
     phones: set[str],
     lines: Sequence[Line] = (),
+    when: tuple[str, str] = ("", ""),
 ) -> str:
     """비고 초깃값. 품목 줄에서는 때·곳 말을 뽑고 어느 칸에도 못 들어간 글을 덧붙인다(#335).
     품목 없는 줄의 부탁은 통째로 옮긴다(#365)."""
@@ -945,17 +1173,22 @@ def order_note(
     asked: list[str] = []
     rest: list[str] = []
     for line in (raw.strip() for raw in RE_PHOTO.sub("", text).split("\n")):
+        bare = line
+        for span in reversed(_date_spans(line, *when)):
+            bare = bare[: span.start] + " " + bare[span.stop :]
         # 흐린 말(「비닐」)만 걸린 줄은 부탁일 수 있어 품목 줄로 치지 않는다
         known = find_aliases(ref, line)
         if find_qtys(line, ref) or known:
             used.append(line)
             covering = [x for x in lines if x.raw and x.raw in line]
             if known or any(x.code for x in covering):
-                rest.append(_unplaced(ref, line, names, phones, covering))
+                rest.append(_unplaced(ref, line, names, phones, covering, when))
             # 아는 품목이 없는 줄은 빈 품목 줄로 막혀 보인다. 줄도 안 생겼으면 통째로 남긴다
             elif lines and not covering and not _small_talk(line, names, phones):
                 asked.append(line)
-        elif not _small_talk(line, names, phones):
+        elif not (bare != line and _DATE_ONLY.fullmatch(bare)) and not _small_talk(
+            line, names, phones
+        ):
             asked.append(line)
     return " / ".join(filter(None, [extract_note("\n".join(used)), *rest, *asked]))
 
@@ -976,48 +1209,45 @@ def keep_dropped(draft: Draft, dropped: Sequence[Line]) -> None:
 
 
 DATE_GUESSED = "날짜 말이 없어 다음날로 채움"
+DATE_REACH = 60  # 이보다 먼 날은 지난 날짜를 적은 것으로 본다(#338)
 
 
-def delivery_from(text: str, base: str) -> tuple[str, str]:
-    m = re.search(r"(오늘|내일|모레|글피)|([월화수목금토일])(요일|욜)", text)
-    if not m:
-        return add_days(base, 1), DATE_GUESSED
-    if m[1]:
-        return add_days(base, {"오늘": 0, "내일": 1, "모레": 2, "글피": 3}[m[1]]), ""
-    ahead = (_DAY[m[2]] - _weekday(base) + 7) % 7
-    flag = f"{m[2]}요일이 받은 날이라 오늘로 채움 — 다음 주면 고치세요" if ahead == 0 else ""
-    return add_days(base, ahead), flag
-
-
-_RELATIVE = re.compile(
-    r"(오늘|내일|모레|글피)(?!\s*\()|(?:(다다음|이번|다음|지난|저번|매)\s?주\s?)?([월화수목금토일])요일(?!\s*\()"
-)
-_NO_DATE = frozenset({"다다음", "지난", "저번", "매"})
-_AHEAD = {"오늘": 0, "내일": 1, "모레": 2, "글피": 3}
-
-
-def _dated_word(m: re.Match[str], base: str) -> str:
-    if m[1]:
-        return f"{m[1]}({md(add_days(base, _AHEAD[m[1]]))})"
-    if m[2] in _NO_DATE:
-        return m[0]  # 지난주·다다음 주·매주 — 받은 날 기준으로 날짜를 못 박을 수 없다
-    target, today = (_DAY[m[3]] - 1) % 7, (_weekday(base) - 1) % 7  # 월요일 0
-    if m[2] == "다음":
-        ahead = 7 - today + target
-    elif m[2] == "이번":
-        ahead = target - today
-    else:
-        ahead = (target - today) % 7
-    return f"{m[0]}({md(add_days(base, ahead))})"
+def delivery_from(text: str, base: str) -> tuple[str, str, list[Ask]]:
+    """(배송일, 까닭, 물음). 날짜 말이 없을 때만 다음날로 채운다. 못 읽었거나 서로 다른 날이면
+    비워 두고 묻는다(#338·#303)."""
+    said = read_dates(text, base)
+    if not said:
+        return add_days(base, 1), DATE_GUESSED, []
+    days: dict[str, str] = {}  # 날 → 처음 적은 말
+    unread = []
+    for word, day in said:
+        if day:
+            days.setdefault(day, word)
+        else:
+            unread.append(word)
+    if unread or len(days) > 1:
+        return "", "", [Ask("date", [*days.values(), *dict.fromkeys(unread)], list(days))]
+    [(day, word)] = days.items()
+    weekday = re.fullmatch(rf"({_WD})(?:요일|욜)", word)
+    if weekday and day == base:
+        return day, f"{weekday[1]}요일이 받은 날이라 오늘로 채움 — 다음 주면 고치세요", []
+    return day, "", []
 
 
 def dated(text: str, base: str) -> str:
     """상대 날짜 낱말 곁에 받은 날 기준 실제 날짜를 붙인다 — `내일` → `내일(4/15)`."""
     try:
-        date.fromisoformat(base)
+        start = date.fromisoformat(base)
     except ValueError:
         return text
-    return _RELATIVE.sub(lambda m: _dated_word(m, base), text)
+    for m, _ in reversed(_said_dates(text)):
+        # 지난주·다다음 주·매주는 받은 날 기준으로 못 박지 않는다. 이미 붙은 날짜는 그대로
+        if not (m["rel"] or m["wd"]) or m["wk"] in ("다다음", "지난", "저번", "매"):
+            continue
+        day = _day_of(m, start)
+        if day and not text[m.end() :].lstrip().startswith("("):
+            text = f"{text[: m.end()]}({md(day.isoformat())}){text[m.end() :]}"
+    return text
 
 
 # ── 카톡 붙여넣기 정리(PC 카톡 복사 형식) ─────────────────────────────────────────────────
@@ -1665,6 +1895,7 @@ _NUMERIC = re.compile(
 
 def _leftover(ref: Reference, text: str) -> tuple[list[str], bool]:
     """`text` 에 남은 품목일 수 있는 낱말과, 품목 말이 아닌 낱말이 섞였는가."""
+    text = _drop_dates(text)
     mixed = bool(_SIGNED.search(text) or _ADDRESS.search(text))
     mixed = mixed or bool(RE_CONSULT.search(text) and _ASKING.search(text))
     if asked := _ORDERING.search(text):
@@ -1721,9 +1952,13 @@ def _starts_item(ref: Reference, text: str) -> bool:
 # 칸에 담긴 말에 붙는 조사·말끝과 부탁·인사 — 이것뿐인 토막은 잃을 것이 없다
 _FILLER = re.compile(
     rf"(?>{_ORDERING.pattern}|(?:감사|부탁드리)(?:하)?겠습니다|{'|'.join(_SMALL_TALK)}|"
-    r"이랑|랑|하고|으로|로|씩|만|요|이요|은|는|이|가|을|를|도|과|와|에|의|정도|쯤|짜리|더|추가|또|및|"
+    r"아니면|또는|이나|나|이랑|랑|하고|까지|날|자로|으로|로|씩|만|요|이요|은|는|이|가|을|를|도|과|와|에|의|정도|쯤|짜리|더|추가|또|및|"
     r"그리고|[^0-9A-Za-z가-힣])*+"
 )
+
+
+# 날짜 말을 빼면 이것만 남는 줄은 배송일 칸에 다 담겼다(「12/20 배송」)
+_DATE_ONLY = re.compile(r"(?:까지|날|자로|쯤|에|요|이요|배송|[^0-9A-Za-z가-힣])*")
 
 
 def _spans_of(ref: Reference, text: str, names: Sequence[str], phones: set[str]) -> list[slice]:
@@ -1760,10 +1995,11 @@ def _unplaced(
     names: Sequence[str],
     phones: set[str],
     lines: Sequence[Line],
+    when: tuple[str, str],
 ) -> str:
     """품목 줄에서 어느 칸에도 못 들어간 글. 빈 품목 줄의 이름은 그 줄에 담긴 것이다."""
     masked = _unmark(text)
-    taken = _spans_of(ref, masked, names, phones)
+    taken = _spans_of(ref, masked, names, phones) + _date_spans(masked, *when)
     # 고른 품목의 이름·규격 낱말과, 빈 품목 줄에 담긴 낱말
     words: set[str] = set()
     for line in lines:
@@ -1799,11 +2035,7 @@ def _unnamed(ref: Reference, text: str) -> str:
 
 
 # 되풀이 말과 함께면 횟수·곳에 더해 시각·요일도 적힌 수가 한 번 치라는 뜻이다(#345)
-_WHEN = re.compile(r"(?<!\d)\d{1,2}시(?!간)|[월화수목금토일](?:요일|욜)")
-# 되풀이 말이 없어도 날짜·요일이 서로 다르게 둘 이상이면 여러 번이다
-_DAYS = tuple(
-    re.compile(p) for p in (r"(?<!\d)(?:\d{1,2}월\s?)?\d{1,2}일", r"[월화수목금토일](?:요일|욜)")
-)
+_HOUR = re.compile(r"(?<!\d)\d{1,2}시(?!간)")
 # 곳(층·호)은 나눔표로 이어진 토막마다 한 곳이다(#350). 나눔표는 글자·숫자가 아닌 것 전부와 이음말,
 # 숫자 뒤의 띄어쓰기. 토막은 숫자(앞에 글자가 붙은 것 포함)나 「지하」.
 _SEGMENT = r"(?:지하[^\S\n]?\d+|(?:[A-Za-z]+-?|[^\W\d_ㆍᆞ]*)\d+|지하)"  # ㆍ 는 낱말 글자다
@@ -1935,9 +2167,18 @@ def _repeats(ref: Reference, text: str) -> bool:
     """「10포씩 / 2층 3층」「10포 5일, 12일」 — 적힌 수가 전부인지 알 수 없다(#330·#345)."""
     masked = _mask_item_numbers(ref, PHONE.sub(lambda m: "#" * len(m[0]), text))
     if _EVERY.search(masked):
-        return bool(_COUNTED.search(masked) or _WHEN.search(masked))
-    days = ({"".join(m[0].split()) for m in p.finditer(masked)} for p in _DAYS)
-    return any(len(d) > 1 for d in days) or _joined(ref, masked) or _two_places(ref, masked)
+        weekday = any(re.search("요일|욜", m[0]) for m, _ in _said_dates(masked))
+        return weekday or bool(_COUNTED.search(masked) or _HOUR.search(masked))
+    return _joined(ref, masked) or _two_places(ref, masked)
+
+
+def _many_days(text: str) -> bool:
+    """날짜나 요일이 서로 다르게 둘 이상인가 — 고를 칸이 없는 변경 글의 수량은 비워 둔다."""
+    said: dict[bool, set[str]] = {True: set(), False: set()}  # 요일 말인가
+    for m, _ in _said_dates(PHONE.sub(lambda m: "#" * len(m[0]), text)):
+        if m["wd"] or m["dd"] or m["mo"] or m["mrel"]:
+            said[bool(m["wd"])].add("".join(m[0].split()))
+    return any(len(words) > 1 for words in said.values())
 
 
 # 위 숫자(_NOT_COUNT)를 버려도 되는 것은 주소·시각·금액·날짜로 읽힐 때뿐이다(#340)
@@ -1947,23 +2188,19 @@ _DROPPED = re.compile(
 )
 _READ = re.compile(
     rf"{_NUMBER}\s?(?:(?:만|천|억)?원|번지|번길|번째|호|층|월분)|"  # 금액·주소
-    r"(?<!\d)(?:(?:19|20)\d\d년|(?:1[0-2]|[1-9])월|\d{1,2}분\s?(?:전|뒤|후))|"
-    # 날짜. 「3일 간격」「3일에 한 번」은 아니다
-    r"(?<!\d)\d{1,2}일(?=\s?(?:에(?!\s?한\s?번)|날|자|뒤|후|내|이내|쯤|경|도착|출고|\(|\d{1,2}시|"
-    rf"{_SPEECH.pattern})|\s*(?:[,.!~)]|$))",
-    re.MULTILINE,
+    r"(?<!\d)(?:(?:19|20)\d\d년|(?:1[0-2]|[1-9])월|\d{1,2}분\s?(?:전|뒤|후))"
 )
 # 때 말이 앞뒤에 붙은 시각. 둘 이상이면 여러 번이라는 뜻일 수 있어 읽었다고 하지 않는다
 _CLOCK = r"\d{1,2}시(?:\s?\d{1,2}분|\s?반)?"
 _TIME = re.compile(
-    rf"(?:오전|오후|아침|저녁|점심|낮|밤|일|오늘|내일|모레|글피)\s?{_CLOCK}"
+    rf"(?:오전|오후|아침|저녁|점심|낮|밤|일|오늘|내일|모레|글피|#)\s?{_CLOCK}"
     rf"|(?<!\d){_CLOCK}\s?(?:에|부터|이전|이후|전|경|배송|배달|도착|출고)"
 )
 
 
 def _dropped(ref: Reference, text: str) -> bool:
     """수량으로 쓰지 않고 버린 숫자+셈 말이 글에 남았는가 — 있으면 적힌 수가 전부가 아닐 수 있다."""
-    masked = _DUE.sub(lambda m: "#" * len(m[0]), PHONE.sub(lambda m: "#" * len(m[0]), text))
+    masked = _mask_times(PHONE.sub(lambda m: "#" * len(m[0]), text))
     masked = _mask_item_numbers(ref, masked)
     times = [m.span() for m in _TIME.finditer(masked)]
     read = [m.span() for m in _READ.finditer(masked)] + (times if len(times) < 2 else [])
@@ -1986,6 +2223,8 @@ def build_lines(ref: Reference, text: str) -> list[Line]:
     )  # 같은 길이 — 줄 원문은 src 에서 되찾는다
     numbered = body
     body = _unmark(body)  # 번호는 조각을 나눌 뿐이다
+    # 「12. 20.」의 점에서 조각이 갈리지 않게 한다 — 길이는 그대로
+    body = re.sub(_DOTTED, lambda m: f"{m['pm']}/{m['pd']}".ljust(len(m[0])), body)
     unsure = _repeats(ref, body) or _dropped(ref, body)
     places = _place_spans(ref, body)
     spans, start = [], 0
@@ -2089,8 +2328,9 @@ class Reading:
 
 def read(ref: Reference, text: str, day: str) -> Reading:
     """주문 글의 줄·배송일·물음. 새 해석·종류 바꾸기·옛 초안 열기가 같이 쓴다."""
-    delivery, flag = delivery_from(text, day)
-    return Reading(build_lines(ref, text), delivery, flag, [])
+    said = _mask_item_numbers(ref, PHONE.sub(lambda m: "#" * len(m[0]), text))
+    delivery, flag, asks = delivery_from(said, day)
+    return Reading(build_lines(ref, text), delivery, flag, asks)
 
 
 def parse(
@@ -2154,7 +2394,8 @@ def parse(
         names = _party_names(ref, who, body_text, draft.customer.code)
         buyer = ref.customer(draft.customer.code)
         phones = _phones(buyer.phone) if buyer else set()
-        draft.note = order_note(ref, body_text, names, phones, draft.lines)
+        when = (day, draft.delivery_date)
+        draft.note = order_note(ref, body_text, names, phones, draft.lines, when)
     elif kind == "change":
         q = qtys[-1] if qtys else None
         if mentioned:
@@ -2162,7 +2403,7 @@ def parse(
         else:
             found = re.search(r"[가-힣]*비닐|[가-힣]*약|[가-힣]*비료", body_text)
             item_text = found[0] if found else ""
-        unsure = _repeats(ref, no_photo) or _dropped(ref, no_photo)
+        unsure = _repeats(ref, no_photo) or _many_days(no_photo) or _dropped(ref, no_photo)
         line = make_line(ref, body_text, item_text, None if unsure else q)
         line.from_qty = qtys[0].raw if len(qtys) > 1 else ""
         draft.lines = [line]
@@ -2243,7 +2484,8 @@ def validate(ref: Reference, draft: Draft, ledger: Sequence[Row] | None = None) 
                 miss.append({"field": f"line{i}.unit", "msg": f"{i + 1}줄 단위"})
             elif issue := unit_issue(ref, line, line.code):
                 miss.append({"field": f"line{i}.unit", "msg": f"{i + 1}줄 단위({issue})"})
-        if not draft.delivery_date:
+        asked_date = any(a.kind == "date" for a in draft.asks or ())
+        if not draft.delivery_date and not asked_date:
             miss.append({"field": "deliveryDate", "msg": "배송일"})
         for ask in draft.asks or ():
             if not (ask.answer or (ask.kind == "date" and draft.delivery_date)):
