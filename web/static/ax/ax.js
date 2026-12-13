@@ -529,6 +529,15 @@ window.addEventListener("pageshow", () => {
     return el.value !== (options.findLast((o) => o.defaultSelected) ?? options[0])?.value;
   };
 
+  // 품목 줄 칸은 화면 줄 번호가 아니라 초안 줄 번호(`at-*`)에 묶는다 — 막힌 화면은 뺀 줄 없이 다시 그려 번호가 당겨진다.
+  const LINE = /^(code|qty|unit|drop|dup)-(\d+)$/;
+  const field = (form, el) => {
+    const [, name, i] = el.name.match(LINE) ?? [];
+    return name ? { name, line: Number(form.elements[`at-${i}`]?.value ?? i) } : { name: el.name };
+  };
+  const goneLines = () => forms().card?.elements.lines?.dataset.gone?.split(" ").map(Number) ?? [];
+  const lineCount = () => Number(forms().card?.elements.lines?.value ?? 0) + goneLines().length;
+
   const save = () => {
     const items = [];
     for (const [form, element] of Object.entries(forms())) {
@@ -536,17 +545,40 @@ window.addEventListener("pageshow", () => {
       const touched = new Set(all.filter(changed).map((el) => el.name));
       for (const el of all) {
         if (!("unsaved" in box.dataset) && !touched.has(el.name)) continue;
-        items.push({ form, name: el.name, of: checkable(el) ? el.value : "", value: value(el) });
+        items.push({ form, ...field(element, el), of: checkable(el) ? el.value : "", value: value(el) });
       }
     }
+    // 막힌 화면에 없는 초안 줄은 뺀 줄이다.
+    for (const line of goneLines()) items.push({ form: "card", name: "drop", line, of: "1", value: true });
     const { seen, customer } = box.dataset;
     store((s) =>
       items.length
-        ? s.setItem(key, JSON.stringify({ flow: queue?.dataset.queue, seen, customer, items }))
+        ? s.setItem(key, JSON.stringify({ flow: queue?.dataset.queue, seen, customer, lines: lineCount(), items }))
         : s.removeItem(key),
     );
   };
   const note = (which) => (box.querySelector(`[data-keep-note="${which}"]`).hidden = false);
+
+  const control = (form, name, of) =>
+    controls(forms()[form]).find((c) => c.name === name && (!checkable(c) || c.value === of));
+  const holds = (el, code) => el && (el.tagName !== "SELECT" || [...el.options].some((o) => o.value === code));
+
+  // 카드의 거래처 칸은 그 사이 꼴이 바뀔 수 있다(목록 → 후보 라디오 → 제안 패널). 고른 코드를 지금 있는 칸에 넣는다.
+  // 패널에는 고르기만 하고 「같음」은 누르지 않는다. 넣을 칸이 없으면 null 이다.
+  const customerFields = (code) => {
+    const list = control("card", "customer", "");
+    if (list?.tagName === "SELECT") return holds(list, code) ? [[list, code]] : null;
+    const radios = controls(forms().card).filter((c) => c.name === "customer");
+    const other = control("card", "customer_other", "");
+    if (!code) return radios.some((c) => c.checked) ? null : [];
+    const radio = radios.find((c) => c.value === code);
+    if (radio) return [[radio, true], ...(other ? [[other, ""]] : [])];
+    if (holds(other, code)) return [...radios.map((c) => [c, false]), [other, code]];
+    const candidate = control("customer", "candidate", code);
+    if (candidate) return [[candidate, true]];
+    const panel = control("customer", "other", "");
+    return holds(panel, code) ? [[panel, code]] : null;
+  };
 
   const restore = () => {
     const kept = JSON.parse(store((s) => s.getItem(key)) ?? "null");
@@ -558,17 +590,32 @@ window.addEventListener("pageshow", () => {
     }
     // 그 사이 거래처를 맞췄으면 거래처 고르기만 버린다 — 나머지는 저장 막기(판)가 그대로 본다.
     const matched = kept.customer !== box.dataset.customer;
-    const found = [];
+    const wanted = []; // [칸, 남긴 값]
+    const picks = []; // 카드의 거래처 칸
+    let lost = false;
     for (const item of kept.items) {
       if (matched && (item.form === "customer" || item.name.startsWith("customer"))) {
-        note("lost");
-        continue;
+        lost = true;
+      } else if (item.form === "card" && ["customer", "customer_other"].includes(item.name)) {
+        picks.push(item);
+      } else if (item.line !== undefined && kept.lines !== lineCount()) {
+        lost = true; // 초안 줄을 확실히 맞출 수 없다
+      } else {
+        const name = item.line === undefined ? item.name : `${item.name}-${item.line}`;
+        const el = control(item.form, name, item.of);
+        if (el) wanted.push([el, item.value]);
+        else if (item.value) lost = true;
       }
-      const el = controls(forms()[item.form]).find(
-        (c) => c.name === item.name && (!checkable(c) || c.value === item.of),
-      );
-      if (el && value(el) !== item.value) found.push([el, item.value]);
     }
+    if (picks.length) {
+      // 「다른 거래처」가 후보 고르기보다 먼저다(서버와 같다).
+      const chosen =
+        picks.find((p) => p.name === "customer_other" && p.value) ?? picks.find((p) => p.of && p.value);
+      const fields = customerFields(chosen ? chosen.of || chosen.value : (picks.find((p) => !p.of)?.value ?? ""));
+      if (fields) wanted.push(...fields);
+      else lost = true;
+    }
+    const found = wanted.filter(([el, was]) => value(el) !== was);
     const set = () => {
       for (const [el, was] of found) el[checkable(el) ? "checked" : "value"] = was;
     };
@@ -576,7 +623,9 @@ window.addEventListener("pageshow", () => {
     // 처리·거래처·품목에 딸린 칸을 맞춘 뒤, 그 맞춤이 덮은 값을 다시 넣는다.
     for (const [el] of found) el.dispatchEvent(new Event("change", { bubbles: true }));
     set();
+    for (const [el, was] of found) if (was && el.closest("details")) el.closest("details").open = true;
     if (found.length) note("kept");
+    if (lost || wanted.some(([el, was]) => value(el) !== was)) note("lost");
     save();
   };
 

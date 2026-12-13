@@ -17,14 +17,14 @@
 </form>
 {% if empty %}<div role="alert" class="sc-alert ax-alert ax-alert--warning">{% include "web/_icon.html" with name="warn" %}<span>{{ board.day|date:"n/j" }} {{ empty }}에 실을 주문이 없어 출력하지 않았습니다.</span></div>{% endif %}
 {% if picked %}<ol class="ax-phist" aria-label="{{ picked }} 출력 기록">{% for p in printouts %}<li><a href="{% url 'orders:printout' slug=tenant.slug printout_id=p.pk %}">출력 <span class="ax-mono">{{ p.at|date:"H:i" }}</span> {{ p.by|person }}</a></li>{% empty %}<li>이 회차는 아직 출력하지 않았습니다</li>{% endfor %}</ol>{% endif %}
-{% if lines %}<div class="sc-table-scroll">
+{% if lines %}<div class="sc-table-scroll ax-board">
 <table class="sc-table">
 <caption class="sc-visually-hidden">배차표 {{ board.day|date:"n/j" }} {{ picked|default:"회차 미정" }}</caption>
 <thead><tr><th scope="col">순</th><th scope="col">거래처</th><th scope="col">품목 · 수량</th><th scope="col">표시</th><th scope="col">회차 · 기사</th></tr></thead>
 <tbody>
 {% for x in lines %}<tr{% if x.row.alert or x.row.cancelled %} class="ax-row--danger"{% endif %}>
 <td class="ax-mono">{{ forloop.counter }}</td>
-<td{% if x.row.cancelled %} class="ax-struck"{% endif %}><strong>{{ x.row.customer }}</strong>{% if x.row.apart %}{{ x.row.apart|unbroken:x.row.phone }}{% elif x.row.twin %} · {{ x.row.twin }}{% endif %}</td>
+<td{% if x.row.cancelled %} class="ax-struck"{% endif %}><strong>{{ x.row.customer }}</strong>{% if x.row.apart %}<span class="ax-apart"><span class="ax-apart-sep"> · </span>{{ x.row.apart|slice:"3:"|unbroken:x.row.phone }}</span>{% elif x.row.twin %} · {{ x.row.twin }}{% endif %}</td>
 <td{% if x.row.cancelled %} class="ax-struck"{% endif %}>{{ x.row.item }} {{ x.row.qty }}{% if x.row.note %}<div class="ax-muted">{{ x.row.note }}</div>{% endif %}</td>
 <td><span class="ax-marks">{% if x.unwritten %}<span class="sc-badge sc-badge--warning">엑셀에 아직 안 씀</span>{% endif %}{% if x.pending %}<span class="sc-badge sc-badge--warning">엑셀 반영 전</span>{% endif %}{% if x.row.alert %}<span class="sc-badge sc-badge--danger">출력 뒤 변경 · {{ x.row.alert }}</span>{% endif %}{% if x.row.cancelled %}<span class="sc-badge sc-badge--danger">출력 뒤 취소</span>{% endif %}{% if x.row.duplicated %}<span class="sc-badge sc-badge--danger">엑셀에 겹친 줄</span>{% endif %}</span></td>
 <td><div class="ax-pick ax-pick--stack"><select form="board" name="round-{{ x.row.id }}" class="sc-select" aria-label="{{ x.row.customer }}{{ x.row.apart }} {{ x.row.item }} 회차">

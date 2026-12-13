@@ -362,7 +362,9 @@ class OrderFlow(flows.Flow):
 
     def failed_card(self, message: Message, post: QueryDict, error: flows.Missing) -> flows.Card:
         change = card_edits(message, post)
-        draft = services.apply_edits(services.current_draft(message), change)
+        draft = services.current_draft(message)
+        saved = len(draft.lines)
+        draft = services.apply_edits(draft, change)
         card = flows.Card(
             message,
             draft,
@@ -372,6 +374,8 @@ class OrderFlow(flows.Flow):
         )
         if change.lines_posted:
             card.extra["at"] = {i: line.at for i, line in enumerate(change.lines)}
+            # 이 화면에 없는 저장한 초안 줄(뺀 줄) — 고치던 값이 줄 번호를 잃지 않게 한다(ax.js)
+            card.extra["gone"] = sorted(set(range(saved)) - {line.at for line in change.lines})
         return card
 
     def confirm(self, message: Message, post: QueryDict, by: AbstractBaseUser) -> flows.Confirmed:

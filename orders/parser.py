@@ -1366,7 +1366,8 @@ def keep_dropped(draft: Draft, dropped: Sequence[Line], ref: Reference | None = 
 def _without_kept(ref: Reference | None, draft: Draft, dropped: Line) -> str:
     """뺀 품목과 남는 품목이 한 조각이면 남는 품목의 「이름 수량」만 잘라 낸 나머지(#423).
 
-    남는 품목마다 그 자리가 꼭 하나로 짚이지 않으면 조각 전체를 돌려준다.
+    남는 품목마다 그 자리가 꼭 하나로 짚이지 않거나, 수량 바로 뒤에 조사·말이 붙어 있으면
+    어느 품목의 말인지 몰라 조각 전체를 돌려준다.
     """
     raw = dropped.raw
     mates = [x for x in draft.lines if (x.raw, x.line_text) == (raw, dropped.line_text)]
@@ -1378,18 +1379,22 @@ def _without_kept(ref: Reference | None, draft: Draft, dropped: Line) -> str:
     qtys = find_qtys(raw, ref)
     cuts: list[tuple[int, int]] = []
     for line in mates:
+        # 사람이 코드를 고쳤을 수 있어 원문 낱말의 이름으로 짚는다 — 수량이 같은 품목을 가린다
+        item = norm(line.item)
+        mine = max((n for n in names if item.endswith(n)), key=len, default="")
         found = []
         for q in qtys:
             if (q.value, q.unit) != (line.qty_raw, line.unit_raw):
                 continue
             words = list(re.finditer(r"\S+", raw[: q.index]))
             for i, word in enumerate(words):  # 가장 긴 품목 이름부터
-                if norm(raw[word.start() : q.index]) in names:
+                if (name := norm(raw[word.start() : q.index])) in names:
                     # 조각 앞머리의 거래처 이름은 그 줄의 거래처 칸에 있다
                     lead = all(w[0] in own for w in words[:i])
-                    found.append((0 if lead else word.start(), q.end))
+                    if name == mine:
+                        found.append((0 if lead else word.start(), q.end))
                     break
-        if len(found) != 1:
+        if len(found) != 1 or raw[found[0][1] :][:1].strip():
             return raw
         cuts += found
     left, done = [], 0

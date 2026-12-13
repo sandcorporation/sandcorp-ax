@@ -214,8 +214,8 @@ def test_board_and_printout_tell_which_of_two_same_names(two_tenants: tuple[Seat
         ("XL2", row | {"customer_code": "B1", "customer_name": "박말순"}),
     )
     told = (
-        "<strong>김영수</strong> · 청계면 2길 · "
-        '<span style="white-space: nowrap">010-0000-0002</span></td>'
+        '<strong>김영수</strong><span class="ax-apart"><span class="ax-apart-sep"> · </span>'
+        '청계면 2길 · <span style="white-space: nowrap">010-0000-0002</span></span></td>'
     )
     day = "dispatch/?day=2026-04-15&round=오전"
     board = a.client.get(a.url(day)).content.decode()
@@ -226,7 +226,10 @@ def test_board_and_printout_tell_which_of_two_same_names(two_tenants: tuple[Seat
     form = {"day": "2026-04-15", "action": "print:오전"}
     sheet = a.client.post(a.url("dispatch/"), form)["Location"]
     page = a.client.get(sheet).content.decode()
-    assert told in page
+    assert (  # 인쇄 모양은 한 줄 그대로
+        "<strong>김영수</strong> · 청계면 2길 · "
+        '<span style="white-space: nowrap">010-0000-0002</span></td>' in page
+    )
     assert '<strong>박말순</strong><div class="ax-mono">010-0000-0003</div></td>' in page
 
 

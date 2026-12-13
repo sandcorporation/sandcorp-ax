@@ -55,7 +55,7 @@
 </div>{% endif %}
 {% endif %}
 
-<input type="hidden" name="lines" value="{{ d.lines|length }}">
+<input type="hidden" name="lines" value="{{ d.lines|length }}"{% if card.extra.gone %} data-gone="{{ card.extra.gone|join:' ' }}"{% endif %}>
 {% if d.kind == "order" or d.kind == "change" or d.lines %}
 <fieldset class="ax-lines">
 <legend class="sc-field-label">품목</legend>
