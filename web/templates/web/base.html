@@ -37,7 +37,7 @@
   let channel;
   if (window.BroadcastChannel) {
     channel = new BroadcastChannel("ax-login");
-    // ax.js 는 탭에 남겨 둔 고치던 값을 버린다(#422).
+    // ax.js 는 탭에 남겨 둔 고치던 값을 버린다(이슈 422).
     channel.onmessage = () => dispatchEvent(new Event("ax-login"));
     try {
       if (localStorage.axMark !== mark) {

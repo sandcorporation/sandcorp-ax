@@ -47,7 +47,7 @@
 {% endfor %}
 </nav>
 
-{# 고치던 값(ax.js, #422): 건·본 판이 같을 때만 되살리고, 거절된 화면의 값은 저장 안 한 값이다. #}
+{# 고치던 값(ax.js, 이슈 422): 건·본 판이 같을 때만 되살리고, 거절된 화면의 값은 저장 안 한 값이다. #}
 <section class="sc-panel ax-detail" aria-labelledby="dt-h"{% if current %} data-keep="{{ m.id }}" data-seen="{{ version }}|{{ m.state }}" data-customer="{{ m.customer_code }}"{% if card.errors or card.dups or cf.posted %} data-unsaved{% endif %}{% endif %}>
 {% if dropped_view %}
 <div class="sc-panel-section ax-dt-head">

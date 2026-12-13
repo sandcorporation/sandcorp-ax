@@ -468,7 +468,7 @@ window.addEventListener("pageshow", () => {
   for (const form of document.querySelectorAll("form[data-sent]")) delete form.dataset.sent;
 });
 
-// 확인할 건에서 고치던 값(#422): 다른 건·메뉴에 다녀와도 남게 이 탭의 저장소에 둔다. 주문 글에는 이름·전화번호가
+// 확인할 건에서 고치던 값(이슈 422): 다른 건·메뉴에 다녀와도 남게 이 탭의 저장소에 둔다. 주문 글에는 이름·전화번호가
 // 있어 로그인·회사가 바뀌거나, 로그아웃하거나, 건이 끝나면 버린다. 저장한 값이 아니라서 되살리면 알린다.
 (() => {
   const KEEP = "ax-keep:";
