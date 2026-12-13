@@ -2418,6 +2418,11 @@ _PERSON = re.compile(r"(?:과장|대리|주임|계장|차장|부장|팀장|실�
 _PAPER = re.compile(r"(?<![A-Za-z])(?:A[3-5]|B[45])(?![-\d]|\s?[층호동]|\s?[,·~/]\s?[A-Z]?\d)")
 # 물건을 맡기거나 전화하는 곳은 받는 곳이 아니다(「부재 시 경비실에 맡겨 주세요」)
 _LEFT_AT = re.compile(r"(?:에|에다)?\s?(?:맡|전화|연락)")
+# 「1,000 호미」의 000, 「10 호스」의 10 은 호수가 아니다. 띄어 쓴 「호…」 낱말은 물건이다
+_NOT_HO = re.compile(
+    r"(?<![\d,])\d{1,3}(?:,\d{3})*,000(?!\d)"
+    r"|\d+(?=[^\S\n]+호(?!로|에|랑|이랑|와|과|도|요|입|이|는|은|을|를|까지|실|하고|부터|만)[가-힣])"
+)
 
 
 @dataclass
@@ -2448,7 +2453,8 @@ def _placeless(ref: Reference, text: str) -> str:
     """곳이 아닌 것(전화·길 번호·날짜·수량·품목·거래처)을 같은 길이로 가린 글."""
     counted = [(q.index, q.end) for q in _counted_qtys(ref, text)]
     text = _mask_item_numbers(ref, PHONE.sub(lambda m: "#" * len(m[0]), text))
-    text = _PAPER.sub(lambda m: "#" * len(m[0]), text)
+    for pattern in (_PAPER, _NOT_HO):
+        text = pattern.sub(lambda m: "#" * len(m[0]), text)
 
     def street(m: re.Match[str]) -> str:
         if m["no"]:  # 「회의실로 301, 302호」의 301 은 호수다
@@ -2500,7 +2506,8 @@ def _floors(text: str) -> list[_Atom]:
             atoms.append(_Atom(start, end, "f", word, unit))
         if atoms:
             atoms[-1].end = m.end()
-            if lead and not _SPEECH.fullmatch(lead) and not _STOP.search(lead):
+            # 「10포씩 301호」의 「씩」은 가려진 수량의 남은 말이다
+            if lead not in ("", "씩") and not _SPEECH.fullmatch(lead) and not _STOP.search(lead):
                 atoms[0].name = f"{lead} {atoms[0].name}"
         out += atoms
     return sorted(out, key=lambda a: a.start)
@@ -2579,6 +2586,14 @@ def _floored(group: Sequence[_Atom]) -> set[tuple[str, str]]:
     return {(a.unit, a.name) for a in group if a.kind == "f"}
 
 
+def _within(floors: set[tuple[str, str]], seen: set[tuple[str, str]]) -> bool:
+    """앞에 적은 층·호를 다시 부른 것인가 — 「행복상사 3층」 뒤의 「3층」은 같은 곳이다."""
+    return all(
+        any(u == v and (a == b or a.endswith(f" {b}") or b.endswith(f" {a}")) for v, b in seen)
+        for u, a in floors
+    )
+
+
 def _groups(text: str, atoms: Sequence[_Atom]) -> list[list[_Atom]]:
     """토막을 곳으로 묶는다. 붙어 있으면 한 곳이고, 같은 갈래가 또 오면 다음 곳이다."""
     groups: list[list[_Atom]] = []
@@ -2630,7 +2645,8 @@ def places(ref: Reference, text: str) -> list[str]:
             )
             known, more = _named(seen), _named(group)
             if _floored(group):
-                again = _floored(group) <= _floored(seen) and (known <= more or more <= known)
+                again = _within(_floored(group), _floored(seen))
+                again = again and (known <= more or more <= known)
                 again = again and not apart
             else:
                 again = more <= known
