@@ -170,6 +170,33 @@ OK_LABEL = {
 }
 
 
+def _resent(flow: str, messages: Sequence[Message]) -> set[str]:
+    """보낸 사람·원문이 모두 같은 확인 전 건이 또 있는 건(#403). 한 붙여넣기에서 나뉜 형제 건은
+    세지 않고, 보낸 사람이 비면 같다고 보지 않는다."""
+    waiting = [m for m in messages if m.state in Message.OPEN and m.draft.get("sender")]
+    if not waiting:
+        return set()
+    seen: dict[tuple[str, str], set[str]] = {}
+    others = Message.objects.filter(
+        state__in=Message.OPEN,
+        paste__flow=flow,
+        draft__sender__in=[m.draft["sender"] for m in waiting],
+    ).values_list("draft__sender", "text", "paste_id")
+    for sender, text, paste in others:
+        seen.setdefault((sender, text.strip()), set()).add(paste)
+    return {m.pk for m in waiting if seen[m.draft["sender"], m.text.strip()] - {m.paste_id}}
+
+
+def _ai_items(card: flows.Card) -> dict[int, list[str]]:
+    """카드의 줄마다 AI 품목 후보. 막힌 화면은 뺀 줄이 없어 저장한 줄 번호(`at`)로 찾는다."""
+    ai = card.message.ai
+    hints = ai.get("lines", {}) if isinstance(ai, dict) else {}
+    at = card.extra.get("at", {})
+    return {
+        i: hints.get(str(at.get(i, i)), {}).get("code", []) for i in range(len(card.draft.lines))
+    }
+
+
 def _draft(card: flows.Card) -> parser.Draft:
     d = card.draft
     return d if isinstance(d, parser.Draft) else parser.draft_from_dict(d)
@@ -289,6 +316,7 @@ class OrderFlow(flows.Flow):
         by_id = {r.id: r for r in rows}
         index = LinkIndex(ref, rows)
         picks = dispatch.picks()
+        resent = _resent(self.key, messages)
         panels = customers.panels([m.pk for m in messages])
         out: list[flows.Card] = []
         for message in messages:
@@ -309,8 +337,9 @@ class OrderFlow(flows.Flow):
             card.extra["customer_options"] = list(dict.fromkeys(options))
             card.extra["picker"] = _link_picker(index, draft, card.extra["customer_options"])
             card.extra["duplicates"] = {
-                d.line: d.rows for d in parser.find_duplicates(ref, draft, rows)
+                d.line: d.rows for d in parser.suspect_duplicates(ref, draft, rows, _ai_items(card))
             }
+            card.extra["resent"] = message.pk in resent
             if draft.kind == "inquiry":
                 card.extra["answers"] = [
                     Answer(
@@ -581,7 +610,8 @@ class OrderFlow(flows.Flow):
             out.append(flows.Flag("동명 거래처", "warning"))
         if card.message.ai:
             out.append(flows.Flag("AI 후보", "ai"))
-        if draft.dup_warn or any(card.extra.get("duplicates", {}).values()):
+        resent = card.extra.get("resent")
+        if draft.dup_warn or resent or any(card.extra.get("duplicates", {}).values()):
             out.append(flows.Flag("중복 의심", "danger"))
         if any(line.conversion for line in draft.lines):
             out.append(flows.Flag("환산", "info"))
@@ -592,6 +622,8 @@ class OrderFlow(flows.Flow):
     def alerts(self, card: flows.Card) -> list[flows.Alert]:
         draft = _draft(card)
         out = [flows.Alert("중복 등록 의심.", w, "danger") for w in draft.dup_warn]
+        if card.extra.get("resent"):
+            out.append(flows.Alert("중복 의심.", "같은 글이 확인 전에 또 있습니다", "warning"))
         out += [flows.Alert("확인하세요.", w, "warning") for w in draft.warnings]
         return out
 

@@ -1297,23 +1297,44 @@ class Duplicate:
 
 
 def find_duplicates(ref: Reference, draft: Draft, ledger: Sequence[Row] | None) -> list[Duplicate]:
+    """확인을 막는 중복 — 정해진 품목의 줄만 본다."""
+    codes = [[line.code] if line.code else [] for line in draft.lines]
+    return _duplicates(ref, draft, ledger, codes)
+
+
+def suspect_duplicates(
+    ref: Reference, draft: Draft, ledger: Sequence[Row], hints: Mapping[int, Sequence[str]]
+) -> list[Duplicate]:
+    """미리 알리기 — 품목이 안 정해진 줄은 후보(해석 후보와 `hints` 의 줄별 AI 후보)로도 비교한다.
+    확인은 막지 않는다."""
+    codes = [
+        [line.code] if line.code else [*line.item_cands, *hints.get(i, ())]
+        for i, line in enumerate(draft.lines)
+    ]
+    return _duplicates(ref, draft, ledger, codes)
+
+
+def _duplicates(
+    ref: Reference, draft: Draft, ledger: Sequence[Row] | None, codes: Sequence[Sequence[str]]
+) -> list[Duplicate]:
+    """줄마다 `codes` 의 품목으로, 같은 거래처의 하루 안팎 같은 수량 장부 줄."""
     code = draft.customer.code
     if draft.kind != "order" or not code or not ledger or draft.more:
         return []
     out = []
-    for i, line in enumerate(draft.lines):
-        keys = qty_keys(ref, line.qty, line.unit, line.code)
-        if not line.code or not keys:
+    for i, (line, wanted) in enumerate(zip(draft.lines, codes, strict=True)):
+        keys = {c: found for c in wanted if (found := qty_keys(ref, line.qty, line.unit, c))}
+        if not keys:
             continue
         rows = [
             r
             for r in ledger
             if r.status != CANCELLED
-            and r.code == line.code
+            and r.code in keys
             and (r.customer_code == code or (not r.customer_code and code in r.customer_cands))
             and r.received_at
             and _day_diff(r.received_at, draft.date) <= 1
-            and any(k in keys for k in qty_keys(ref, r.qty, r.unit, r.code))
+            and any(k in keys[r.code] for k in qty_keys(ref, r.qty, r.unit, r.code))
         ]
         if rows:
             out.append(
