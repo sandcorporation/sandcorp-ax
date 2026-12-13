@@ -50,7 +50,8 @@ CASES = [
     ("agri", "상토 10부탁해요", [("S1", 10, "포")], OK),
     ("agri", "상토 10내일 보내주세요", [("S1", 10, "포")], OK),
     ("agri", "상토 10해주세요 비료 5포", [("S1", 10, "포"), ("N1", 5, "포")], OK),
-    ("agri", "10말뚝 5", [("K1", 10, "개"), ("K1", 5, "개")], OK),
+    # 앞 수량이 뒤 품목 이름을 빌리지 않는다(#335)
+    ("agri", "10말뚝 5", [(None, 10, None), ("K1", 5, "개")], BLOCKED),
     ("agri", "상토 10말뚝 5", [("S1", 10, "포"), ("K1", 5, "개")], OK),
     # 적은 단위는 남겨 환산 확인으로 막는다(#307·#322)
     ("agri", "상토 2톤", [("S1", 2, "톤")], BLOCKED),
@@ -162,29 +163,30 @@ CASES = [
     # 되풀이 말이 있는 건은 어느 줄의 날짜·시각·층·호든, 없어도 같은 꼴이 둘이면 막는다(#345)
     ("agri", "고토 10포씩\n2층 3층", [("G1", None, None)], BLOCKED),
     ("office", "복사지 3박스씩 2층 3층에", [("P1", None, None)], BLOCKED),
-    ("agri", "상토 10포 5일, 12일", [("S1", None, None)], BLOCKED),
+    # 두 날짜·요일은 수량을 비우지 않고 배송일 물음이 막는다(#303, test_dates)
+    ("agri", "상토 10포 5일, 12일", [("S1", 10, "포")], OK),
     ("agri", "상토 21포씩 보내주세요\n15일에\n25일에", [("S1", None, None)], BLOCKED),
     ("agri", "상토 23포씩 오전 10시, 오후 2시까지", [("S1", None, None)], BLOCKED),
     ("agri", "상토 24포 매일 3시에", [("S1", None, None)], BLOCKED),
     ("agri", "상토 26포 매주 월요일 10시에", [("S1", None, None)], BLOCKED),
     ("agri", "상토 10포씩 보내주세요\n302호", [("S1", None, None)], BLOCKED),
     ("agri", "상토 10포 매주 화요일", [("S1", None, None)], BLOCKED),
-    ("office", "볼펜 10EA 301호, 302호", [("B1", None, None)], BLOCKED),
-    ("office", "볼펜 10EA 2층, 3층", [("B1", None, None)], BLOCKED),
-    ("agri", "상토 10포 화요일 목요일에", [("S1", None, None)], BLOCKED),
-    ("office", "볼펜 10EA 12월 20일까지, 27일까지", [("B1", None, None)], BLOCKED),
+    ("office", "볼펜 10EA 301호, 302호", [("B1", 10, "EA")], BLOCKED),
+    ("office", "볼펜 10EA 2층, 3층", [("B1", 10, "EA")], BLOCKED),
+    ("agri", "상토 10포 화요일 목요일에", [("S1", 10, "포")], OK),
+    ("office", "볼펜 10EA 12월 20일까지, 27일까지", [("B1", 10, "EA")], OK),
     ("office", "볼펜 10EA 301호 2층", [("B1", 10, "EA")], OK),
     ("agri", "상토 10포 24일 10시", [("S1", 10, "포")], OK),
     ("agri", "상토 10포 12월 20일까지", [("S1", 10, "포")], OK),
     ("agri", "상토 10포 오후 3시까지", [("S1", 10, "포")], OK),
     ("agri", "상토 10포 5일에, 비료 5포 5일에", [("S1", 10, "포"), ("N1", 5, "포")], OK),
     # 호·층 앞의 쉼표는 천 단위가 아니라 늘어놓기다(#348)
-    ("office", "볼펜 10EA 301,302호", [("B1", None, None)], BLOCKED),
-    ("office", "볼펜 10EA 301,302호로 보내주세요", [("B1", None, None)], BLOCKED),
-    ("agri", "상토 10포 301,302호", [("S1", None, None)], BLOCKED),
-    ("agri", "상토 10포 301호,302호", [("S1", None, None)], BLOCKED),
-    ("agri", "상토 10포 101,102,103호에", [("S1", None, None)], BLOCKED),
-    ("agri", "상토 10포 2,3층", [("S1", None, None), (None, None, None)], BLOCKED),
+    ("office", "볼펜 10EA 301,302호", [("B1", 10, "EA")], BLOCKED),
+    ("office", "볼펜 10EA 301,302호로 보내주세요", [("B1", 10, "EA")], BLOCKED),
+    ("agri", "상토 10포 301,302호", [("S1", 10, "포")], BLOCKED),
+    ("agri", "상토 10포 301호,302호", [("S1", 10, "포")], BLOCKED),
+    ("agri", "상토 10포 101,102,103호에", [("S1", 10, "포")], BLOCKED),
+    ("agri", "상토 10포 2,3층", [("S1", 10, "포")], BLOCKED),  # 2 는 층 번호다
     ("office", "볼펜 1,000EA 302호", [("B1", 1000, "EA")], OK),
     # 곳은 토막마다 하나, 이름은 앞 낱말까지다 — 둘 이상이면 막는다(#350)
     ("agri", "상토 13포 B101,B102호로", ANY, BLOCKED),
@@ -225,7 +227,8 @@ CASES = [
     ("agri", "상토 301, 302호", ANY, BLOCKED),
     ("agri", "상토 2, 3층", ANY, BLOCKED),
     ("agri", "상토 9, 10층", ANY, BLOCKED),
-    ("agri", "본관 3층에 상토 10포\n별관 3층에 비료 5포", ANY, BLOCKED),
+    # 곳마다 제 수량이 있으면 나눠 가질 수량이 없다(#357)
+    ("agri", "본관 3층에 상토 10포\n별관 3층에 비료 5포", [("S1", 10, "포"), ("N1", 5, "포")], OK),
     # 품목 뒤의 단위 없는 수는 수량이지 곳 토막이 아니다(#352)
     ("agri", "상토 10\n3층으로 보내주세요", [("S1", 10, "포")], OK),
     ("agri", "상토 5\n3층으로 보내주세요", [("S1", 5, "포")], OK),
@@ -291,11 +294,12 @@ CASES = [
 @pytest.mark.parametrize(("who", "text", "expected", "blocked"), CASES, ids=[c[1] for c in CASES])
 def test_order_text(who: str, text: str, expected: list[tuple[object, ...]], blocked: bool) -> None:
     ref = P.reference_from_dict({"products": PRICE_LISTS[who], "vague": VAGUE})
-    lines = P.build_lines(ref, text)
-    found = [(line.code, line.qty, line.unit if line.qty is not None else None) for line in lines]
+    got = P.read(ref, text, "2026-12-12")
+    found = [(x.code, x.qty, x.unit if x.qty is not None else None) for x in got.lines]
     assert expected == ANY or found == expected
-    assert blocked == any(
-        not line.code or line.qty is None or P.unit_issue(ref, line, line.code) for line in lines
+    asked = any(a.kind == "places" for a in got.asks)  # 곳마다인지 고르기 전에는 막힌다(#357)
+    assert blocked == (
+        asked or any(not x.code or x.qty is None or P.unit_issue(ref, x, x.code) for x in got.lines)
     )
 
 
@@ -318,7 +322,8 @@ def test_two_joined_places_are_blocked(first: str, second: str, unit: str) -> No
         place = f"{first}{sep}{second}{unit}"
         for text in (f"상토 10포 {place}", f"상토 10포 {place}로 보내주세요", f"{place} 상토 10포"):
             lines = P.build_lines(ref, text)
-            if all(line.code and line.qty is not None for line in lines):
+            read = all(line.code and line.qty is not None for line in lines)
+            if read and len(P.places(ref, text)) < 2:
                 passed.append(text)
     assert passed == []
 
@@ -391,3 +396,70 @@ def test_a_remembered_unit_fills_a_comma_quantity() -> None:
     learned = P.confirm(ref, first, P.State(ledger=[])).state.unit_memory
     line = parse(learned).lines[0]
     assert (line.qty, line.unit) == (1250, "EA")
+
+
+# 띄어 쓴 한글 수는 한 수다. 앞자리를 잃지 않는다(#335 리뷰)
+@pytest.mark.parametrize(
+    ("who", "words", "qty"),
+    [
+        ("agri", "상토 열 두 포", 12),
+        ("agri", "상토 열 두포", 12),
+        ("agri", "상토 열 세포", 13),
+        ("agri", "상토 열 다섯 포", 15),
+        ("agri", "상토 스물 다섯 포", 25),
+        ("agri", "상토 서른 한 포", 31),
+        ("agri", "상토 이십 오포", 25),
+        ("agri", "상토 이십 오 포", 25),
+        ("agri", "상토 백 오십 포", 150),
+        ("agri", "상토 천 이백 오십 포", 1250),
+        ("office", "복사지 열 두 박스", 12),
+        ("office", "복사지 스물 네 박스", 24),
+        ("agri", "상토 열 포", 10),
+        ("agri", "상토 한 열 포", 10),  # 「한」은 「쯤」이다
+    ],
+)
+def test_a_spaced_korean_number_is_one_number(who: str, words: str, qty: int) -> None:
+    ref = P.reference_from_dict({"products": PRICE_LISTS[who], "vague": VAGUE})
+    assert [line.qty for line in P.build_lines(ref, words)] == [qty]
+
+
+# 「두 세 포」처럼 어림하는 말은 한 수로 만들지 않는다
+@pytest.mark.parametrize(
+    "words",
+    ["두 세 포", "한 두 포", "세 네 포", "네 다섯 포", "이 삼 포", "삼 사 포", "열 한 두 포"],
+)
+def test_an_estimate_is_not_a_quantity(words: str) -> None:
+    ref = P.reference_from_dict({"products": PRICE_LISTS["agri"], "vague": VAGUE})
+    assert [(line.code, line.qty) for line in P.build_lines(ref, f"상토 {words}")] == [("S1", None)]
+
+
+# 길 번호·지번의 번호는 수량이 아니다(#335 리뷰)
+@pytest.mark.parametrize(
+    ("who", "words", "qtys"),
+    [
+        ("office", "복사지 세종대로 110으로 보내주세요", [None]),
+        ("agri", "상토 은행로 37, 2층", [None]),
+        ("office", "복사지 필요합니다 주소 중앙로 12 3층", [None]),
+        ("agri", "상토 청송리 123", [None]),
+        ("agri", "상토 청송리 123-4", [None]),
+        ("agri", "고토 5포 솔내리 산 12", [5]),
+        ("agri", "상토 10포 솔내읍 중앙로 123", [10]),
+        ("agri", "상토 10포 보내주세요 주소는 은행로 37 2층입니다", [10]),
+        ("agri", "석회고토 11포 보내주세요. 주소는 가람면 가람길 12-3 입니다", [11]),
+        ("agri", "상토 10포 고토 5포 은행로12길 37", [10, 5]),
+        ("agri", "상토 10포요\n주소 솔내읍 청송리 123-4", [10]),
+        ("office", "복사지 3박스\n세종대로 110번길 5", [3]),
+        # 길 이름이 아닌 말 뒤의 수는 그대로 수량이다
+        ("agri", "상토 추가로 10", [10]),
+        ("agri", "상토 바로 10", [10]),
+        ("agri", "상토 하우스로 10", [10]),
+        ("agri", "상토로 10", [10]),
+        ("office", "복사지 탕비실로 10", [10]),
+        ("agri", "상토 은행로 10포", [10]),
+    ],
+)
+def test_a_street_or_lot_number_is_not_a_quantity(
+    who: str, words: str, qtys: list[int | None]
+) -> None:
+    ref = P.reference_from_dict({"products": PRICE_LISTS[who], "vague": VAGUE})
+    assert [line.qty for line in P.build_lines(ref, words)] == qtys

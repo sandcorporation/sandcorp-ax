@@ -10,14 +10,18 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import Page, expect
 from pytest_django.live_server_helper import LiveServer
+from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat, seat
+from intake import flows
+from intake.models import Message
 from intake.tests.test_ledger_copy import OFFICE_MAP, confirm
 from intake.tests.test_ledger_upload import send
 
 pytestmark = [pytest.mark.e2e, pytest.mark.timeout(3, func_only=True)]
 
 OFFICE = Path(__file__).parent / "data" / "office.xlsx"
+ORDER = "[해든문구] [오전 9:00] 볼펜 20EA"
 
 # 탭: (종류, 코드 열, {장부 머리: 앱 칸}). 주문 탭에는 코드(id) 열이 없다.
 MAP: dict[str, tuple[str, str, dict[str, str]]] = {
@@ -73,17 +77,31 @@ def staff(transactional_db: None) -> Seat:
     return seat("alpha", role="staff")
 
 
-def test_staff_takes_an_order_then_downloads_and_closes_it(
-    page: Page, live_server: LiveServer, staff: Seat
-) -> None:
+@pytest.fixture
+def confirmed(staff: Seat) -> Seat:
+    """주문 한 건을 붙여 넣고 확인해 둔 직원."""
+    assert staff.client.post(staff.url(), {"text": ORDER}).status_code == 303
+    with with_tenant(staff.tenant):
+        message = Message.objects.get()
+        form = flows.of(message).confirm_form(message)
+    r = staff.client.post(staff.url(f"m/{message.pk}/"), dict(form.lists()))
+    assert r.status_code == 303
+    return staff
+
+
+def test_staff_takes_an_order(page: Page, live_server: LiveServer, staff: Seat) -> None:
     _as(page, live_server, staff, "")
-    page.locator("#paste").fill("[해든문구] [오전 9:00] 볼펜 20EA")
+    page.locator("#paste").fill(ORDER)
     page.get_by_role("button", name="건별로 나누기").click()
     button = page.locator('button[name="action"][value="confirm"]')
     button.click()
     expect(button).to_have_count(0)
 
-    page.goto(live_server.url + staff.url("writes/"))
+
+def test_staff_downloads_and_closes_it(
+    page: Page, live_server: LiveServer, confirmed: Seat
+) -> None:
+    _as(page, live_server, confirmed, "writes/")
     with page.expect_download() as download:
         page.get_by_role("link", name="엑셀로 내려받기").click()
     assert download.value.suggested_filename.endswith(".xlsx")

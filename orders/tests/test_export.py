@@ -273,9 +273,9 @@ def test_the_whole_written_line_reaches_excel(line: str, qty: str) -> None:
     with with_tenant(who.tenant):
         reference.replace(json.loads(DATA.read_text()))
     message = _paste(who, f"[박말순] [오전 9:00] {line}")
-    _confirm(
-        who, message, timedelta(seconds=20), **{"qty-0": qty, "unit-0": "포"}
-    )  # 두 곳이면 수량은 사람이 적는다
+    # 두 곳이면 곳마다인지 합친 수인지 고른다
+    picked = {"qty-0": qty, "unit-0": "포", "ask-places": "total"}
+    _confirm(who, message, timedelta(seconds=20), **picked)
 
     head, row = _download(who)  # 손으로 옮기는 엑셀
     assert dict(zip(head, row, strict=True))["받은 품목 글"] == line

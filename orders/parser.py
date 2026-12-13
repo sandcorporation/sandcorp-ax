@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import itertools
 import re
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
@@ -197,6 +198,7 @@ class Line:
     qty_reason: str = ""
     from_qty: str = ""
     dup_ok: list[str] = field(default_factory=list)
+    places: int = 1  # 「곳마다」를 고르면 곱할 곳 수 — 이 줄 원문에 적힌 곳만. 손으로 더한 줄은 1
 
 
 @dataclass
@@ -280,6 +282,26 @@ class Consult:
 
 
 @dataclass
+class Ask:
+    """줄로 담을 수 없어 사람이 골라야 확인되는 것. 답 전까지 `validate` 가 막는다."""
+
+    kind: str
+    words: list[str]  # 글에 적힌 말 — 화면과 Slack 에 그대로
+    options: list[str]
+    answer: str = ""  # 배송일 물음은 `delivery_date` 가 답이다
+
+    @property
+    def choices(self) -> list[tuple[str, str]]:
+        """(고를 값, 그 값을 말한 말)."""
+        return list(zip(self.options, self.words, strict=False))
+
+    @property
+    def unread(self) -> list[str]:
+        """고를 값으로 못 읽은 말."""
+        return self.words[len(self.options) :]
+
+
+@dataclass
 class Draft:
     original: str
     text: str
@@ -308,6 +330,32 @@ class Draft:
     source: str = "카톡"
     more: bool = False
     unit_memory: dict[str, UnitMemo] = field(default_factory=dict)
+    asks: list[Ask] | None = None  # None = 물음을 셈하기 전의 초안
+
+    @property
+    def date_ask(self) -> Ask | None:
+        return next((a for a in self.asks or () if a.kind == "date"), None)
+
+    @property
+    def split_ask(self) -> Ask | None:
+        return next((a for a in self.asks or () if a.kind == "split"), None)
+
+    @property
+    def places_ask(self) -> Ask | None:
+        return next((a for a in self.asks or () if a.kind == "places"), None)
+
+    def times(self, line: Line) -> int:
+        """칸의 수량이 곱해지는 곳 수 — 「곳마다」를 고른 건의 그 줄만 1 보다 크다."""
+        ask = self.places_ask
+        return line.places if ask and ask.answer == "each" else 1
+
+    @property
+    def each_results(self) -> list[tuple[Line, Number]]:
+        """「곳마다」를 고를 때 줄마다 나갈 수량."""
+        if not (ask := self.places_ask):
+            return []
+        picked = replace(self, asks=[replace(ask, answer="each")])
+        return [(x, ordered_qty(picked, x)) for x in self.lines if x.qty is not None]
 
     @property
     def date_guessed(self) -> bool:
@@ -483,9 +531,41 @@ _SPEECH = re.compile(
     r"부탁|보내|주세|주셔|주문|주라|줄래|줘|필요|갖다|가져|해|드려|드림|드립|요청|감사|고맙|"
     r"배송|배달|택배|바라|바랍|됨|됩|돼|주말|담주|새벽|오늘|내일|모레|글피|이번|다음|오전|오후|아침|저녁|점심|먼저|빨리|급|[월화수목금토일]요일"
 )
+_LONGER = re.compile("|".join(sorted(_WRITTEN, key=lambda u: (-len(u), u))))
 _HALF = re.compile(r"\s?반(?![가-힣])")  # 「두 포 반」 — 반을 버리지 않는다
 # 곱하기·치수 꼴(「2x15」「0.02 x 90」). 곱하지 않는다(#321).
 _TIMES = re.compile(rf"{_NUMBER}\s?[xX×*]\s?{_NUMBER}(?!\d|\.\d)")
+
+
+# 목록 번호 「1)」「2.」「①」「⑴」「1️⃣」 — 수량도 품목 이름도 아니다(#346). 「12. 20.」은 날짜다
+_MARK = re.compile(
+    r"[①-⒛❶-➓]|\d️?⃣"
+    r"|(?<![^\s,;/·])(\()?(\d{1,2})([.)\]])(?!\d)"
+    r"(?![^\S\n]*\d{1,2}[^\S\n]*(?:\.|일|$))(?=[^\S\n]*\S)"
+    r"(?!(?<=\.)[^\S\n]*(?:지하|[A-Za-z]{1,2}-?)?\d+[층호])",  # 「1. 2층」은 곳 둘일 수 있다
+    re.MULTILINE,
+)
+_BULLET = re.compile(r"[^\S\n]*(?:[-*•·][^\S\n]*)?")
+
+
+def _unmark(text: str) -> str:
+    """목록 번호를 같은 길이의 나눔표로 바꾼다. 줄 가운데 번호는 앞 번호에 이어지거나,
+    여는 괄호 없는 「)」일 때만 번호다(「상토 10. 고토」의 10 은 수량)."""
+    last = 0
+
+    def separator(m: re.Match[str]) -> str:
+        nonlocal last
+        if m[2] is not None:
+            start = text.rfind("\n", 0, m.start()) + 1
+            before = text[start : m.start()]
+            lone = not m[1] and m[3] == ")" and before.count("(") <= before.count(")")
+            n = int(m[2])
+            if not (lone or _BULLET.fullmatch(before) or (last and n == last + 1)):
+                return m[0]
+            last = n
+        return ";" * len(m[0])
+
+    return _MARK.sub(separator, text)
 
 
 @lru_cache(maxsize=64)
@@ -497,10 +577,15 @@ def _qty_pattern(tenant_units: frozenset[str]) -> re.Pattern[str]:
         f"(?i:{re.escape(u)})" + ("(?![A-Za-z])" if u[-1].isascii() and u[-1].isalpha() else "")
         for u in words
     )
+    others = "|".join(sorted(_WRITTEN - set(words), key=lambda u: (-len(u), u)))
+    # 「열 다섯」「이십 오」는 띄어 써도 한 수다
+    native = rf"(?<![가-힣])((?:{_TENS})(?:\s?(?:{_ONES}))?|(?:{_ONES}))\s?"
+    sino = r"(?<![가-힣])((?:[일이삼사오육칠팔구십백천]*[십백천]\s)*[일이삼사오육칠팔구십백천]+)"
     return re.compile(
         rf"({_NUMBER})(?!\d|\.\d)(?!\s?(?:번지|번길))"  # 「1번지」는 주소
-        rf"|(?<![가-힣])((?:{_TENS})(?:{_ONES})?|(?:{_ONES}))\s?({units})"
-        rf"|(?<![가-힣])([일이삼사오육칠팔구십백천]+)\s?({_UNITS})"
+        rf"|{native}({units})"
+        rf"|{sino}\s?({_UNITS})"
+        rf"|{native}({others})"
     )
 
 
@@ -530,11 +615,17 @@ def _native(s: str) -> int:
     for tens, n in _NATIVE_TENS.items():
         if s.startswith(tens):
             value = n
-            s = s[len(tens) :]
+            s = s[len(tens) :].lstrip()
             break
     if s:
         value += _NATIVE_ONES.get(s, 0)
     return value
+
+
+def _estimate(text: str, start: int, value: int, digits: dict[str, int]) -> bool:
+    """바로 앞이 하나 작은 수인가 — 「두 세 포」「이 삼 포」는 어림이다."""
+    before = re.search(r"(?<![가-힣])([가-힣])\s\Z", text[:start])
+    return before is not None and digits.get(before[1]) == value - 1
 
 
 def _names_item(ref: Reference | None, text: str) -> bool:
@@ -628,7 +719,8 @@ def _mask_item_numbers(ref: Reference | None, text: str) -> str:
         leads = "|".join(
             r"\s*".join(map(re.escape, w)) for w in sorted(p.aliases, key=len, reverse=True)
         )
-        pattern = rf"(?i)(?:{leads})\s*({r'\s*'.join(map(re.escape, tail))})"
+        # 꼬리 뒤의 「일」은 날짜다(「상토 20일 배송」)
+        pattern = rf"(?i)(?:{leads})\s*({r'\s*'.join(map(re.escape, tail))})(?!\s?일(?!요))"
         text = re.sub(
             pattern,
             lambda m: m[0][: m.start(1) - m.start()] + re.sub(r"\d", "#", m[1]),
@@ -668,11 +760,327 @@ def _digit_tail(name: str) -> str:
 PHONE = re.compile(r"(?<![\d-])0\d{1,2}[- .]?\d{3,4}[- .]?\d{4}(?![\d-])")
 
 
-# 기한 말의 숫자(「12월 20일까지」「3시 전에」)는 수량이 아니다(#277). 길이는 그대로 둔다.
-_DUE = re.compile(
-    r"(?:\d{1,2}월\s?)?\d{1,2}일\s?(?:까지|전에|안에|중)|\d{1,2}월\s?\d{1,2}일|"
-    r"\d{1,2}시(?:\s?\d{1,2}분)?\s?(?:까지|전에|안에|쯤|중)"
+# ── 날짜 말 ──────────────────────────────────────────────────────────────────────────────
+# 날짜 말은 여기 한 곳에서 찾는다. 배송일·비고의 날짜 붙임·수량에서 가리기가 같이 쓴다.
+_WD = "[월화수목금토일]"
+_MONTH = r"(?:1[0-2]|0?[1-9])"
+# 날짜 뒤에 붙인 요일 — 「18일(금)」「18일 금요일」
+_DAY_OF_WEEK = rf"(?:\s?\(\s?(?P<pw>{_WD})(?:요일|욜)?\s?\)|\s?(?P<pw2>{_WD})(?:요일|욜))?"
+# 「N일」 뒤에 오면 날짜가 아니라 기간·횟수다
+_NOT_A_DAY = r"(?!\s?(?:간|동안|치|분|마다|째|차|장|씩|당|권|용|걸|뒤|후|에\s?한\s?번)|\s?\d+\s?회)"
+# 때 말 뒤에 다른 낱말이 이어지면 이름이다(「월말상사」)
+_ENDS = r"(?=$|[^가-힣]|까지|에|쯤|경|중|안|전|부터|마다|이|은|는|도|요|만)"
+_SPANS = {
+    **{"하루": 1, "이틀": 2, "사흘": 3, "나흘": 4, "닷새": 5, "엿새": 6, "이레": 7},
+    **{"여드레": 8, "아흐레": 9, "열흘": 10, "보름": 15},
+}
+_SPAN_WORD = rf"(?:{'|'.join(_SPANS)}|(?:일|한)\s?주일?|두\s?주일?)"
+_DOTTED = (
+    rf"(?<![\d/.\-])(?P<pm>{_MONTH})\.\s?(?P<pd>3[01]|[12]\d|0?[1-9])"
+    rf"(?=\.(?!\d)|\s?\(\s?{_WD}|\s?(?:까지|배송|도착|출고|납품))\.?"
 )
+_DATE_SAID = re.compile(
+    "|".join(
+        (
+            r"(?P<span>(?<![\d.])\d{1,2}\s?일?\s?[~∼]\s?\d{1,2}\s?일)",
+            rf"(?P<within>(?:(?<![\d.])\d{{1,3}}\s?(?:일|주일?)|{_SPAN_WORD})\s?"
+            r"(?:안에|안으로|이내|내로|내에))",
+            r"(?P<recur>(?:매주|매달|매월|격주)(?:\s?(?:[월화수목금토일](?:요일|욜)|\d{1,2}\s?일))?"
+            + _ENDS
+            + ")",
+            r"(?P<part>(?:(?<!\d)\d{1,2}\s?월|이번\s?달|이달|다음\s?달|담\s?달|내달|올해|내년)\s?"
+            r"(?:초순|중순|하순|초|중(?!순)|말(?!고|씀)|(?:\d|첫|둘|셋|넷|다섯)(?:째)?\s?주))",
+            rf"(?:(?P<yr>내년|올해|(?<!\d)(?:20)?\d\d\s?년)\s?)?(?:(?<![\d/.])(?P<mo>\d{{1,2}})\s?월"
+            rf"|(?P<mrel>이번\s?달|다음\s?달|담\s?달|내달))\s?(?P<d>\d{{1,2}})"
+            rf"(?:\s?일{_NOT_A_DAY}|(?=\s?(?:까지|배송|도착|출고|납품)))",
+            rf"(?<![\d/.\-])(?P<sm>{_MONTH})/"
+            r"(?P<sd>3[01]|[12]\d|0?[1-9])(?![\d/.\-])"
+            r"(?!\s?(?:포|박스|봉|개|롤|말(?!까)|통|상자|병|자루|권|대|장|묶음|층|호|인치|[kKgGlLeE]))",
+            _DOTTED,
+            rf"(?P<off>(?<![\d.])\d{{1,3}}\s?(?:일|주일?)|{_SPAN_WORD})\s?(?:뒤|후)"
+            r"(?!\s?(?:에\s?)?입금)",
+            r"(?P<few>(?:며칠|(?:한|두|세|\d)\s?달)\s?(?:뒤|후|내|안))",
+            rf"(?:(?P<wk>다다음|이번|다음|지난|저번|담|차(?=\s?주)|금(?=\s?주)|매|오는)\s?(?:주\s?)?)?"
+            rf"(?P<wd>{_WD})(?:요일|욜)",
+            rf"(?<![\d/.\-])(?<!\d)(?:(?P<drel>이번\s?달|다음\s?달|담\s?달|내달)\s?)?"
+            rf"(?P<dd>3[01]|[12]\d|0?[1-9])\s?일{_NOT_A_DAY}",
+            r"(?P<rel>(?<![실국안시])(?:내일모레|내일)|오늘|금일|낼모레|모레|글피"
+            r"|낼(?=\s?(?:까지|배송|도착|오전|오후|아침|중|에|$))|당일(?=\s?(?:배송|도착|출고|납품)))",
+            r"(?P<vague>(?:(?:이번|다음|담|다다음)\s?주(?:\s?(?:초|중반|중|말|후반|초반))?"
+            r"|(?:(?:이번|다음|담)\s?)?주말|주중|월초|월말|연말|연초|다음\s?달|담\s?달|내달|내년"
+            r"|(?<![가-힣])(?:설날?|추석|명절|연휴|크리스마스|성탄절|김장|파종|정식|수확|모내기|장마)\s?(?:연휴\s?)?"
+            r"(?:전|후|(?:지나|끝나|쇠)(?:고|서|면)?)"
+            r"|(?<![가-힣])(?:차주|금주)(?=\s?(?:에|까지|중|초|말|쯤|배송|도착|안|$))|(?:이번\s?달|이달|올해)(?=\s?(?:안|중|내|까지))"
+            r"|(?:첫|둘|셋|넷|다섯)째\s?주|장날"
+            r"|(?<!\d)\d{1,2}\s?월(?=\s?(?:에|까지|쯤|경|안|중으로|전에)))" + _ENDS + ")",
+        )
+    )
+)
+_WEEKDAY_AFTER = re.compile(_DAY_OF_WEEK)
+# 인사말의 때 말(「즐거운 주말」「다음 주에 봬요」)은 날짜가 아니다
+_GREET_BEFORE = re.compile(r"(?:즐거운|좋은|행복한|편안한|따뜻한|멋진|남은)\s?\Z")
+_GREET_AFTER = re.compile(
+    r"(?:도|은|에)?\s?(?:하루도?\s?)?(?:잘\s?(?:보내|쉬)|되세요|되십시오|되시|보내세요|수고|고생|"
+    r"좋은|즐거운|행복|봐요|뵐|뵙|봬|만나)"
+)
+# 지난 일의 날(「어제 받은」「10일에 주문한」)은 배송일이 아니다
+_PAST_BEFORE = re.compile(r"(?:지난|저번|작년|어제|그제)\s?\Z")
+_PAST_AFTER = re.compile(
+    r"\s?(?:에|에는|자로|날|꺼|거)?\s?(?:주문한|주문했|주문드린|받은|받았|보낸|보냈|보내신|보내주신|"
+    r"주신|하신|말한|말씀드린|통화한|시킨|들어온|산\s|가져간)"
+)
+# 돈 말과 한 마디에 있는 날은, 그 뒤에 배송 말이 없으면 배송일이 아니다(「입금은 20일에 할게요」)
+_PAY_WORD = r"(?:입금|결제|송금|계산서|명세서|영수증|수금|정산|잔금|대금|외상|청구|납부)"
+_PAID_AFTER = re.compile(rf"\s?(?:까지|에|에는|자로|날)?\s?(?:{_PAY_WORD})")
+_DELIVER = re.compile(r"배송|배달|보내|도착|납품|갖다|가져|받|출고|실어|내려|필요|부탁")
+_CLAUSE_END = re.compile(r"[,.!?\n;·]")
+# 돈·배송이라고 이름 붙여 적은 날(「입금은 오늘 배송은 20일」)
+_PAY_LABEL = re.compile(rf"{_PAY_WORD}(?:일)?(?:은|는)\s?\Z")
+_DELIVER_LABEL = re.compile(r"(?:배송|배달|도착|납품|출고)(?:일)?(?:은|는)?\s?\Z")
+# 주문·전화·날씨를 말한 날(「오늘 주문합니다」「내일 전화 주세요」)은 배송일이 아니다
+_OTHER_DAY = re.compile(
+    r"\s?(?:(?:은|는|에|도)?\s?(?:(?:오전|오후|아침|저녁)\s?(?:에\s?)?)?(?:전화|연락|통화)"
+    r"|전\s?(?:에\s?)?(?:시킨|시켰|주문\s?(?:한|했|드린|드렸))"
+    r"|주문\s?(?:합니다|해요|하면|드립|드려|이요|이에요|넣|할게)"
+    r"|(?:은|는|도)?\s?(?:날씨|[비눈](?:가|이|도)?\s?(?:오|온|와|옵|내)(?!면)))"
+)
+
+# ── 배송일이 아닌 날(#338) ────────────────────────────────────────────────────────────────
+# 적혀 있어도 그날 보내라는 말이 아니면 못 정한 날로 보고 날짜 물음으로 보낸다.
+# 날 바로 뒤: 그 앞뒤의 날을 말하거나, 그날을 빼라거나, 그날 전화하라는 말
+_OFF_NEXT = re.compile(
+    r"\s?(?:(?:이)?전(?:에는|에|까지|으로|엔)?(?![가-힣])|이후|지나|넘어|다음(?!\s?[주달])"
+    r"|(?:은|는|에는|엔)?\s?(?:빼고|빼|제외|말고))"
+)
+# 같은 마디에서 보내 달라는 말보다 앞: 못 받는 날이거나 다른 일의 날
+_ASKS_DELIVERY = re.compile(r"(?:보내|갖다|가져다|놔|넣어)\s?(?:주|줘)(?!지)|부탁|주세요|주셔요")
+_OFF_CLAUSE = re.compile(
+    r"안\s?(?:돼(?!면)|되(?!면)|됩|됨|된)|[못안]\s?받|불가|휴무|휴일|휴가|휴업|쉬어|쉽니|쉬는|쉬니|쉬고|쉼"
+    r"|쉴\s?(?:거|예정)|비워|비웁|비울|부재(?!\s?(?:시|중이면))"
+    r"|(?<!상관)(?<!상관 )(?<!문제)(?<!문제 )"
+    r"없(?:어|으니|으므로|고|습|을(?!\s?(?:때|시|경우))|는(?!\s?(?:경우|때))|다|네|대|답|음|예)"
+    r"|지\s?(?:마|말|않)"
+    r"|파종(?!용|기|상|판|트)|(?<![관안조욕중핵진])심(?:을|어|습|는|기)"
+    r"|정식(?!용|\s?(?:발주|주문|으로|견적|계약))|쓸\s?(?:거|겁|건|예정|계획)|쓰려|행사(?!용)"
+    # 「가지러 갑니다」는 그날 받겠다는 말이다
+    r"|(?<![가-힣])(?<!러 )(?:가요|갑니다|갈\s?(?:거|겁|예정)|간다|다녀)|여행|출장"
+)
+_BEFORE_IT = re.compile(r"그\s?(?:이)?전(?:에|까지)(?!\s?(?:미리\s?)?(?:전화|연락))")
+# 「1/2만」「2/3는」은 분수다
+_FRACTION_NEXT = re.compile(r"\s?(?:만|은|는|씩|정도|로\s?나|나눠|나누|먼저|만큼|분량|나머지)")
+
+
+def _said_dates(text: str) -> list[tuple[re.Match[str], bool]]:
+    """글에 적힌 날짜 말과, 그것이 배송일을 말하는가."""
+    found = []
+    for m in _DATE_SAID.finditer(text):
+        before, after = text[: m.start()], text[m.end() :]
+        if (m["rel"] or m["vague"]) and (_GREET_BEFORE.search(before) or _GREET_AFTER.match(after)):
+            continue
+        clause_before = _CLAUSE_END.split(before)[-1]
+        clause_after = _CLAUSE_END.split(after)[0]
+        paid = bool(_PAID_AFTER.match(clause_after)) or (
+            bool(re.search(_PAY_WORD, clause_before + clause_after))
+            and not _DELIVER.search(clause_after)
+            and not _DELIVER_LABEL.search(clause_before)
+        )
+        paid = paid or bool(_PAY_LABEL.search(clause_before))
+        other = _OTHER_DAY.match(after) and not _BEFORE_IT.search(after.split("\n")[0])
+        past = bool(_PAST_BEFORE.search(before) or _PAST_AFTER.match(after) or other)
+        found.append((m, not (past or paid or m["wk"] in ("지난", "저번"))))
+    return found
+
+
+def _date_end(text: str, m: re.Match[str]) -> int:
+    """날짜 말의 끝 — 뒤에 붙인 요일까지."""
+    numbered = m["mo"] or m["mrel"] or m["dd"] or m["sm"] or m["pm"]
+    tail = _WEEKDAY_AFTER.match(text, m.end()) if numbered else None
+    return tail.end() if tail else m.end()
+
+
+def _calendar(year: int, month: int, day: int) -> date | None:
+    year, month = year + (month - 1) // 12, (month - 1) % 12 + 1
+    try:
+        return date(year, month, day)
+    except ValueError:
+        return None
+
+
+def _day_of(m: re.Match[str], base: date) -> date | None:
+    """날짜 말이 가리키는 날. 하나로 못 정하면 None."""
+    next_month = base.month + 1
+    if word := m["rel"]:
+        ahead = {"내일모레": 2, "낼모레": 2, "내일": 1, "낼": 1, "모레": 2, "글피": 3}
+        return base + timedelta(days=ahead.get(word, 0))
+    if word := m["off"]:
+        count = re.match(r"\d*", word)[0]  # type: ignore[index]
+        if word in _SPANS:
+            return base + timedelta(days=_SPANS[word])
+        weeks = "주" in word
+        n = int(count) if count else (2 if word.startswith("두") else 1)
+        return base + timedelta(days=n * (7 if weeks else 1))
+    if m["wd"]:
+        target, today = (_DAY[m["wd"]] - 1) % 7, base.weekday()
+        if m["wk"] == "매":
+            return None
+        if m["wk"] in ("다음", "담", "차"):
+            return base + timedelta(days=7 - today + target)
+        if m["wk"] == "다다음":
+            return base + timedelta(days=14 - today + target)
+        if m["wk"] in ("이번", "금"):
+            return base + timedelta(days=target - today)
+        return base + timedelta(days=(target - today) % 7)
+    if m["sm"] or m["pm"]:
+        month, day = int(m["sm"] or m["pm"]), int(m["sd"] or m["pd"])
+        found = [_calendar(base.year + i, month, day) for i in (0, 1)]
+    elif m["mo"] or m["mrel"]:
+        day = int(m["d"])
+        month = int(m["mo"]) if m["mo"] else next_month - ("이번" in m["mrel"])
+        if not 1 <= month <= (12 if m["mo"] else 13):
+            return None
+        if m["yr"]:
+            digits = re.sub(r"\D", "", m["yr"])
+            year = int(digits) % 100 + 2000 if digits else base.year + ("내년" in m["yr"])
+            return _calendar(year, month, day)
+        found = [_calendar(base.year + i, month, day) for i in ((0, 1) if m["mo"] else (0,))]
+    elif m["dd"]:
+        day = int(m["dd"])
+        if m["drel"]:
+            return _calendar(base.year, next_month - ("이번" in m["drel"]), day)
+        found = [_calendar(base.year, base.month + i, day) for i in (0, 1, 2)]
+    else:  # 기간·되풀이·때 말
+        return None
+    return next((d for d in found if d and d >= base), None)
+
+
+def _off_day(text: str, m: re.Match[str]) -> bool:
+    """적힌 날이 배송일이 아니거나 분수인가."""
+    after = text[_date_end(text, m) :]
+    half = re.search(r"(?:반반|절반)\s?\Z", text[: m.start()])
+    if m["sm"] and int(m["sm"]) < int(m["sd"]) <= 10 and (_FRACTION_NEXT.match(after) or half):
+        return True
+    if _OFF_NEXT.match(after) or _BEFORE_IT.search(after.split("\n")[0]):
+        return True
+    clause = _CLAUSE_END.split(after)[0]
+    for later in (_DATE_SAID.search(clause), _ASKS_DELIVERY.search(clause)):
+        if later:
+            clause = clause[: later.start()]
+    return bool(_OFF_CLAUSE.search(clause))
+
+
+def _delivery_day(text: str, m: re.Match[str], base: date) -> str:
+    """배송일로 채울 날. 배송일이 아니거나, 지났거나, 60일보다 멀거나, 붙인 요일이 어긋나면 ""."""
+    day = _day_of(m, base)
+    if day is None or not 0 <= (day - base).days <= DATE_REACH or _off_day(text, m):
+        return ""
+    tail = _WEEKDAY_AFTER.match(text, m.end())
+    weekday = tail and (tail["pw"] or tail["pw2"])
+    if weekday and _date_end(text, m) > m.end() and day.weekday() != (_DAY[weekday] - 1) % 7:
+        return ""
+    return day.isoformat()
+
+
+def _date_spans(text: str, base: str, delivery: str) -> list[slice]:
+    """배송일 칸에 담긴 날짜 말의 자리."""
+    if not delivery:
+        return []
+    start = date.fromisoformat(base)
+    return [
+        slice(m.start(), _date_end(text, m))
+        for m, due in _said_dates(text)
+        if due and _delivery_day(text, m, start) == delivery
+    ]
+
+
+def read_dates(text: str, base: str) -> list[tuple[str, str]]:
+    """배송일을 말하는 날짜 말마다 (적힌 말, 그 날). 날을 못 정하면 그 날은 ""."""
+    start = date.fromisoformat(base)
+    text = _unmark(PHONE.sub(lambda m: "#" * len(m[0]), text))
+    out = []
+    covered = 0
+    for m, due in _said_dates(text):
+        if due and m.start() >= covered:
+            covered = _date_end(text, m)
+            out.append((text[m.start() : covered].strip(), _delivery_day(text, m, start)))
+    return out
+
+
+def _mask_dates(text: str) -> str:
+    """날짜 말을 같은 길이로 가린다 — 그 안의 수는 수량이 아니다."""
+    for m, _ in _said_dates(text):
+        end = _date_end(text, m)
+        text = text[: m.start()] + "#" * (end - m.start()) + text[end:]
+    return text
+
+
+_TAILS = r"(?:까지|쯤|에는|에|은|는|도|요|부터|전에|안에|이랑|랑|하고|이나)"
+# 뒤에 다른 글자가 붙지 않을 때만 꼬리다(「전착제」의 「전」은 아니다)
+_END_TAILS = (
+    r"(?:이후|이전|사이|전|후|넘어서?|지나서?|빼고|제외하고|제외|말고|다음|경|중|에서|로|으로|만)"
+)
+_DATE_TAIL = re.compile(rf"{_TAILS}*(?:(?:\s?(?:{_END_TAILS}|{_TAILS}))+(?![가-힣]))?")
+
+
+def _drop_dates(text: str) -> str:
+    """날짜 말과 거기 붙은 조사를 빈칸으로 — 「초」「말까지」가 모르는 품목이 되지 않게."""
+    for m, _ in reversed(_said_dates(text)):
+        end = _DATE_TAIL.match(text, _date_end(text, m)).end()  # type: ignore[union-attr]
+        text = text[: m.start()] + " " * (end - m.start()) + text[end:]
+    return text
+
+
+# 시각 말의 숫자(「3시 전에」「2~4시」)는 수량이 아니다(#277). 길이는 그대로 둔다.
+_CLOCK = r"\d{1,2}시(?!간|트)(?:\s?\d{1,2}분|\s?반)?"
+_CLOCK_FROM = rf"(?<!\d)(?:{_CLOCK}|\d{{1,2}})\s?(?:[~∼-]|에서|부터)\s?(?:(?:오전|오후)\s?)?"
+_CLOCK_DUE = re.compile(
+    rf"(?:{_CLOCK_FROM})?{_CLOCK}\s?(?:까지|전에|안에|쯤|중|이후|이전|넘어|지나|사이)"
+    rf"|{_CLOCK_FROM}{_CLOCK}"
+)
+_HOUR = re.compile(r"(?<!\d)\d{1,2}시(?!간)")
+# 때를 말한 토막(「내일 두시」「점심 이후」)은 품목이 아니다. 꼬리까지 지운다
+_HOUR_SAID = (
+    r"(?:\d{1,2}|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열|열\s?한|열\s?두)\s?시(?!간|트|루|키|험|작)"
+)
+_DAY_PART = r"(?:오전|오후|새벽|아침|점심|저녁|낮|밤)"
+_TIME_SAID = re.compile(
+    rf"(?<![가-힣])(?:{_DAY_PART}\s?)?(?:(?<!\d)\d{{1,2}}\s?[~∼-]\s?)?{_HOUR_SAID}"
+    rf"(?:\s?\d{{1,2}}분|\s?반)?(?:\s?(?:{_END_TAILS}|{_TAILS}|[~∼-]))*(?![가-힣])"
+    rf"|(?<![가-힣]){_DAY_PART}(?:\s?(?:이후|이전|전|후|쯤|까지|사이))+(?:{_TAILS}|로)*(?![가-힣])"
+)
+
+
+def _mask_times(text: str) -> str:
+    return _CLOCK_DUE.sub(lambda m: "#" * len(m[0]), _mask_dates(text))
+
+
+# 길 이름·지번. 「추가로」「탕비실로」처럼 때·곳을 가리키는 「…로」는 길이 아니다
+_ADDRESS_NO = re.compile(
+    r"(?<![가-힣\d])(?:(?P<road>[가-힣\d]*[가-힣]{2}(?:(?<!으)로|길))\s?"
+    r"(?:\d+번?길\s?)?\d+(?:-\d+)?"
+    r"|(?P<village>[가-힣]{2,}리)\s?(?:산\s?)?\d+(?:-\d+)?)(?![-\d])"
+)
+_NOT_ROAD = re.compile(
+    r"(?:추가|별도|하우스|창고|농장|회사|학교|교회|센터|마트|가게|번호|주소|종류"
+    r"|[실팀부점관장걸거차]|[번던한말난]대)로$"
+)
+
+
+def _mask_address(ref: Reference | None, text: str, whole: bool = False) -> str:
+    """길 번호·지번의 숫자를 가린다(길이는 그대로). 뒤에 아는 단위가 오면 수량이다.
+    `whole` 이면 주소를 통째로 지운다 — 남은 낱말을 품목으로 보지 않게."""
+
+    def mask(m: re.Match[str]) -> str:
+        word = m["road"] or m["village"]
+        if m["road"] and _NOT_ROAD.search(word):
+            return m[0]
+        if ref and find_aliases(ref, word.removesuffix("로")):  # 「상토로 10」
+            return m[0]
+        after = _after_number(ref, m.string[m.end() :])
+        if after and after.name and after.listed:
+            return m[0]
+        return " " * len(m[0]) if whole else re.sub(r"\d", "#", m[0])
+
+    return _ADDRESS_NO.sub(mask, text)
 
 
 def _digits(
@@ -706,7 +1114,8 @@ def find_qtys(text: str, ref: Reference | None = None) -> list[Qty]:
     out = []
     # 전화번호의 숫자는 수량이 아니다(#229). 길이는 그대로 둔다.
     masked = PHONE.sub(lambda m: "#" * len(m[0]), text)
-    masked = _DUE.sub(lambda m: "#" * len(m[0]), masked)
+    masked = _mask_times(_unmark(masked))
+    masked = _mask_address(ref, masked)
     masked = _mask_item_numbers(ref, masked)  # 전화·기한을 먼저 가려야 「뒤의 수」에 안 든다
     units = ref.units if ref else {}
     done = 0  # 앞 수량이 먹은 자리(「1천개」의 천개, 「2x15」의 15)
@@ -722,14 +1131,25 @@ def find_qtys(text: str, ref: Reference | None = None) -> list[Qty]:
                 continue
             value, after, end = found
             unit, listed = after.name, after.listed
+        elif m[4] is not None:
+            value, end = _sino(m[4].replace(" ", "")), m.end()
+            if _estimate(masked, m.start(), value, _SINO):
+                continue
+            unit = units.get(m[5]) or UNIT_ALIAS[m[5]]
         else:
-            if m[2] is not None:
-                value, unit_raw = _native(m[2]), m[3]
-            else:
-                value, unit_raw = _sino(m[4]), m[5]
-            end = m.end()
+            number, group = (m[2], 3) if m[2] is not None else (m[6], 7)
+            value, unit_raw, end = _native(number), m[group], m.end()
+            if _estimate(masked, m.start(), value, _NATIVE_ONES):
+                continue
+            # 「두 포기」를 「두 포」로 읽지 않는다. 목록 밖 낱말은 뒤 말까지 맞아야 단위다
+            longer = _LONGER.match(masked, m.start(group))
+            if longer and len(longer[0]) > len(unit_raw) and _follows(ref, masked[longer.end() :]):
+                unit_raw, end = longer[0], longer.end()
+            elif group == 7 and not _follows(ref, masked[end:]):
+                continue
             # 단가표에 그 이름이 있으면 그 표기, 없으면 고정 목록의 이름
-            unit = units.get(unit_raw.casefold()) or UNIT_ALIAS[unit_raw]
+            name = units.get(unit_raw.casefold()) or UNIT_ALIAS.get(unit_raw)
+            unit, listed = name or unit_raw, name is not None
         if not value:
             continue
         if half := _HALF.match(masked, end):
@@ -799,6 +1219,11 @@ _DAY = {"일": 0, "월": 1, "화": 2, "수": 3, "목": 4, "금": 5, "토": 6}
 
 
 def extract_note(text: str) -> str:
+    return ", ".join(h[0] for h in _note_hits(text))
+
+
+def _note_hits(text: str) -> list[tuple[str, int, int]]:
+    """`extract_note` 가 뽑는 때·곳 말과 그 자리."""
     hits: list[tuple[str, int, int]] = []
     for regex in _NOTES:
         for m in regex.finditer(text):
@@ -806,7 +1231,7 @@ def extract_note(text: str) -> str:
             if s and not any(start <= m.start() < end for _, start, end in hits):
                 hits.append((s, m.start(), m.end()))
     hits.sort(key=lambda h: h[1])
-    return ", ".join(h[0] for h in hits)
+    return hits
 
 
 # 인사·맺음말·서명(#367). 한 줄이 이름과 아래 말·기호로만 되면 비고에 옮기지 않는다.
@@ -834,6 +1259,10 @@ _CONTACT = re.compile(
     r"(?:(?:https?://|www\.)\S+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+|(?P<phone>(?<!\d)0\d{1,2}[\s.)-]?"
     r"\d{3,4}[\s.-]?\d{4}(?!\d)))",
     re.IGNORECASE,
+)
+# 번호에 붙은 조사까지 — 「…5678로 전화주세요」의 「로」는 품목이 아니다
+_CONTACT_SAID = re.compile(
+    _CONTACT.pattern + r"(?:\s?(?:으로|로|이요|이에요|예요|요|번)(?![가-힣]))?", re.IGNORECASE
 )
 # 메신저가 글 대신 남기는 줄
 _PLACEHOLDER = re.compile(r"이모티콘|동영상|음성메시지|사진(?:\s?\d+장)?|삭제된 메시지입니다\.?")
@@ -873,17 +1302,38 @@ def _party_names(ref: Reference, sender: str, text: str, code: str | None) -> li
     return names + ([buyer.name, buyer.base, buyer.contact] if buyer else [])
 
 
-def order_note(ref: Reference, text: str, names: Sequence[str], phones: set[str]) -> str:
-    """비고 초깃값. 품목 줄에서는 때·곳 말만 뽑고, 품목 없는 줄의 부탁은 통째로 옮긴다(#365)."""
+def order_note(
+    ref: Reference,
+    text: str,
+    names: Sequence[str],
+    phones: set[str],
+    lines: Sequence[Line] = (),
+    when: tuple[str, str] = ("", ""),
+) -> str:
+    """비고 초깃값. 품목 줄에서는 때·곳 말을 뽑고 어느 칸에도 못 들어간 글을 덧붙인다(#335).
+    품목 없는 줄의 부탁은 통째로 옮긴다(#365)."""
     used: list[str] = []
     asked: list[str] = []
+    rest: list[str] = []
     for line in (raw.strip() for raw in RE_PHOTO.sub("", text).split("\n")):
+        bare = line
+        for span in reversed(_date_spans(line, *when)):
+            bare = bare[: span.start] + " " + bare[span.stop :]
         # 흐린 말(「비닐」)만 걸린 줄은 부탁일 수 있어 품목 줄로 치지 않는다
-        if find_qtys(line, ref) or find_aliases(ref, line):
+        known = find_aliases(ref, line)
+        if find_qtys(line, ref) or known:
             used.append(line)
-        elif not _small_talk(line, names, phones):
+            covering = [x for x in lines if x.raw and x.raw in line]
+            if known or any(x.code for x in covering):
+                rest.append(_unplaced(ref, line, names, phones, covering, when))
+            # 아는 품목이 없는 줄은 빈 품목 줄로 막혀 보인다. 줄도 안 생겼으면 통째로 남긴다
+            elif lines and not covering and not _small_talk(line, names, phones):
+                asked.append(line)
+        elif not (bare != line and _DATE_ONLY.fullmatch(bare)) and not _small_talk(
+            line, names, phones
+        ):
             asked.append(line)
-    return " / ".join(filter(None, [extract_note("\n".join(used)), *asked]))
+    return " / ".join(filter(None, [extract_note("\n".join(used)), *rest, *asked]))
 
 
 def keep_dropped(draft: Draft, dropped: Sequence[Line]) -> None:
@@ -902,48 +1352,45 @@ def keep_dropped(draft: Draft, dropped: Sequence[Line]) -> None:
 
 
 DATE_GUESSED = "날짜 말이 없어 다음날로 채움"
+DATE_REACH = 60  # 이보다 먼 날은 지난 날짜를 적은 것으로 본다(#338)
 
 
-def delivery_from(text: str, base: str) -> tuple[str, str]:
-    m = re.search(r"(오늘|내일|모레|글피)|([월화수목금토일])(요일|욜)", text)
-    if not m:
-        return add_days(base, 1), DATE_GUESSED
-    if m[1]:
-        return add_days(base, {"오늘": 0, "내일": 1, "모레": 2, "글피": 3}[m[1]]), ""
-    ahead = (_DAY[m[2]] - _weekday(base) + 7) % 7
-    flag = f"{m[2]}요일이 받은 날이라 오늘로 채움 — 다음 주면 고치세요" if ahead == 0 else ""
-    return add_days(base, ahead), flag
-
-
-_RELATIVE = re.compile(
-    r"(오늘|내일|모레|글피)(?!\s*\()|(?:(다다음|이번|다음|지난|저번|매)\s?주\s?)?([월화수목금토일])요일(?!\s*\()"
-)
-_NO_DATE = frozenset({"다다음", "지난", "저번", "매"})
-_AHEAD = {"오늘": 0, "내일": 1, "모레": 2, "글피": 3}
-
-
-def _dated_word(m: re.Match[str], base: str) -> str:
-    if m[1]:
-        return f"{m[1]}({md(add_days(base, _AHEAD[m[1]]))})"
-    if m[2] in _NO_DATE:
-        return m[0]  # 지난주·다다음 주·매주 — 받은 날 기준으로 날짜를 못 박을 수 없다
-    target, today = (_DAY[m[3]] - 1) % 7, (_weekday(base) - 1) % 7  # 월요일 0
-    if m[2] == "다음":
-        ahead = 7 - today + target
-    elif m[2] == "이번":
-        ahead = target - today
-    else:
-        ahead = (target - today) % 7
-    return f"{m[0]}({md(add_days(base, ahead))})"
+def delivery_from(text: str, base: str) -> tuple[str, str, list[Ask]]:
+    """(배송일, 까닭, 물음). 날짜 말이 없을 때만 다음날로 채운다. 못 읽었거나 서로 다른 날이면
+    비워 두고 묻는다(#338·#303)."""
+    said = read_dates(text, base)
+    if not said:
+        return add_days(base, 1), DATE_GUESSED, []
+    days: dict[str, str] = {}  # 날 → 처음 적은 말
+    unread = []
+    for word, day in said:
+        if day:
+            days.setdefault(day, word)
+        else:
+            unread.append(word)
+    if unread or len(days) > 1:
+        return "", "", [Ask("date", [*days.values(), *dict.fromkeys(unread)], list(days))]
+    [(day, word)] = days.items()
+    weekday = re.fullmatch(rf"({_WD})(?:요일|욜)", word)
+    if weekday and day == base:
+        return day, f"{weekday[1]}요일이 받은 날이라 오늘로 채움 — 다음 주면 고치세요", []
+    return day, "", []
 
 
 def dated(text: str, base: str) -> str:
     """상대 날짜 낱말 곁에 받은 날 기준 실제 날짜를 붙인다 — `내일` → `내일(4/15)`."""
     try:
-        date.fromisoformat(base)
+        start = date.fromisoformat(base)
     except ValueError:
         return text
-    return _RELATIVE.sub(lambda m: _dated_word(m, base), text)
+    for m, _ in reversed(_said_dates(text)):
+        # 지난주·다다음 주·매주는 받은 날 기준으로 못 박지 않는다. 이미 붙은 날짜는 그대로
+        if not (m["rel"] or m["wd"]) or m["wk"] in ("다다음", "지난", "저번", "매"):
+            continue
+        day = _day_of(m, start)
+        if day and not text[m.end() :].lstrip().startswith("("):
+            text = f"{text[: m.end()]}({md(day.isoformat())}){text[m.end() :]}"
+    return text
 
 
 # ── 카톡 붙여넣기 정리(PC 카톡 복사 형식) ─────────────────────────────────────────────────
@@ -998,20 +1445,257 @@ def clean_paste(raw: str) -> Pasted:
     return Pasted("\n".join(body), uniq[0] if uniq else None, uniq, day, time)
 
 
+# ── 한 줄에 한 손님(#336) ─────────────────────────────────────────────────────────────────
+# 줄마다 목록의 거래처 이름으로 시작할 때만 나눈다. 다른 손님이 섞였는데 확실하지 않으면 나누지 않고
+# 묻는다 — 잘못 나누면 남의 주문이 섞여 나간다.
+
+_HONORIFIC = re.compile(
+    r"(?:(?:님|씨|사장님?|어르신|이장님?|반장님?|여사님?|댁|네)"
+    r"|[^\S\n](?:님|씨(?!앗)|사장님?|어르신|이장님?|반장님?|여사님?))*"
+)
+_ABOUT = re.compile(  # 소개·견줌 — 그 손님의 주문이 아니다
+    r"\s?(?:의\s)?(?:소개|말씀|처럼|(?:것|거|꺼)?\s?(?:이?랑|하고|과|와)\s?(?:같|똑같|비슷))"
+)
+_SAME = re.compile(r"같은\s?(?:걸|거|것|수량|양)|같게|똑같|마찬가지|동일")  # 「편옥자도 같은 걸로」
+_SELF = re.compile(r"\s?(?:이?요|이?예요|입니다|이에요|인데요?)(?![가-힣])")  # 보낸 이의 소개
+_TOWARD = re.compile(  # 받는 곳·사람
+    r"(?:한테|에게|께(?!서)|(?:으)?로(?![가-힣])|에(?![가-힣]))"
+    r"|\s?(?:앞으로|편에|쪽|창고|집|밭|하우스|농장|앞|옆|주소|번지|전화|연락|번호|이름)"
+)
+_WHOSE = re.compile(  # 「편옥자 것도」「편옥자도」
+    r"(?:도|은|는|이|가|의|만|랑|이랑|하고|과|와|께서)(?![가-힣])"
+    r"|\s?(?:것|거|꺼|껀|몫)(?:도|은|는|만|이)?(?![가-힣])"
+)
+# 성과 이름에 쓰는 글자. 「지난번」「차광막」「감자씨」를 사람으로 읽지 않게 좁힌다
+_SURNAME = (
+    "[김이박최정강조윤장임한오서신권황안송전홍유고문양손배백허남심노하곽성차주우구민진나지엄채원천방공"
+    "현함변염추도소석선설마길연위표명기반라왕금옥육인맹제모편]"
+)
+_GIVEN = (
+    "[갑강건경관광교구국군권규균근금기길나남년다달대덕동두득라란람래련렬령례록룡리림린마만말매명모목묘무"
+    "묵문미민배범별병보복봉분빈산삼상새샘서석선설섭성세소솔송수숙순술슬승식신실심아안애양억언여연열염"
+    "엽영예옥온완왕요용우욱운웅원월유윤율은을음의이익인일임자작장재전점정종주준중지직진찬창채천철청초"
+    "춘충치칠태택판팔평필하학한해행향혁현형혜호홍화환황회효훈휘흠흥희]"
+)
+# 목록에 없는 손님으로 보이는 줄 머리. 사장·과장 따위를 혼자 부르는 말은 받는 쪽(가게)이다
+_STRANGER = re.compile(
+    r"(?P<titled>(?:옆|아랫|윗|앞|뒷)집"
+    r"|(?:[가-힣]{1,3}\s?)?(?:이장|반장)님?"
+    rf"|(?:{_SURNAME}{_GIVEN}{{2}}|{_GIVEN}{{2}}|{_SURNAME})\s?씨"
+    r"|(?!(?:네|예|아|저|그)\s)[가-힣]{1,3}\s?(?:어르신|여사님?|댁|사장님?)"
+    r"|[가-힣]{2,4}님"
+    r"|[가-힣]{2,6}네"
+    r"|[가-힣]{2,10}(?:농원|농장|작목반|농협|조합|상회|농약사|종묘사|공선회|목장|과수원))"
+    r"(?=$|[\s:,(\-])"
+)
+_ROLE = re.compile(  # 받는 쪽(가게)이나 배송 사람 — 손님이 아니다
+    r"\S*(?:사장|담당자|담당|실장|과장|대리|부장|차장|팀장|사원|주임|이사|점장|소장|원장|기사|선생|고객|손)님"
+)
+# 호칭 없는 이름은 성 + 두 글자, 뒤에 아는 품목이 올 때만
+_FULL_NAME = re.compile(rf"{_SURNAME}{_GIVEN}{{2}}(?=[\s:(\-])")
+_NOT_A_NAME = re.compile(
+    r"유기농|유기질|고구마|나머지|마지막|하우스|주차장|전산실|원장실|오늘은|내일은|주문은|배송은|"
+    r"우선은|최대한|모두다|신청분|오이씨|차주분|육묘판|"
+    r"\S+(?:로|에|엔|랑|만|게|서|용|산)"
+)
+_ROW_LEAD = re.compile(r"[\s;\-–*•·>]*")
+_SEGMENTS = re.compile(r",(?!\d{3})|[;/]|(?<!\d)·|·(?!\d)|그리고")
+
+
+def _ordered(ref: Reference, text: str) -> bool:
+    """품목이나 단위 붙은 수량이 있는 글."""
+    text = PHONE.sub(" ", text)
+    return bool(find_aliases(ref, text)) or any(q.unit and q.listed for q in find_qtys(text, ref))
+
+
+def _says_more(ref: Reference, text: str) -> bool:
+    """이름 뒤에 인사·서명·담당자 이름·때 말 밖의 것이 있는가."""
+    bare = _drop_dates(PHONE.sub(" ", text))
+    for c in ref.customers:
+        bare = bare.replace(c.contact, " ") if c.contact else bare
+    return _ordered(ref, text) or not (_SIGNED.search(text) or _FILLER.fullmatch(bare))
+
+
+def _listed_pattern(ref: Reference) -> re.Pattern[str]:
+    names = {n for c in ref.customers for n in (c.name, c.base) if n}
+    words = "|".join(map(re.escape, sorted(names, key=lambda n: (-len(n), n))))
+    return re.compile(rf"(?<![가-힣A-Za-z])(?:{words or '(?!)'})")
+
+
+def _mentions(listed: re.Pattern[str], text: str) -> list[tuple[re.Match[str], str]]:
+    """(목록 이름이 적힌 자리, 그 뒤의 말이 가리키는 것: own·self·to·whose·about)."""
+    out = []
+    for m in listed.finditer(text):
+        rest = text[m.end() :]
+        honorific = _HONORIFIC.match(rest)
+        rest = rest[honorific.end() :] if honorific else rest
+        for kind, pattern in (("about", _ABOUT), ("self", _SELF), ("to", _TOWARD)):
+            if pattern.match(rest):
+                out.append((m, kind))
+                break
+        else:
+            if _WHOSE.match(rest):
+                out.append((m, "whose"))
+            elif not re.match(r"[가-힣A-Za-z]", rest):
+                out.append((m, "own"))
+    return out
+
+
+def _stranger(ref: Reference, text: str) -> tuple[str, str]:
+    """(목록에 없는 손님으로 보이는 줄 머리, 나머지). 없으면 빈 이름."""
+    contacts = {c.contact for c in ref.customers if c.contact and c.contact != c.name}
+    heads = {c.name.split()[0] for c in ref.customers if len(c.name.split()) > 1}
+    for word in sorted(contacts | heads, key=len, reverse=True):
+        if re.match(rf"{re.escape(word)}(?![가-힣])", text):
+            return word, text[len(word) :]
+    found = _STRANGER.match(text)
+    full = None if found else _FULL_NAME.match(text)
+    m = found or full
+    if not m:
+        return "", text
+    word, rest = m[0], text[m.end() :]
+    if (
+        _ROLE.fullmatch(word)
+        or _SIGNED.search(text)
+        or _names_item(ref, word)
+        or any(p in word for x in ref.products for p in x.name.split() if len(p) > 1)
+    ):
+        return "", text
+    if full and (
+        any(
+            p.fullmatch(word) for p in (_NOT_A_NAME, _MODIFIER, _ASKING_WORD, _WHEN_WORD, _NOT_ITEM)
+        )
+        or not (find_aliases(ref, rest) or any(v.regex.search(rest) for v in ref.vague))
+    ):
+        return "", text
+    return word, rest
+
+
+@dataclass(frozen=True)
+class _Row:
+    owner: str  # 줄 머리의 목록 거래처 — 여기서 새 손님 줄이 시작한다
+    others: list[str]  # 줄 머리 말고 주문을 가진 이름
+    named: bool  # 목록 거래처 이름이 있다
+    ordered: bool
+    says: bool  # 줄 머리 손님이 이름 뒤에 말을 적었다
+    anon: bool  # 이름 없는 주문이 다른 손님 이름 앞에 있다
+
+
+def _row(ref: Reference, listed: re.Pattern[str], line: str, loose: bool) -> _Row:
+    text = line[len(_ROW_LEAD.match(line)[0]) :]  # type: ignore[index]
+    owner, others, says, anon = "", [], False, False
+    for i, segment in enumerate(_SEGMENTS.split(text)):
+        segment = segment.strip()
+        found = _mentions(listed, segment)
+        if not found:
+            name, rest = _stranger(ref, segment)
+            if name and _ordered(ref, rest):
+                others.append(name)
+                anon = anon or loose
+            elif _ordered(ref, segment):
+                loose = loose or not owner
+            continue
+        ends = [m.start() for m, _ in found[1:]] + [len(segment)]
+        for k, ((m, kind), end) in enumerate(zip(found, ends, strict=True)):
+            if kind == "about":
+                continue
+            before = k == 0 and _ordered(ref, segment[: m.start()])
+            after = segment[m.end() : end]
+            if i == 0 and k == 0 and m.start() == 0 and kind == "own":
+                owner, says = m[0], _says_more(ref, after)
+                anon = anon or (says and loose)
+            elif before or _ordered(ref, after) or (kind == "whose" and _SAME.search(after)):
+                others.append(m[0])
+                anon = anon or (loose and not before) or (before and _ordered(ref, after))
+    return _Row(
+        owner,
+        [n for n in others if n != owner],
+        any(kind != "about" for _, kind in _mentions(listed, text)),
+        _ordered(ref, text),
+        says,
+        anon,
+    )
+
+
+def _rows(ref: Reference, text: str) -> list[_Row]:
+    listed = _listed_pattern(ref)
+    out: list[_Row] = []
+    loose = False
+    for line in filter(str.strip, _unmark(text).split("\n")):
+        if _DATE_LINE.match(line):
+            line = ""
+        row = _row(ref, listed, line, loose)
+        out.append(row)
+        loose = loose or (row.ordered and not row.owner and not row.others)
+        loose = loose and not (row.owner or row.others)
+    return out
+
+
+def mixed_owners(ref: Reference, text: str) -> list[str]:
+    """한 건에 손님이 둘 이상으로 보일 때 그 이름들. 아니면 빈 것."""
+    rows = _rows(ref, text)
+    found: list[str] = []
+    anon = False
+    for i, row in enumerate(rows):
+        if row.owner:
+            rest = rows[i + 1 :]
+            end = next((k for k, x in enumerate(rest) if x.owner), len(rest))
+            below = any(x.ordered and not x.others for x in rest[:end])
+            if row.says or below:
+                found.append(row.owner)
+                anon = anon or (below and any(x.ordered and not x.owner for x in rows[:i]))
+        found += row.others
+        anon = anon or row.anon
+    names = list(dict.fromkeys(found))
+    return names if len(names) + anon > 1 else []
+
+
+def _split_rows(ref: Reference, block: str) -> list[str]:
+    """줄 머리의 거래처마다 나눈다(같은 손님은 한 건). 앞뒤의 함께 쓰는 줄은 건마다 싣는다.
+    하나라도 확실하지 않으면 그대로 둔다."""
+    lines = [x for x in block.split("\n") if x.strip()]
+    rows = _rows(ref, block)
+    starts = [i for i, row in enumerate(rows) if row.owner]
+    if len({rows[i].owner for i in starts}) < 2 or any(row.others for row in rows):
+        return [block]
+    end = len(rows)
+    while end - 1 > starts[-1] and not rows[end - 1].ordered:
+        end -= 1
+    head, tail = lines[: starts[0]], lines[end:]
+    if any(x.ordered or x.named for x in (*rows[: starts[0]], *rows[end:])):
+        return [block]
+    parts: dict[str, list[str]] = {}
+    ordered: dict[str, bool] = {}
+    for start, stop in zip(starts, [*starts[1:], end], strict=True):
+        owner = rows[start].owner
+        parts.setdefault(owner, []).extend(lines[start:stop])
+        ordered[owner] = ordered.get(owner, False) or any(x.ordered for x in rows[start:stop])
+    # 앞 손님이 제 날짜를 적었는데 끝에 날짜 말이 또 있으면 누구 것인지 모른다
+    own_days = any(_said_dates(x) for x in lines[starts[0] : starts[-1]])
+    if not all(ordered.values()) or (own_days and any(_said_dates(x) for x in tail)):
+        return [block]
+    return ["\n".join([*head, *got, *tail]) for got in parts.values()]
+
+
 def _split_blocks(raw: str, ref: Reference) -> list[str]:
-    """머리줄 없는 붙여넣기: 빈 줄로 나뉜 문단 가운데 앞 문자와 다른 거래처 이름(목록 그대로)이 있는
-    문단에서 새 문자가 시작한다. 이름 없는 문단은 앞 문자에 붙는다(한 문자 안의 빈 줄)."""
+    """머리줄 없는 붙여넣기: 빈 줄로 나뉜 문단 가운데 앞 문자와 다른 거래처 이름(목록 그대로, 또는
+    목록에 없는 손님으로 시작하는 주문 문단)이 있는 문단에서 새 문자가 시작한다. 이름 없는 문단은
+    앞 문자에 붙는다(한 문자 안의 빈 줄). 그 안에서 줄마다 손님이 다르면 더 나눈다."""
     groups: list[tuple[frozenset[str], list[str]]] = []
     for block in re.split(r"\n[ \t]*\n", raw.strip()):
         names = frozenset(c.name for c in names_in(ref, block))
+        if not names:
+            head = _ROW_LEAD.match(first := _unmark(block).split("\n")[0])
+            stranger, rest = _stranger(ref, first[head.end() :] if head else first)
+            if stranger and _ordered(ref, rest):
+                names = frozenset({stranger})
         if groups and not (names and groups[-1][0] and names != groups[-1][0]):
             key, blocks = groups[-1]
             groups[-1] = (key or names, [*blocks, block])
         else:
             groups.append((names, [block]))
-    if len(groups) < 2:
-        return [raw]
-    return ["\n\n".join(blocks) for _, blocks in groups]
+    joined = [raw] if len(groups) < 2 else ["\n\n".join(blocks) for _, blocks in groups]
+    return [part for block in joined for part in _split_rows(ref, block)]
 
 
 def split_paste(raw: str, ref: Reference | None = None) -> list[str]:
@@ -1356,7 +2040,8 @@ def _duplicates(
         return []
     out = []
     for i, (line, wanted) in enumerate(zip(draft.lines, codes, strict=True)):
-        keys = {c: found for c in wanted if (found := qty_keys(ref, line.qty, line.unit, c))}
+        qty = ordered_qty(draft, line)
+        keys = {c: found for c in wanted if (found := qty_keys(ref, qty, line.unit, c))}
         if not keys:
             continue
         rows = [
@@ -1491,10 +2176,6 @@ _ASKED = re.compile(
 )
 
 
-# 「2포랑 고토」의 고토는 다음 말의 품목이다 — 앞 수량이 빌려 가지 않는다
-_JOINS = re.compile(r"\s*(?:이?랑|하고|(?:과|와|및)(?=\s))")
-
-
 def _other_item(ref: Reference, text: str, used: list[Line]) -> bool:
     """`text` 가 `used` 줄들이 아직 말하지 않은 품목을 부르는가."""
     text = RE_CONSULT.sub("", text)  # 「무슨 약」은 주문 품목이 아니라 상담이다
@@ -1505,12 +2186,264 @@ def _other_item(ref: Reference, text: str, used: list[Line]) -> bool:
     return any(v.regex.search(text) and not seen.issuperset(v.candidates) for v in ref.vague)
 
 
-# 되풀이 말과 함께면 횟수·곳에 더해 시각·요일도 적힌 수가 한 번 치라는 뜻이다(#345)
-_WHEN = re.compile(r"(?<!\d)\d{1,2}시(?!간)|[월화수목금토일](?:요일|욜)")
-# 되풀이 말이 없어도 날짜·요일이 서로 다르게 둘 이상이면 여러 번이다
-_DAYS = tuple(
-    re.compile(p) for p in (r"(?<!\d)(?:\d{1,2}월\s?)?\d{1,2}일", r"[월화수목금토일](?:요일|욜)")
+# 품목 말 — 조각에 남은 것이 이름씨 1~3개와 달라는 말뿐일 때만 모르는 품목이다(#335).
+# 아래 낱말이나 풀이말이 섞이면 아니다. 헛막힘을 만나면 `_NO_ITEM_WORD` 에 더한다.
+# 넓은 한 글자 꼬리는 넣지 않는다.
+_NO_ITEM_WORD = re.compile(
+    "|".join(
+        (
+            # 곳
+            r"\S*(?:층|동|점|팀|센터|창고|공장|매장|회관|하우스|학교|회사|병원|사무소|사무실|회의실|휴게실)",
+            r"\S*(?:탕비실|경비실|관리실|전산실|행정실|교무실|원장실|사장실|주차장|농장|농협|조합|마트|슈퍼)",
+            r"\S*(?:식당|카페|빌딩|아파트|건물|입구|현장|로비|데스크|읍|본관|별관|신관|광역시|특별시|청)",
+            r"\S*(?:농원|상회|상사|유통|물산|산업|철물|목장|원예|화원|영농|작목반|마당|삼거리|사거리)",
+            r"앞|옆|뒤|안|밖|문|후문|정문|대문|밭|논|집|위|아래|밑|곳|쪽|군데|옥상|호|층|개소|동네|마을|지하|지상",
+            r"서울|부산|대구|인천|광주|대전|울산|세종|경기|강원|충북|충남|전북|전남|경북|경남|제주",
+            # 사람
+            r"\S*(?:님|과장|대리|부장|차장|팀장|사장|실장|소장|원장|이사|주임|사원|기사|담당|담당자)",
+            r"\S*(?:어르신|어머니|아버지|이장|반장|댁|아저씨|아주머니|할머니|할아버지)",
+            r"총무부|영업부|경리부|관리부|인사부|구매부|생산부|개발부|기획부|회계부|총무과|경리과",
+            # 때(달라는 때는 `_WHEN_WORD`)
+            r"어제|지난|매주|매월|매달|매일|당일|전|후|때|날|작년|올해|지난번|저번|시|분|\S*오면",
+            # 횟수·기간
+            r"두|세|네|다섯|여섯|일곱|여덟|아홉|열|둘|셋|넷|한두|두세|몇|번|번째|째|차례|회",
+            r"화|수|목|금|토",  # 「18일(금)」의 요일
+            r"주|월|일|년|개월|달|간격|격주|마다|동안",
+            # 돈·주문·전달
+            r"입금|결제|계산서|세금계산서|명세서|거래명세서|거래명세표|영수증|견적|견적서|현금|카드|카톡",
+            r"법인카드|외상|단가|가격|금액|원|배송|배달|택배|주문|발주|변경|취소|확인|부탁|감사",
+            r"수고|요청|전화|연락|문자|번호|주문번호|주소|사진|비고|메모|수령|방문|직접|도착|출고|납품",
+            r"발행|착불|선불|무료|별도|가능|불가|첨부|포함|부가세|퀵|긴급|개인|법인|반품|문의|재고|규격",
+            r"포장|서비스|발송|필요|상담|당|개당|포당|단위|받는|받으실|받으시는|하차|상차|입력",
+            r"출고|미출고|완료|보류|대기|미결|아니면|아니라|또는|혹은|나눠|나누어|합쳐|묶어|무료배송",
+            # 제형 — 품목 이름의 뒷말
+            r"액제|액상|유제|수화제|입제|분제|과립",
+            # 군말
+            r"네|넵|예|아|어|음|그|이|저|응|모두|전부|각각|각|총|합계|정도|쯤|씩|개|건|것|거|안녕|항상|늘",
+            r"좋은|하루|한번|한|짜리|가량|남짓|이상|이하|내외|만|잘|다시|바로|미리|따로|같은|똑같이",
+            r"(?i:ok|thx)|\S{2,}히|싸게|\S+하게",
+        )
+    )
 )
+# 품목 말에 함께 올 수 있는 달라는 말과 꾸밈말. 꾸밈말은 「파란 지우개」가 조용히 빠지지 않게 둔다
+_ASKING_WORD = re.compile(
+    r"(?:좀|도|요|추가|추가로|같이|함께|하나|더|또|및|그리고|꼭|있으면|되면|가능하면)(?:이?요)?"
+)
+_MODIFIER = re.compile(
+    r"\S+(?:색|용|사이즈|크기)|대형|중형|소형|신형|구형|검정|검은|빨강|빨간|파랑|파란|노랑|노란|흰|하얀"
+    r"|초록|큰|작은|새|국산|수입|대|중|소|특대"
+)
+# 달라는 때 — 「지우개 내일까지」의 지우개가 조용히 빠지지 않게 품목 말에 함께 올 수 있다
+_WHEN_WORD = re.compile(
+    r"(?:오늘|내일|모레|글피|이번|다음|담주|다음주|이번주|주말|주중|오전|오후|아침|저녁|점심|새벽"
+    r"|낮|밤|월말|월초|급|빨리|먼저|나중|\S*요일|이따|곧|내년|일찍|중|아무때(?:나|든지|든|라도)?)"
+    r"(?:중|으로|까지|안에|도|요|이요)*"
+)
+# 풀이말 — 문장이지 품목 나열이 아니다
+_SENTENCE = re.compile(
+    r"\S*(?:어요|아요|여요|해요|돼요|줘요|까요|가요|세요|셔요|네요|데요|군요|든요|래요|게요|구요|에요|예요)"
+    r"|\S*(?:려요|워요|니다|니까|죠|는데|은데|인데|지만|으면|려면|면서|해서|어서|아서|워서|셔서|라서)"
+    r"|\S*[눠춰쳐겨여]서|\S*(?:이면|하면|되면)"
+    r"|\S*(?:었음|았음|있음|없음|해야|던|할게|할께|줄래|주라|주셔|드림|올림|배상|주고|놓고|두고)"
+    r"|\S*(?:맡기고|들러|말고|가서|와서|주면|었다|았다|였다|겠다|한다|된다|있다|없다|했다|됐다)"
+    r"|\S*(?:오나요|있나요|되나요|하나요|없나요|었나요|았나요|셨나요|시나요|겠나요)|\S*언제|얼마|어디|어떻게|왜"
+    r"|줘|됨|보낸|받은|받을|드릴|말한|말씀하신|하신|주신|보내신|있는|없는|하는|되는|오는|가는"
+    r"|해|돼|봐|와|오|놔|다|안|못|\S+[시으]기|\S*(?:온|간|한|된|인|겠)대요?"
+)
+# 조사가 붙은 낱말은 늘어놓은 품목이 아니라 곳·때·화제다. 「난로」가 있어 「로」는 낱말을 정해 뗀다
+_ADVERBIAL = re.compile(
+    r"\S{2,}(?:으로|에|에서|에게|한테|께|은|는|처럼|마다|대로)|(?:걸|쪽|번|편|앞|층|호|택배|퀵|현금|비닐|박스)로|차질|없이"
+)
+# 품목 아닌 낱말에 붙는 조사(「밭으로」「전에」)
+_ON_NO_ITEM = re.compile(r"(.+?)(?:으로|로|에는|에|은|는|이|가|도|만|의|을|를|과|와|요|입니다|분)")
+_PARTICLE = re.compile(r"(?<=..)(?:까지|부터|이랑|랑|하고|을|를|도)$|(?<=.)(?:이요|요)$")
+# 부탁 말부터 뒤는 품목이 아니다
+_ORDERING = re.compile(
+    r"(?:(?:넣어|챙겨|보내|갖다|가져다|실어|담아|덮어|내려|놓아|놔|올려|맡겨|배달해|배송해|주문해|추가해"
+    r"|포장해|해|끊어|뽑아|적어|써|붙여|묶어|돌려|바꿔|확인해|알려|연락|전화|도와)\s?)?"
+    r"(?:주세요|주셔요|주시고|주시면|주실래요|주십시오|줘요?(?![가-힣])|드려요)"
+    r"|(?:부탁|필요|주문|추가)(?:드립니다|드려요|드릴게요|해요|합니다|할게요|요)"
+    r"|(?:부탁|보내|필요해)(?![가-힣])"
+)
+_SIGNED = re.compile(r"(?:올림|드림|배상)\s*$")
+_ADDRESS = re.compile(r"\d+번지|[가-힣]{2,}(?:로|길)\s?\d|[가-힣]+[시도]\s[가-힣]+[시군구]\s")
+_ASKING = re.compile(r"\?|(?:되지|되나|되죠|될까|돼)(?![가-힣])")  # 상담 말과 함께면 묻는 글이다
+_BETWEEN_WORDS = re.compile(r"(?:[^\w.]|_|(?<!\d)\.|\.(?!\d))+")
+# 「2.5」「15일까지요」「302호로」「B101」. 「3M테이프」는 낱말이다
+_NUMERIC = re.compile(
+    r"\d[\d.,]*(?:\D{0,2}|[일월시분원번개년층호동]\S*)|[A-Za-z]{1,2}\d{1,4}\D{0,3}|\S*\d+[층호]\S*"
+)
+
+
+_NAME_TAIL = (
+    r"(?:(?:씨|님)?(?:한테|에게|께|이?랑|이?네|의|이에요|예요|이요|입니다"
+    r"|이|가|은|는|도|요)*(?![가-힣]))?"
+)
+_COUNT_SAID = re.compile(
+    r"(?<![가-힣A-Za-z\d])(?:(?:한두|두세|몇|하나|둘|셋|넷|두|세|다섯|여섯|일곱|여덟|아홉|열)"
+    r"(?:\s?(?:개|건))?|네\s?(?:개|건))(?:만|씩|도|요|이?랑|하고)?(?![가-힣])"
+)
+# 아는 품목 앞에 이음말로 붙은 토막(「장갑이랑 상토」). 뒤 낱말은 그 품목의 이름이어야 한다
+_BESIDE = re.compile(
+    r"(.*\S)(?:(?<=[가-힣])이랑\s|(?<=[가-힣]{2})(?:(?<!이)랑|하고요?|과|와)\s|\s?(?<![가-힣])하고요?\s|도\s?주시고\s"
+    r"|\s?[/+&]\s?|\s(?:하나|둘|셋)(?:랑|하고)?\s)(\S+)(\s\S+)?"
+)
+
+
+def _beside(ref: Reference, text: str) -> str:
+    """아는 품목 앞에 나란히 적은 모르는 품목 이름. 없으면 ""."""
+    found = _BESIDE.match(text.strip())
+    if not found or find_aliases(ref, found[1]):
+        return ""
+    after = found[2] + (found[3] or "" if _MODIFIER.fullmatch(found[2]) else "")
+    if not find_aliases(ref, after):
+        return ""
+    return _unnamed(ref, found[1])
+
+
+def _leftover(ref: Reference, text: str) -> tuple[list[str], bool]:
+    """`text` 에 남은 품목일 수 있는 낱말과, 품목 말이 아닌 낱말이 섞였는가."""
+    text = _TIME_SAID.sub(" ", _drop_dates(_mask_address(ref, text, whole=True)))
+    mixed = bool(_SIGNED.search(text) or _ADDRESS.search(text))
+    mixed = mixed or bool(RE_CONSULT.search(text) and _ASKING.search(text))
+    if asked := _ORDERING.search(text):
+        text = text[: asked.start()]
+    text = RE_CONSULT.sub(" ", _CONTACT_SAID.sub(" ", text))
+    # 거래처 이름과 센 수는 빼고 남은 낱말로 가른다 — 「호미 둘」의 호미는 품목이다
+    names = {n for c in ref.customers for n in (c.name, c.base, c.contact) if len(n) > 1}
+    for name in sorted(names, key=len, reverse=True):
+        text = re.sub(re.escape(name) + _NAME_TAIL, " ", text)
+    text = _COUNT_SAID.sub(" ", text)
+    known = {a.word for a in ref.aliases}
+    for code in find_aliases(ref, text):  # 잡힌 품목의 이름·규격에 든 낱말은 그 품목이다
+        if product := ref.product(code):
+            known |= {norm(w) for w in f"{product.name} {product.spec}".split() if len(w) > 1}
+    units = {*_WRITTEN, *_UNITS.split("|"), *ref.units}
+    found = []
+    for word in _BETWEEN_WORDS.split(text):
+        if not re.search(r"[가-힣A-Za-z]", word) or _NUMERIC.fullmatch(word) or word in units:
+            continue
+        stem = _PARTICLE.sub("", word)
+        said = norm(word)
+        if any(said.startswith(a) and _TAIL.fullmatch(said[len(a) :]) for a in known):
+            continue
+        if find_aliases(ref, word) or any(v.regex.search(word) for v in ref.vague):
+            continue  # 별칭·흐린 말은 `_other_item` 이 줄로 만든다
+        if any(_ASKING_WORD.fullmatch(w) for w in (word, stem)) or _MODIFIER.fullmatch(word):
+            continue
+        if any(_WHEN_WORD.fullmatch(w) for w in (word, stem)):
+            continue
+        bare = _ON_NO_ITEM.fullmatch(word)
+        if (
+            _SENTENCE.fullmatch(word)
+            or _SENTENCE.fullmatch(stem)
+            or _ADVERBIAL.fullmatch(word)
+            or _ADVERBIAL.fullmatch(stem)
+            or _NO_ITEM_WORD.fullmatch(word)
+            or _NO_ITEM_WORD.fullmatch(stem)
+            or (bare and _NO_ITEM_WORD.fullmatch(bare[1]))
+            or _NO_ITEM_WORD.fullmatch(word.rstrip("0123456789"))  # 「지하1」「본관3」
+        ):
+            mixed = True
+        else:
+            found.append(stem)
+    return found, mixed
+
+
+def _starts_item(ref: Reference, text: str) -> bool:
+    """수량 바로 뒤가 그 수량의 품목 이름인가(「10포 원예용 상토」). 「10포랑 고토」는 아니다."""
+    words = _ASKED.sub("", re.sub(r"^(?:씩|만|요|정도|쯤)+", "", text)).split()
+    while words and not _names_item(ref, " ".join(words)) and _MODIFIER.fullmatch(words[0]):
+        words.pop(0)
+    return _names_item(ref, " ".join(words))
+
+
+# 칸에 담긴 말에 붙는 조사·말끝과 부탁·인사 — 이것뿐인 토막은 잃을 것이 없다
+_FILLER = re.compile(
+    rf"(?>{_ORDERING.pattern}|(?:감사|부탁드리)(?:하)?겠습니다|{'|'.join(_SMALL_TALK)}|"
+    r"아니면|또는|이나|나|이랑|랑|하고|까지|날|자로|으로|로|씩|만|요|이요|은|는|이|가|을|를|도|과|와|에|의|정도|쯤|짜리|더|추가|또|및|"
+    r"그리고|[^0-9A-Za-z가-힣])*+"
+)
+
+
+# 날짜 말을 빼면 이것만 남는 줄은 배송일 칸에 다 담겼다(「12/20 배송」)
+_DATE_ONLY = re.compile(r"(?:까지|날|자로|쯤|에|요|이요|배송|[^0-9A-Za-z가-힣])*")
+
+
+def _spans_of(ref: Reference, text: str, names: Sequence[str], phones: set[str]) -> list[slice]:
+    """`text` 에서 거래처·품목·수량·때·곳 칸에 담긴 자리."""
+    places = _place_spans(ref, text)
+    taken = [
+        slice(q.index, q.end)
+        for q in find_qtys(text, ref)
+        if not any(lo <= q.index < hi for lo, hi in places)
+    ]
+    named = []
+    for word in sorted({a.word for a in ref.aliases if a.word}, key=len, reverse=True):
+        spaced = r"\s*".join(map(re.escape, word))
+        named += [m.span() for m in re.finditer(spaced, text, re.IGNORECASE)]
+    named += [m.span() for v in ref.vague for m in v.regex.finditer(text)]
+    # 품목 말에 붙은 글자는 그 낱말이다(「석회고토」「복합비료」). 띄어 적은 꾸밈말은 남는다
+    for lo, hi in named:
+        before = re.search(r"[^\W\d_]*\Z", text[:lo])
+        after = re.match(r"[^\W\d_]*", text[hi:])
+        taken.append(slice(before.start() if before else lo, hi + (after.end() if after else 0)))
+    for name in filter(None, names):
+        taken += [slice(*m.span()) for m in re.finditer(re.escape(name), text)]
+    # 거래처 장부에 있는 번호만 서명이다. 그 밖의 번호는 받는 사람 것일 수 있다(#374)
+    taken += [
+        slice(*m.span()) for m in _CONTACT.finditer(text) if m["phone"] and _phones(m[0]) <= phones
+    ]
+    taken += [slice(start, end) for _, start, end in _note_hits(text)]
+    return taken
+
+
+def _unplaced(
+    ref: Reference,
+    text: str,
+    names: Sequence[str],
+    phones: set[str],
+    lines: Sequence[Line],
+    when: tuple[str, str],
+) -> str:
+    """품목 줄에서 어느 칸에도 못 들어간 글. 빈 품목 줄의 이름은 그 줄에 담긴 것이다."""
+    masked = _unmark(text)
+    taken = _spans_of(ref, masked, names, phones) + _date_spans(masked, *when)
+    # 고른 품목의 이름·규격 낱말과, 빈 품목 줄에 담긴 낱말
+    words: set[str] = set()
+    for line in lines:
+        if product := ref.product(line.code):
+            words.update(product.name.split(), product.spec.split())
+        else:
+            words.update(line.item.split())
+    for word in words:
+        spaced = rf"(?<![^\s,.]){re.escape(word)}(?![^\s,.\d])"
+        taken += [slice(*m.span()) for m in re.finditer(spaced, masked)]
+    gone = bytearray(len(masked))
+    for part in taken:
+        gone[part] = b"\1" * len(gone[part])
+    kept = []
+    for m in re.finditer(
+        r"[^\0]+", "".join("\0" if g else c for c, g in zip(masked, gone, strict=True))
+    ):
+        chunk = m[0]
+        # 앞 칸에 붙은 조사(「상토는」의 「는」)는 그 낱말의 것이다
+        head = re.match(r"\S*", chunk)
+        if m.start() and head and _FILLER.fullmatch(head[0]):
+            chunk = chunk[head.end() :]
+        chunk = chunk.strip(" \t,./;·~!?^()[]{}:-")
+        if chunk and not _FILLER.fullmatch(chunk):
+            kept.append(" ".join(chunk.split()))
+    return " ".join(kept)
+
+
+def _unnamed(ref: Reference, text: str) -> str:
+    """수량 없이 남은 모르는 품목 이름. 넷 이상이면 나열이 아니라 말이다."""
+    words, mixed = _leftover(ref, text)
+    return " ".join(words) if not mixed and len(words) <= 3 else ""
+
+
+# 되풀이 말과 함께면 횟수·곳에 더해 시각·요일도 적힌 수가 한 번 치라는 뜻이다(#345)
 # 곳(층·호)은 나눔표로 이어진 토막마다 한 곳이다(#350). 나눔표는 글자·숫자가 아닌 것 전부와 이음말,
 # 숫자 뒤의 띄어쓰기. 토막은 숫자(앞에 글자가 붙은 것 포함)나 「지하」.
 _SEGMENT = r"(?:지하[^\S\n]?\d+|(?:[A-Za-z]+-?|[^\W\d_ㆍᆞ]*)\d+|지하)"  # ㆍ 는 낱말 글자다
@@ -1535,14 +2468,18 @@ _A_PLACE = re.compile(rf"(?:[A-Za-z]*\d+|지하)[층호]{_TAIL.pattern}")
 _NEXT_PLACE = re.compile(rf"{_BETWEEN}(?:[A-Za-z]+-?)?(\d+)(?:{_BETWEEN}{_SEGMENT})*\s?[층호]")
 
 
-def _without_quantities(ref: Reference, text: str, qtys: list[Qty]) -> str:
+def _without_quantities(
+    ref: Reference, text: str, qtys: list[Qty], *, unknown: bool = False
+) -> str:
     """품목 뒤에 단위 없이 적은 수량은 곳 토막이 아니다(#352). 같은 줄에서 같은 자릿수나 이웃한
     수의 곳 번호로 이어지면 곳이다(「301, 302호」「9, 10층」「10,301, 302호」)."""
     done = 0
     for q in qtys:
         head = max(done, text.rfind("\n", 0, q.index) + 1)
         done = q.end
-        if q.unit is not None or not find_aliases(ref, text[head : q.index]):
+        before = text[head : q.index]
+        named = find_aliases(ref, before) or (unknown and _leftover(ref, before)[0])
+        if q.unit is not None or not named:
             continue
         number = text[q.index : q.end]
         tails = re.findall(r",(\d{3})", number)
@@ -1558,6 +2495,19 @@ def _without_quantities(ref: Reference, text: str, qtys: list[Qty]) -> str:
                 continue
         text = text[: q.index] + "#" * (q.end - q.index) + text[q.end :]
     return text
+
+
+def _place_spans(ref: Reference, text: str) -> list[tuple[int, int]]:
+    """층·호 번호의 자리 — 그 안의 수는 수량이 아니다(「301ㆍ302호」의 301). 층·호에 다른 글자가
+    이어지면 낱말이다(「10 호치키스」). 모르는 품목 뒤의 수(「지우개 10 302호」)는 남긴다."""
+    if not _PLACES.search(text):
+        return []
+    seen = _without_quantities(ref, text, find_qtys(text, ref), unknown=True)
+    return [
+        m.span()
+        for m in _PLACES.finditer(seen)
+        if m[2] and re.match(rf"{_TAIL.pattern}(?![가-힣])", seen[m.end() :])
+    ]
 
 
 def _has_unit(ref: Reference, q: Qty, rest: str) -> bool:
@@ -1581,53 +2531,358 @@ def _joined(ref: Reference, text: str) -> bool:
     return False
 
 
-def _two_places(ref: Reference, text: str) -> bool:
-    """「301,302호」「본관 3층, 별관 3층」「3층 회의실, 3층 휴게실」 — 곳이 둘 이상인가."""
+_PLACE_MARK = re.compile(r"\s?[층호]")  # 바로 뒤에 오면 그 수는 수량이 아니라 곳이다
+# ── 곳 ──────────────────────────────────────────────────────────────────────────────────
+# 곳은 층·호, 곳 낱말, 그리고 나눔표로 늘어놓은 이름이다(#357). 여기 한 곳에서 끝까지 모은다.
+
+# 층 수 없이 혼자 쓴 「지하」. 「지하철」「지하수」는 아니다
+_BASEMENT = re.compile(r"(?<![가-힣])지하(?!\s?\d)(?=$|[^가-힣]|에|로|랑|이랑|하고|[과와도])")
+# 곳 낱말. 갈래가 같은 둘이 붙어 있으면(「본관 별관」「본사 부산공장」) 두 곳이다
+_PLACE_WORD = re.compile(
+    r"(?P<wing>[본별신구]관)|(?P<dong>(?:[A-Za-z]|[가-마]|\d+)동)"
+    r"|(?P<room>(?:제?\d+)?[가-힣]*(?:회의|휴게|사무|탕비|교무|행정|관리|경비|당직|상담|전산|자료|비품|원장|사장|"
+    r"보건|숙직|기계|준비)실|[가-힣]*(?:창고|매장|식당)|로비|라운지|강당|현관|옥상|(?!스팀)[가-힣]+팀)"
+    r"|(?P<site>(?:제?\d+)?[가-힣]*(?:지점|공장|지사)|본사|"
+    r"(?!(?:장|단|문제|시|요|관|초|거|만|반|이|원|정|약|채|감|득|평|중|기|허|맹)점)[가-힣]+점)"
+)
+# 혼자서는 어느 곳인지 모르는 말 — 앞 낱말까지가 이름이다(「서울 지점」)
+_BARE_PLACE = re.compile(r"지점|지사|공장|창고|매장|식당|사무실|팀")
+_PLACE_TOKEN = re.compile(
+    r"(?:[A-Za-z]|\d+)동(?![가-힣])|제?\d+(?:공장|창고|매장|지점|식당)|[A-Za-z가-힣]+"
+)
+_JOINED_TAIL = re.compile(r"(?<=..)(?:이랑|랑|하고|이나)$|(?<=[관동실점팀장사비고당])(?:과|와|나)$")
+_PLACE_TAIL = re.compile(
+    r"(?<=..)(?:으로|에서|에는|에도|까지|이요|입니다|이에요|이며|이고)$|(?<=..)(?:로|에|의|은|는|도|요|이|을|를)$"
+)
+# 두 낱말 사이 — 붙어 있음(띄어쓰기·괄호·자리말)과 늘어놓음(나눔표·이음말)
+_NEXT_TO = re.compile(r"(?:\s|[(\[]|앞|옆|뒤|안|쪽|으로|에서|에는|에도|로|에|의)*")
+_LIST_MARK = r"[,·ㆍ・/&、，~∼～〜+:;|-]|\.(?!\s)|이?랑|이?나|하고|및|과|와|또는|또|그리고"
+_LISTED = re.compile(rf"(?:\s|[()\[\]]|{_LIST_MARK}|으로|에서|에|로|도|요)*")
+_HAS_MARK = re.compile(_LIST_MARK)
+_RANGE = re.compile(r"\s*(?:[~∼～〜]|부터|에서)\s*")
+# 늘어놓은 낱말이 거기서 끝난다 — 「문 앞에」의 「문」은 아니다
+_LIST_END = re.compile(r"\s*(?:$|\n|[^\w\s]|보내|배송|배달|부탁|갖다|가져|내려|놓|두)")
+# 길 이름·지번의 번호는 곳이 아니다(「중앙로 12, 3층」「진안리 12-3, 2층」)
+_STREET_NO = re.compile(
+    r"(?<![가-힣])(?:[가-힣\d]*[가-힣](?:(?<!으)로|길)\s?(?:\d+번길\s?)?(?P<no>\d+(?:-\d+)?)"
+    r"|(?:[가-힣]+[리동가]|산)\s?\d+-\d+|\d+(?:-\d+)?번지)(?![-\d]|\s?[층호])"
+)
+# 층 뒤에 늘어놓아도 곳이 아니라 받는 사람인 말(「3층 사무실, 김과장」)
+_PERSON = re.compile(r"(?:과장|대리|주임|계장|차장|부장|팀장|실장|사장|원장|선생|님|씨)$")
+# 「복사지 A4」의 A4 는 종이 크기다
+_PAPER = re.compile(r"(?<![A-Za-z])(?:A[3-5]|B[45])(?![-\d]|\s?[층호동]|\s?[,·~/]\s?[A-Z]?\d)")
+# 물건을 맡기거나 전화하는 곳은 받는 곳이 아니다(「부재 시 경비실에 맡겨 주세요」)
+_LEFT_AT = re.compile(r"(?:에|에다)?\s?(?:맡|전화|연락)")
+# 「1,000 호미」의 000, 「10 호스」의 10 은 호수가 아니다. 띄어 쓴 「호…」 낱말은 물건이다
+_NOT_HO = re.compile(
+    r"(?<![\d,])\d{1,3}(?:,\d{3})*,000(?!\d)"
+    r"|\d+(?=[^\S\n]+호(?!로|에|랑|이랑|와|과|도|요|입|이|는|은|을|를|까지|실|하고|부터|만)[가-힣])"
+)
+
+
+@dataclass
+class _Atom:
+    start: int
+    end: int
+    kind: str  # "f" 층·호, "x" 이름, 그 밖은 곳 낱말의 갈래
+    name: str
+    unit: str = ""
+
+
+def _blank(text: str, spans: Sequence[tuple[int, int]]) -> str:
+    for lo, hi in spans:
+        text = text[:lo] + "#" * (hi - lo) + text[hi:]
+    return text
+
+
+def _counted_qtys(ref: Reference, text: str) -> list[Qty]:
+    """아는 단위를 적은 수량. 곳 번호(「302호」)와 단위 칸에 든 뒤 낱말(「301 그리고」)은 뺀다."""
+    return [
+        q
+        for q in find_qtys(text, ref)
+        if _has_unit(ref, q, text[q.end :]) and not _PLACE_MARK.match(text, q.end)
+    ]
+
+
+def _placeless(ref: Reference, text: str) -> str:
+    """곳이 아닌 것(전화·길 번호·날짜·수량·품목·거래처)을 같은 길이로 가린 글."""
+    counted = [(q.index, q.end) for q in _counted_qtys(ref, text)]
+    text = _mask_item_numbers(ref, PHONE.sub(lambda m: "#" * len(m[0]), text))
+    for pattern in (_PAPER, _NOT_HO):
+        text = pattern.sub(lambda m: "#" * len(m[0]), text)
+
+    def street(m: re.Match[str]) -> str:
+        if m["no"]:  # 「회의실로 301, 302호」의 301 은 호수다
+            more = re.match(r"\s*[,·~/]\s*(\d+)\s?호", m.string[m.end() :])
+            if more and len(more[1]) == len(m["no"]):
+                return m[0]
+        return "#" * len(m[0])
+
+    text = _STREET_NO.sub(street, text)
+    text = _blank(text, [(m.start(), _date_end(text, m)) for m, _ in _said_dates(text)])
+    text = _without_quantities(ref, text, find_qtys(text, ref), unknown=True)
+    text = _blank(text, counted)
+    names = {n for c in ref.customers for n in (c.name, c.base, c.contact) if len(n) > 1}
+    for name in sorted(names, key=len, reverse=True):
+        text = text.replace(name, "#" * len(name))
+    named = [r"\s*".join(map(re.escape, a.word)) for a in ref.aliases if a.word]
+    spans = [m.span() for w in named for m in re.finditer(w, text, re.IGNORECASE)]
+    spans += [m.span() for v in ref.vague for m in v.regex.finditer(text)]
+    return _blank(text, spans)
+
+
+def _floors(text: str) -> list[_Atom]:
+    """층·호마다 하나. 「301~303호」는 셋이고 「101-1201호」(동·호)는 하나다."""
+    out = [_Atom(*m.span(), "f", "지하", "층") for m in _BASEMENT.finditer(text)]
+    for m in _PLACES.finditer(text):
+        if not m[2]:
+            continue
+        unit, at = m[2][-1], m.start()
+        before = _WORD_BEFORE.search(text, max(0, at - 30), at)
+        lead = before[1] if before else ""
+        bare = _JOINED_TAIL.sub("", lead)  # 「로비랑 4층」의 로비는 앞 곳이다
+        joiner = re.fullmatch(_JOINERS, lead) or _PLACE_WORD.fullmatch(bare)
+        if joiner or not re.fullmatch(r"[^\W\d_]+", lead):
+            lead = ""
+        parts = list(re.finditer(_SEGMENT, m[1]))
+        atoms: list[_Atom] = []
+        for i, part in enumerate(parts):
+            word = "".join(part[0].split()).upper()
+            start, end = at + part.start(), at + part.end()
+            joint = m[1][parts[i - 1].end() : part.start()] if i else ""
+            last = atoms[-1] if atoms else None
+            if last and word.isdecimal() and last.name.isdecimal():
+                a, b = int(last.name), int(word)
+                if _RANGE.fullmatch(joint) and 0 < b - a <= 30:
+                    atoms += [_Atom(start, end, "f", str(n), unit) for n in range(a + 1, b)]
+                elif joint == "-" and a >= 100 and b >= 100 and not 0 < b - a <= 20:
+                    last.name, last.end = f"{a}-{b}", end
+                    continue
+            atoms.append(_Atom(start, end, "f", word, unit))
+        if atoms:
+            atoms[-1].end = m.end()
+            # 「10포씩 301호」의 「씩」은 가려진 수량의 남은 말이다
+            if lead not in ("", "씩") and not _SPEECH.fullmatch(lead) and not _STOP.search(lead):
+                atoms[0].name = f"{lead} {atoms[0].name}"
+        out += atoms
+    return sorted(out, key=lambda a: a.start)
+
+
+def _name_like(ref: Reference, word: str) -> bool:
     units = "|".join(map(re.escape, {*_WRITTEN, *_LATIN, *_UNITS.split("|"), *ref.units}))
     times = "|".join(w for w in _NOT_COUNT if w not in ("층", "호"))
     amount = re.compile(rf"(?i)\d+\s?(?:{units}|{times})?{_TAIL.pattern}")  # 곳 이름이 아닌 앞 낱말
+    other = amount.fullmatch(word) or _SPEECH.fullmatch(word) or _STOP.search(word)
+    return not (other or _A_PLACE.fullmatch(word) or find_aliases(ref, word))
 
-    qtys = find_qtys(text, ref)
 
-    def name(pair: re.Match[str], group: int) -> bool:
-        word, start = pair[group], pair.start(group)
-        if any(start < q.end and q.index < pair.end(group) for q in qtys):  # 「열 포」의 「포」
-            return False
-        other = amount.fullmatch(word) or _SPEECH.fullmatch(word) or _STOP.search(word)
-        return not (other or _A_PLACE.fullmatch(word) or find_aliases(ref, word))
+def _surely_name(ref: Reference, word: str) -> bool:
+    """층·호에 붙지 않은 이름 — 곳·사람·때·돈·인사 말이 아닌 것만."""
+    others = (_NO_ITEM_WORD, _NOT_ITEM, _WHEN_WORD, _ASKING_WORD, _SENTENCE, _ONLY_SMALL_TALK)
+    return len(word) > 1 and _name_like(ref, word) and not any(p.fullmatch(word) for p in others)
 
-    places = _without_quantities(ref, text, qtys)
-    found: dict[str, set[str]] = {"층": set(), "호": set()}
-    last: dict[str, int] = {}  # 층·호마다 앞 것이 끝난 자리
-    for m in _PLACES.finditer(places):
-        if not m[2]:
+
+def _gap(text: str, a: _Atom, b: _Atom) -> str:
+    between = text[a.end : b.start]
+    if _NEXT_TO.fullmatch(between):
+        return "next"
+    return "list" if _LISTED.fullmatch(between) and _HAS_MARK.search(between) else "far"
+
+
+def _atoms(ref: Reference, text: str) -> list[_Atom]:
+    """곳이 될 수 있는 토막: 층·호, 곳 낱말, 그리고 그것과 늘어놓은 이름."""
+    floors = _floors(text)
+    rest = _blank(text, [(a.start, a.end) for a in floors])
+    words: list[_Atom] = []
+    for m in _PLACE_TOKEN.finditer(rest):
+        word = m[0]
+        if _ONLY_SMALL_TALK.fullmatch(word) or _SENTENCE.fullmatch(word) or word == "지하":
             continue
-        unit, start = m[2][-1], m.start()
-        if unit in last:
-            between = text[last[unit] : start]
-            counted = any(last[unit] <= q.index < start for q in qtys)
-            if _WORD.search(between) and not _STOP.search(between) and not counted:
-                return True
-        last[unit] = m.end()
-        near = max(0, start - 30)
-        pair = _NAME_PAIR.search(places, near, start)
-        if pair and name(pair, 1 if pair[1] else 2) and name(pair, 3):
-            return True
-        before = _WORD_BEFORE.search(places, near, start)
-        word = before[1] if before else ""
-        if amount.fullmatch(word) or find_aliases(ref, word):
-            word = ""
-        found[unit].update("".join((word + s).split()).upper() for s in re.findall(_SEGMENT, m[1]))
-    return any(len(spots) > 1 for spots in found.values())
+        if not _PLACE_WORD.fullmatch(word):
+            for tail in (_JOINED_TAIL, _PLACE_TAIL):
+                word = tail.sub("", word)
+        found = _PLACE_WORD.fullmatch(word)
+        kind = (found.lastgroup or "x") if found else "x"
+        start, end = m.start(), m.start() + len(word)
+        if _BARE_PLACE.fullmatch(word) and words and words[-1].kind == "x":
+            lead = words[-1]
+            if text[lead.end : start].isspace() and _name_like(ref, lead.name):
+                start, word = words.pop().start, f"{lead.name} {word}"
+        words.append(_Atom(start, end, kind, word))
+    atoms = sorted(
+        [*floors, *(w for w in words if w.kind != "x" and not _LEFT_AT.match(text, w.end))],
+        key=lambda a: a.start,
+    )
+    names: dict[int, _Atom] = {}
+    for first, second in itertools.pairwise(words):
+        if _gap(text, first, second) != "list":
+            continue
+        pair = (first, second)
+        floored = any(f.start >= second.end and _gap(text, second, f) == "next" for f in floors)
+        headed = any(f.end <= first.start and _gap(text, f, first) == "next" for f in floors)
+        if floored:  # 「본관, 별관 3층」「김과장, 본관 3층」
+            if all(w.kind != "x" or _name_like(ref, w.name) for w in pair):
+                names.update({w.start: w for w in pair if w.kind == "x"})
+        elif (
+            (headed or any(w.kind != "x" for w in pair))
+            and _LIST_END.match(text, second.end)
+            and all(w.kind != "x" or _surely_name(ref, w.name) for w in pair)
+            and not (headed and any(_PERSON.search(w.name) for w in pair))
+        ):
+            names.update({w.start: w for w in pair if w.kind == "x"})
+    return sorted([*atoms, *names.values()], key=lambda a: a.start)
+
+
+def _named(group: Sequence[_Atom]) -> set[str]:
+    return {a.name for a in group if a.kind != "f"}
+
+
+def _floored(group: Sequence[_Atom]) -> set[tuple[str, str]]:
+    return {(a.unit, a.name) for a in group if a.kind == "f"}
+
+
+def _within(floors: set[tuple[str, str]], seen: set[tuple[str, str]]) -> bool:
+    """앞에 적은 층·호를 다시 부른 것인가 — 「행복상사 3층」 뒤의 「3층」은 같은 곳이다."""
+    return all(
+        any(u == v and (a == b or a.endswith(f" {b}") or b.endswith(f" {a}")) for v, b in seen)
+        for u, a in floors
+    )
+
+
+def _groups(text: str, atoms: Sequence[_Atom]) -> list[list[_Atom]]:
+    """토막을 곳으로 묶는다. 붙어 있으면 한 곳이고, 같은 갈래가 또 오면 다음 곳이다."""
+    groups: list[list[_Atom]] = []
+    for atom in atoms:
+        last = groups[-1] if groups else []
+        same = any(a.kind == atom.kind and a.unit == atom.unit for a in last if a.kind != "x")
+        if last and not same and _gap(text, last[-1], atom) == "next":
+            last.append(atom)
+        else:
+            groups.append([atom])
+    merged: list[list[_Atom]] = []
+    for group in groups:
+        head = merged[-1] if merged else []
+        if head and _gap(text, head[-1], group[0]) == "list":
+            units = {u for u, _ in _floored(head)}, {u for u, _ in _floored(group)}
+            # 「본관, 3층 302호」「3층, 휴게실」「3층, 302호」는 한 곳이다
+            lone = (not _floored(head) and not _named(group)) or (
+                not _named(head) and not _floored(group)
+            )
+            split = not (_named(head) and _named(group)) and all(units) and not units[0] & units[1]
+            if lone or split:
+                head += group
+                continue
+        merged.append(group)
+    return merged
+
+
+def _own_quantities(groups: Sequence[Sequence[_Atom]], at: Sequence[int]) -> bool:
+    """곳마다 제 수량이 있다(「2층 10포, 3층 5포」) — 수량 하나를 나눠 갖지 않는다."""
+    between = all(
+        any(a[-1].end <= q < b[0].start for q in at) for a, b in itertools.pairwise(groups)
+    )
+    return between and any(q < groups[0][0].start or q >= groups[-1][-1].end for q in at)
+
+
+def places(ref: Reference, text: str) -> list[str]:
+    """수량을 나눠 가질 수 있는 곳 — 둘 이상이면 곳마다인지 합친 수인지 알 수 없다."""
+    masked = _placeless(ref, text)
+    qtys = [q.index for q in find_qtys(text, ref)]
+    found: list[list[_Atom]] = []
+    for group in _groups(masked, _atoms(ref, masked)):
+        for seen in found:
+            between = text[seen[-1].end : group[0].start]
+            # 사이에 낱말만 있으면 늘어놓은 두 곳. 문장이 끝났거나 수량이 있으면 다시 부른 것(#352)
+            apart = (
+                _WORD.search(between)
+                and not _STOP.search(between)
+                and not any(seen[-1].end <= q < group[0].start for q in qtys)
+            )
+            known, more = _named(seen), _named(group)
+            if _floored(group):
+                again = _within(_floored(group), _floored(seen))
+                again = again and (known <= more or more <= known)
+                again = again and not apart
+            else:
+                again = more <= known
+            if again:
+                break
+        else:
+            found.append(group)
+    if len(found) > 1 and _own_quantities(found, [q.index for q in _counted_qtys(ref, text)]):
+        return []
+    return [" ".join(a.name + a.unit for a in group) for group in found]
+
+
+def _item_start(ref: Reference, text: str, prev: int, at: int, line: Line) -> int:
+    """앞 줄의 원문이 끝나고 이 줄의 원문이 시작하는 자리 — 제 품목 말, 없으면 마지막 쉼표."""
+    between = text[prev:at]
+    words = [a.word for a in ref.aliases if a.word and a.code == line.code]
+    named = [
+        m.start()
+        for word in words
+        for m in re.finditer(r"\s*".join(map(re.escape, word)), between, re.IGNORECASE)
+    ]
+    if named:
+        return prev + max(named)
+    comma = between.rfind(",")
+    return prev + comma + 1 if comma >= 0 else at
+
+
+def _count_places(
+    ref: Reference, total: int, text: str, lines: list[Line], at: Sequence[int]
+) -> None:
+    """줄마다 제 원문에 적힌 곳을 센다. 곳이 품목 줄 밖에 따로 있거나 어느 줄에도 곳이 둘이
+    아니면 누구 것인지 알 수 없어 모두 `total` 곳이다."""
+    own, start, apart = [1] * len(lines), 0, False
+    for row in text.split("\n"):
+        end = start + len(row)
+        here = sorted((pos, i) for i, pos in enumerate(at) if start <= pos <= end)
+        if here:
+            cuts = [
+                start,
+                *(
+                    _item_start(ref, text, prev, pos, lines[i])
+                    for (prev, _), (pos, i) in itertools.pairwise(here)
+                ),
+                end,
+            ]
+            for (_, i), (lo, hi) in zip(here, itertools.pairwise(cuts), strict=True):
+                own[i] = max(len(places(ref, text[lo:hi])), 1)
+        else:
+            apart = apart or len(places(ref, row)) > 1
+        start = end + 1
+    unknown = apart or max(own, default=1) < 2
+    for line, count in zip(lines, own, strict=True):
+        line.places = total if unknown else count
+
+
+def share_places(lines: list[Line], got: Reading) -> None:
+    """저장해 둔 줄에 지금 읽은 곳 수를 옮긴다. 짝이 없는 글 줄은 모든 곳이고, 손으로 더한 줄은
+    그대로다."""
+    ask = next((a for a in got.asks if a.kind == "places"), None)
+    counts = {(x.raw, x.item): x.places for x in got.lines}
+    for line in lines:
+        if ask and line.raw:
+            line.places = counts.get((line.raw, line.item), len(ask.words))
 
 
 def _repeats(ref: Reference, text: str) -> bool:
     """「10포씩 / 2층 3층」「10포 5일, 12일」 — 적힌 수가 전부인지 알 수 없다(#330·#345)."""
     masked = _mask_item_numbers(ref, PHONE.sub(lambda m: "#" * len(m[0]), text))
     if _EVERY.search(masked):
-        return bool(_COUNTED.search(masked) or _WHEN.search(masked))
-    days = ({"".join(m[0].split()) for m in p.finditer(masked)} for p in _DAYS)
-    return any(len(d) > 1 for d in days) or _joined(ref, masked) or _two_places(ref, masked)
+        weekday = any(re.search("요일|욜", m[0]) for m, _ in _said_dates(masked))
+        return weekday or bool(_COUNTED.search(masked) or _HOUR.search(masked))
+    return _joined(ref, masked)
+
+
+def _many_days(text: str) -> bool:
+    """날짜나 요일이 서로 다르게 둘 이상인가 — 고를 칸이 없는 변경 글의 수량은 비워 둔다."""
+    said: dict[bool, set[str]] = {True: set(), False: set()}  # 요일 말인가
+    for m, _ in _said_dates(PHONE.sub(lambda m: "#" * len(m[0]), text)):
+        if m["wd"] or m["dd"] or m["mo"] or m["mrel"]:
+            said[bool(m["wd"])].add("".join(m[0].split()))
+    return any(len(words) > 1 for words in said.values())
 
 
 # 위 숫자(_NOT_COUNT)를 버려도 되는 것은 주소·시각·금액·날짜로 읽힐 때뿐이다(#340)
@@ -1637,23 +2892,18 @@ _DROPPED = re.compile(
 )
 _READ = re.compile(
     rf"{_NUMBER}\s?(?:(?:만|천|억)?원|번지|번길|번째|호|층|월분)|"  # 금액·주소
-    r"(?<!\d)(?:(?:19|20)\d\d년|(?:1[0-2]|[1-9])월|\d{1,2}분\s?(?:전|뒤|후))|"
-    # 날짜. 「3일 간격」「3일에 한 번」은 아니다
-    r"(?<!\d)\d{1,2}일(?=\s?(?:에(?!\s?한\s?번)|날|자|뒤|후|내|이내|쯤|경|도착|출고|\(|\d{1,2}시|"
-    rf"{_SPEECH.pattern})|\s*(?:[,.!~)]|$))",
-    re.MULTILINE,
+    r"(?<!\d)(?:(?:19|20)\d\d년|(?:1[0-2]|[1-9])월|\d{1,2}분\s?(?:전|뒤|후))"
 )
 # 때 말이 앞뒤에 붙은 시각. 둘 이상이면 여러 번이라는 뜻일 수 있어 읽었다고 하지 않는다
-_CLOCK = r"\d{1,2}시(?:\s?\d{1,2}분|\s?반)?"
 _TIME = re.compile(
-    rf"(?:오전|오후|아침|저녁|점심|낮|밤|일|오늘|내일|모레|글피)\s?{_CLOCK}"
+    rf"(?:오전|오후|아침|저녁|점심|낮|밤|일|오늘|내일|모레|글피|#)\s?{_CLOCK}"
     rf"|(?<!\d){_CLOCK}\s?(?:에|부터|이전|이후|전|경|배송|배달|도착|출고)"
 )
 
 
 def _dropped(ref: Reference, text: str) -> bool:
     """수량으로 쓰지 않고 버린 숫자+셈 말이 글에 남았는가 — 있으면 적힌 수가 전부가 아닐 수 있다."""
-    masked = _DUE.sub(lambda m: "#" * len(m[0]), PHONE.sub(lambda m: "#" * len(m[0]), text))
+    masked = _mask_times(PHONE.sub(lambda m: "#" * len(m[0]), text))
     masked = _mask_item_numbers(ref, masked)
     times = [m.span() for m in _TIME.finditer(masked)]
     read = [m.span() for m in _READ.finditer(masked)] + (times if len(times) < 2 else [])
@@ -1668,13 +2918,24 @@ ITEM_TEXT_MAX = 500  # 주문 줄 `item_raw` 의 길이
 
 
 def build_lines(ref: Reference, text: str) -> list[Line]:
-    lines = []
+    lines: list[Line] = []
+    at: list[int] = []  # 줄마다 그 줄이 읽힌 자리(곳 세기)
+
+    def add(line: Line, pos: int) -> None:
+        lines.append(line)
+        at.append(pos)
+
     # 점으로 적은 전화번호가 문장 나누기에 쪼개지지 않게 먼저 붙임표로 바꾼다.
     src = _no_photo(text)
     body = PHONE.sub(
         lambda m: m[0].replace(".", "-"), src
     )  # 같은 길이 — 줄 원문은 src 에서 되찾는다
+    numbered = body
+    body = _unmark(body)  # 번호는 조각을 나눌 뿐이다
+    # 「12. 20.」의 점에서 조각이 갈리지 않게 한다 — 길이는 그대로
+    body = re.sub(_DOTTED, lambda m: f"{m['pm']}/{m['pd']}".ljust(len(m[0])), body)
     unsure = _repeats(ref, body) or _dropped(ref, body)
+    located = _place_spans(ref, body)
     spans, start = [], 0
     for sep in [*(m for m in _PIECES.finditer(body) if not m[1]), None]:
         end = sep.start() if sep else len(body)
@@ -1682,38 +2943,75 @@ def build_lines(ref: Reference, text: str) -> list[Line]:
         if piece.strip():
             spans.append((start + len(piece) - len(piece.lstrip()), start + len(piece.rstrip())))
         start = sep.end() if sep else end
-    for lo, hi in spans:
+    found = [
+        [
+            q
+            for q in find_qtys(body[lo:hi], ref)
+            if not any(start <= lo + q.index < end for start, end in located)
+        ]
+        for lo, hi in spans
+    ]
+    # 수량을 적은 글 줄 — 그 줄에 남은 낱말은 품목일 수 있다
+    ordered = {body.rfind("\n", 0, lo) for (lo, _), qs in zip(spans, found, strict=True) if qs}
+    if ordered:  # 주문 목록의 번호 줄은 수량이 없어도 품목 줄이다(「2. 모종삽」)
+        ordered |= {
+            start
+            for start in (body.rfind("\n", 0, lo) for lo, _ in spans)
+            if body[start + 1 :].split("\n", 1)[0] != numbered[start + 1 :].split("\n", 1)[0]
+        }
+    for (lo, hi), qs in zip(spans, found, strict=True):
         seg = body[lo:hi]
         eol = src.find("\n", hi)
         whole = src[src.rfind("\n", 0, lo) + 1 : eol if eol >= 0 else len(src)].strip()
         if len(whole) > ITEM_TEXT_MAX:  # 앞에서 자르면 품목이 빠질 수 있어 조각만 남긴다
             whole = ""
-        qs = find_qtys(seg, ref)
         if not qs:
             if _other_item(ref, seg, []):
-                lines.append(make_line(ref, src[lo:hi], seg, None, whole))
+                add(make_line(ref, src[lo:hi], seg, None, whole), lo)
+            elif body.rfind("\n", 0, lo) in ordered and (name := _unnamed(ref, seg)):
+                add(make_line(ref, src[lo:hi], name, None, whole), lo)
             continue
         raw = src[lo + _lead(seg[: qs[0].index]) : hi].strip()
-        prev, first, borrowed = 0, len(lines), False
+        prev, first, taken = 0, len(lines), False
         for i, q in enumerate(qs):
-            item_text, borrowed = seg[prev : q.index], False
+            item_text = seg[prev : q.index]
             if i:
                 item_text = _ASKED.sub("", item_text)
+            elif name := _beside(ref, item_text):
+                add(make_line(ref, raw, name, None, whole), lo + prev)
             if not find_aliases(ref, item_text):
-                vague = any(v.regex.search(item_text) for v in ref.vague)
-                after = seg[q.end : qs[i + 1].index if i + 1 < len(qs) else len(seg)]
-                if not vague and not _JOINS.match(after) and find_aliases(ref, after):
-                    item_text, borrowed = after, True
+                # 제 이름이 앞에 없는 끝 수량만 뒤의 이름을 갖는다(「10포 상토」).
+                # 모르는 품목은 남의 이름을 빌리지 않는다(#335)
+                named = any(v.regex.search(item_text) for v in ref.vague) or bool(
+                    _leftover(ref, item_text)[0]
+                )
+                last = i == len(qs) - 1 and not named
+                after = seg[q.end :]
+                if last and _starts_item(ref, after):
+                    item_text = after
+                elif (  # 「10포 지우개」
+                    last
+                    and not item_text.strip()
+                    and after[:1].isspace()
+                    and not find_aliases(ref, after)
+                    and (name := _unnamed(ref, after))
+                ):
+                    item_text, taken = name, True
                 else:  # 흐린 말(「비료」)로 걸린 조각도 거래처·시간 말은 뺀다(#267)
                     item_text = _item_words(item_text)
-            lines.append(make_line(ref, raw, item_text, None if unsure else q, whole))
+            add(make_line(ref, raw, item_text, None if unsure else q, whole), lo + q.index)
             prev = q.end
-        # 마지막 수량 뒤에 남은 품목은 수량 빈 줄로 막는다(#321). 「10포 상토」처럼 뒤에서 가져온
-        # 이름과, 이미 쓴 품목을 다시 말한 꼴은 빼고.
+        # 마지막 수량 뒤에 남은 품목은 수량 빈 줄로 막는다(#321·#335)
         tail = seg[qs[-1].end :]
-        if not borrowed and _other_item(ref, tail, lines[first:]):
+        if not tail[:1].isspace() and (particle := _TAIL.match(tail)):  # 단위에 붙은 조사·말끝
+            tail = tail[particle.end() :]
+        if _other_item(ref, tail, lines[first:]):
             words = _item_words(_ASKED.sub("", tail).strip())
-            lines.append(make_line(ref, raw, words, None, whole))
+            add(make_line(ref, raw, words, None, whole), lo + qs[-1].end)
+        if not taken and (name := _unnamed(ref, tail)):
+            add(make_line(ref, raw, name, None, whole), lo + qs[-1].end)
+    if (total := len(places(ref, text))) > 1:
+        _count_places(ref, total, body, lines, at)
     return lines
 
 
@@ -1731,6 +3029,25 @@ def apply_memory(ref: Reference, draft: Draft) -> Draft:
 
 
 # ── 초안 ─────────────────────────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Reading:
+    lines: list[Line]
+    date: str
+    date_flag: str
+    asks: list[Ask]
+
+
+def read(ref: Reference, text: str, day: str) -> Reading:
+    """주문 글의 줄·배송일·물음. 새 해석·종류 바꾸기·옛 초안 열기가 같이 쓴다."""
+    said = _mask_item_numbers(ref, PHONE.sub(lambda m: "#" * len(m[0]), text))
+    delivery, flag, asks = delivery_from(said, day)
+    if len(found := places(ref, text)) > 1:
+        asks.append(Ask("places", found, ["each", "total"]))
+    if owners := mixed_owners(ref, text):
+        asks.append(Ask("split", owners, ["one"]))
+    return Reading(build_lines(ref, text), delivery, flag, asks)
 
 
 def parse(
@@ -1788,11 +3105,14 @@ def parse(
         draft.warnings.append("사진은 해석하지 않음 — 원본을 붙여 두고 직접 입력")
 
     if kind == "order":
-        draft.lines = build_lines(ref, body_text)
-        draft.delivery_date, draft.date_flag = delivery_from(body_text, day)
+        got = read(ref, body_text, day)
+        draft.lines, draft.asks = got.lines, got.asks
+        draft.delivery_date, draft.date_flag = got.date, got.date_flag
         names = _party_names(ref, who, body_text, draft.customer.code)
         buyer = ref.customer(draft.customer.code)
-        draft.note = order_note(ref, body_text, names, _phones(buyer.phone) if buyer else set())
+        phones = _phones(buyer.phone) if buyer else set()
+        when = (day, draft.delivery_date)
+        draft.note = order_note(ref, body_text, names, phones, draft.lines, when)
     elif kind == "change":
         q = qtys[-1] if qtys else None
         if mentioned:
@@ -1800,7 +3120,8 @@ def parse(
         else:
             found = re.search(r"[가-힣]*비닐|[가-힣]*약|[가-힣]*비료", body_text)
             item_text = found[0] if found else ""
-        unsure = _repeats(ref, no_photo) or _dropped(ref, no_photo)
+        unsure = _repeats(ref, no_photo) or _many_days(no_photo) or _dropped(ref, no_photo)
+        unsure = unsure or len(places(ref, no_photo)) > 1
         line = make_line(ref, body_text, item_text, None if unsure else q)
         line.from_qty = qtys[0].raw if len(qtys) > 1 else ""
         draft.lines = [line]
@@ -1845,12 +3166,32 @@ def set_kind(ref: Reference, draft: Draft, kind: Kind, ledger: Sequence[Row]) ->
     draft.kind = kind
     if kind in ("order", "change") and not draft.lines:
         draft.lines = [Line()]
-    if kind == "order" and not draft.delivery_date:
-        draft.delivery_date, draft.date_flag = delivery_from(draft.text, draft.date)
+    if kind == "order" and (draft.asks is None or not draft.delivery_date):
+        got = read(ref, draft.text, draft.date)
+        if draft.asks is None:
+            draft.asks = got.asks
+            share_places(draft.lines, got)
+        if not draft.delivery_date:
+            draft.delivery_date, draft.date_flag = got.date, got.date_flag
     return refresh_links(ref, draft, ledger)
 
 
 # ── 확인 전 검사 ─────────────────────────────────────────────────────────────────────────
+
+
+QTY_LIMIT = 999_999_999  # `OrderLine.qty`(12,3)에 담기는 크기
+
+
+def ordered_qty(draft: Draft, line: Line) -> Number:
+    """장부에 넣고 장부와 견주는 수량. 「곳마다」의 곱하기는 여기 한 곳뿐이다."""
+    return _n(round(_num(line.qty) * draft.times(line), 3))
+
+
+_ASK_MSG = {
+    "date": "배송일({})",
+    "places": "수량({} 곳마다인지)",
+    "split": "손님마다 빈 줄로 띄우세요",
+}
 
 
 def validate(ref: Reference, draft: Draft, ledger: Sequence[Row] | None = None) -> list[Missing]:
@@ -1864,14 +3205,16 @@ def validate(ref: Reference, draft: Draft, ledger: Sequence[Row] | None = None) 
         for i, line in enumerate(draft.lines):
             if not line.code:
                 miss.append({"field": f"line{i}.code", "msg": f"{i + 1}줄 품목"})
-            if not _num(line.qty) > 0:
+            if not 0 < ordered_qty(draft, line) < QTY_LIMIT:
                 miss.append({"field": f"line{i}.qty", "msg": f"{i + 1}줄 수량"})
             if not line.unit:
                 miss.append({"field": f"line{i}.unit", "msg": f"{i + 1}줄 단위"})
             elif issue := unit_issue(ref, line, line.code):
                 miss.append({"field": f"line{i}.unit", "msg": f"{i + 1}줄 단위({issue})"})
-        if not draft.delivery_date:
+        asked_date = any(a.kind == "date" for a in draft.asks or ())
+        if not draft.delivery_date and not asked_date:
             miss.append({"field": "deliveryDate", "msg": "배송일"})
+        miss += _unanswered(draft, draft.asks or ())
         if ledger is not None:
             for dup in find_duplicates(ref, draft, ledger):
                 ok = draft.lines[dup.line].dup_ok
@@ -1890,8 +3233,10 @@ def validate(ref: Reference, draft: Draft, ledger: Sequence[Row] | None = None) 
         if len(draft.lines) > 1:  # 첫 줄만 반영하므로 나머지를 말없이 버리지 않는다
             miss.append({"field": "lines", "msg": "바꿀 품목은 1줄"})
         first = draft.lines[0] if draft.lines else None
-        if first is None or not _num(first.qty) > 0:
+        if first is None or not 0 < ordered_qty(draft, first) < QTY_LIMIT:
             miss.append({"field": "line0.qty", "msg": "바꿀 수량"})
+        # 새 주문으로 읽은 건을 변경으로 바꿔도 곳 물음은 남는다
+        miss += _unanswered(draft, [a for a in (draft.places_ask,) if a])
         link = next(
             (x for x in draft.links if draft.selected_links and x.id == draft.selected_links[0]),
             None,
@@ -1900,6 +3245,14 @@ def validate(ref: Reference, draft: Draft, ledger: Sequence[Row] | None = None) 
         if first and (issue := unit_issue(ref, first, code)):
             miss.append({"field": "line0.unit", "msg": f"바꿀 단위({issue})"})
     return miss
+
+
+def _unanswered(draft: Draft, asks: Sequence[Ask]) -> list[Missing]:
+    return [
+        {"field": f"ask.{a.kind}", "msg": _ASK_MSG[a.kind].format("·".join(a.words))}
+        for a in asks
+        if not (a.answer or (a.kind == "date" and draft.delivery_date))
+    ]
 
 
 # ── 확인: 장부·넘길 일에 반영(새 상태를 돌려준다) ────────────────────────────────────────
@@ -1979,7 +3332,7 @@ def confirm(ref: Reference, draft: Draft, state: State, *, by: str = "한") -> C
                 customer_code=cust.code,
                 item_raw=line.line_text or line.raw,
                 code=line.code,
-                qty=_n(_num(line.qty)),
+                qty=ordered_qty(draft, line),
                 unit=line.unit or "",
                 price=None if line.price is None else _n(line.price),
                 delivery_date=draft.delivery_date,
@@ -2002,7 +3355,7 @@ def confirm(ref: Reference, draft: Draft, state: State, *, by: str = "한") -> C
         line = draft.lines[0]
         before = f"{_n(row.qty)}{row.unit or ''}"
         remember(line, line.code or row.code)
-        row.qty = _n(_num(line.qty))
+        row.qty = ordered_qty(draft, line)
         if line.unit:
             row.unit = line.unit
         if line.code:
@@ -2183,4 +3536,6 @@ def draft_from_dict(data: Mapping[str, Any]) -> Draft:
     d["consult"] = _known(Consult, d.get("consult", {}))
     d["handoffs"] = [_known(Handoff, x) for x in d.get("handoffs", [])]
     d["unit_memory"] = {k: _known(UnitMemo, v) for k, v in d.get("unit_memory", {}).items()}
+    if d.get("asks") is not None:
+        d["asks"] = [_known(Ask, x) for x in d["asks"]]
     return _known(Draft, d)

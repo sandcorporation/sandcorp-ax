@@ -37,6 +37,20 @@ document.addEventListener("change", (event) => {
   else if (date.value === date.dataset.guessed) date.value = "";
 });
 
+// 배송일 물음에서 고른 날은 날짜 칸에 적고, 날짜 칸을 고치면 고른 표시를 맞춘다.
+document.addEventListener("change", (event) => {
+  const input = event.target;
+  if (!(input instanceof HTMLInputElement) || !input.form) return;
+  const date = input.form.querySelector('input[name="delivery_date"]');
+  if (!date) return;
+  if (input.name === "ask-date") date.value = input.value;
+  else if (input === date) {
+    for (const radio of input.form.querySelectorAll('input[name="ask-date"]')) {
+      radio.checked = radio.value === date.value;
+    }
+  }
+});
+
 // 처리 바꾸기 단추(data-set-kind): 처리 칸을 그 값으로 바꾼다(위 change 처리가 칸·단추 글을 맞춘다).
 document.addEventListener("click", (event) => {
   const button = event.target instanceof Element && event.target.closest("[data-set-kind]");

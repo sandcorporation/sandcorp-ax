@@ -1,5 +1,6 @@
 """뒤 판이 저장한 초안(모르는 칸)도 열린다 — 배포를 되돌릴 수 있다(#425)."""
 
+from dataclasses import replace
 from typing import Any
 
 from sandcorp_kit.core.context import with_tenant
@@ -11,16 +12,20 @@ from orders.tests.test_customers import _confirm, _fresh, _page, _step
 from orders.tests.test_ledger_writes import NEW_ROW, _drafted, _report
 from slack.tests.test_cards import _fake, _paste, _posted, _work, a  # noqa: F401  (fixture)
 
-ASK = {"kind": "date", "words": ["내일", "모레"], "options": ["2026-04-15", "2026-04-16"]}
+ASK: dict[str, Any] = {
+    "kind": "date",
+    "words": ["내일", "모레"],
+    "options": ["2026-04-15", "2026-04-16"],
+}
 
 
 def _later(draft: dict[str, Any]) -> dict[str, Any]:
-    """저장된 초안의 뿌리와 안쪽 자리마다 모르는 칸을 더한다. `asks` 는 다음 판의 칸이다."""
+    """저장된 초안의 뿌리와 안쪽 자리마다 모르는 칸을 더하고, 물음 하나를 싣는다."""
 
     def more(d: dict[str, Any]) -> dict[str, Any]:
         return d | {"later": "뒤 판의 값"}
 
-    out = more(draft) | {"asks": [ASK | {"answer": ""}], "customer": more(draft["customer"])}
+    out = more(draft) | {"asks": [more(ASK | {"answer": ""})], "customer": more(draft["customer"])}
     for key in ("lines", "past_orders", "links", "handoffs"):
         out[key] = [more(x) for x in draft[key]]
     out["consult"] = more(draft["consult"])
@@ -54,7 +59,8 @@ def test_unknown_fields_are_dropped_and_known_values_kept() -> None:
     )
     stored = parser.draft_to_dict(draft)
     assert parser.draft_from_dict(stored) == draft
-    assert parser.draft_from_dict(_later(stored)) == draft
+    asked = replace(draft, asks=[parser.Ask(**ASK, answer="")])
+    assert parser.draft_from_dict(_later(stored)) == asked
 
 
 def test_list_case_and_write_state_screens_open(db: None, a: Seat) -> None:  # noqa: F811

@@ -43,16 +43,13 @@ class Answer:
     round: str
 
 
-QTY_LIMIT = 999_999_999  # `OrderLine.qty`(12,3)에 담기는 크기
-
-
 def _number(raw: str) -> parser.Number | None:
     """수량 칸 글 → 수. 비었거나 수가 아니거나 장부에 담기지 않으면 빈 수량(#397)."""
     text = raw.strip()
     if not text:
         return None
     value = parser.number(uncomma(text))  # 못 읽는 글은 NaN
-    return value if abs(value) < QTY_LIMIT else None  # NaN 은 어떤 비교도 거짓이다
+    return value if abs(value) < parser.QTY_LIMIT else None  # NaN 은 어떤 비교도 거짓이다
 
 
 MAX_LINES = 20
@@ -77,12 +74,18 @@ def edits(post: QueryDict) -> services.Edits:
             for i in range(count)
             if not post.get(f"drop-{i}")
         ],
-        delivery_date=str(post.get("delivery_date", "")),
+        # 날짜 칸이 비면 물음에서 고른 날이 답이다
+        delivery_date=str(post.get("delivery_date") or post.get("ask-date", "")),
         note=str(post.get("note", "")).strip(),
         selected_links=post.getlist("link"),
         dup_ok={at[i]: post.getlist(f"dup-{i}") for i in range(count)},
         lines_posted=count > 0,
         dropped=tuple(at[i] for i in range(count) if post.get(f"drop-{i}")),
+        answers={
+            k.removeprefix("ask-"): str(post[k])
+            for k in post
+            if k.startswith("ask-") and k != "ask-date"
+        },
     )
 
 
@@ -393,6 +396,9 @@ class OrderFlow(flows.Flow):
             }
         )
         form.setlist("link", list(draft.selected_links))
+        for ask in draft.asks or ():
+            if ask.answer:
+                form[f"ask-{ask.kind}"] = ask.answer
         for i, line in enumerate(draft.lines):
             form[f"code-{i}"] = line.code or ""
             form[f"qty-{i}"] = "" if line.qty is None else qty_text(line.qty)
@@ -448,7 +454,11 @@ class OrderFlow(flows.Flow):
             [line.get(k) for k in ("code", "qty", "unit", "dup_ok")]
             for line in draft.get("lines", [])
         ]
-        return [draft.get("kind"), lines, draft.get("delivery_date"), draft.get("note")]
+        shape = [draft.get("kind"), lines, draft.get("delivery_date"), draft.get("note")]
+        # 물음이 있을 때만 더한다 — 늘 더하면 배포 때 열려 있던 카드가 모두 「바뀌었음」이 된다
+        if asked := [[a.get("kind"), a.get("answer")] for a in draft.get("asks") or ()]:
+            shape.append(asked)
+        return shape
 
     def customer_code(self, draft: Mapping[str, Any]) -> str:
         picked = draft.get("customer") or {}
@@ -600,6 +610,8 @@ class OrderFlow(flows.Flow):
             qty = ""
             if line.qty is not None and not said:
                 qty = f" {qty_text(line.qty)}{line.unit or ''}"
+                if (times := draft.times(line)) > 1:
+                    qty += f" × {times}곳"
             part = f"{name}{qty}"
             # 원문 한 문장에서 나온 품목 미정 줄들은 같은 문구 — 요약엔 한 번만(#162).
             if not product and part in parts:

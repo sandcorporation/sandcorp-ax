@@ -38,7 +38,8 @@ def test_add_line_sent_twice_drops_the_line_once(two_tenants: tuple[Seat, Seat])
     assert _press(a, m, form, "add_line").status_code == 303
     once = _fresh(a, m).draft
     assert [x["raw"] for x in once["lines"]] == ["석회고토 3포", ""]
-    assert once["note"].startswith("뺀 줄: 상토 10포")
+    # 등록 안 된 거래처의 번호는 어느 칸에도 없어 비고에 남고(#335), 뺀 줄이 뒤에 붙는다
+    assert once["note"].count("뺀 줄: 상토 10포") == 1
     assert _press(a, m, form, "add_line").status_code == 303
     assert _fresh(a, m).draft == once
     assert STALE in _page(a, m)

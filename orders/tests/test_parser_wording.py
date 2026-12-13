@@ -70,10 +70,10 @@ def test_지난주_다다음_주_매주_요일에는_날짜를_붙이지_않는�
 
 
 def test_받은_날과_같은_요일이면_오늘로_채웠다고_알린다() -> None:
-    date, flag = P.delivery_from("금요일 배달", "2026-04-17")
-    assert date == "2026-04-17" and "오늘로 채움" in flag
-    assert P.delivery_from("금요일 배달", "2026-04-14") == ("2026-04-17", "")
-    assert P.delivery_from("오늘 배달", "2026-04-17") == ("2026-04-17", "")
+    date, flag, asks = P.delivery_from("금요일 배달", "2026-04-17")
+    assert date == "2026-04-17" and "오늘로 채움" in flag and not asks
+    assert P.delivery_from("금요일 배달", "2026-04-14") == ("2026-04-17", "", [])
+    assert P.delivery_from("오늘 배달", "2026-04-17") == ("2026-04-17", "", [])
 
 
 def test_점으로_적은_전화번호는_줄_원문에서_그대로_남는다() -> None:

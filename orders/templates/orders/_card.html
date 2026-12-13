@@ -15,6 +15,14 @@
 </div>{% endif %}
 </div>
 
+{% with ask=d.split_ask %}{% if ask %}
+<fieldset class="ax-box" data-kinds="order"{% if d.kind != "order" %} hidden disabled{% endif %}{% if "ask.split" in card.missing %} aria-invalid="true"{% endif %}>
+<legend class="sc-field-label">손님 확인 · {{ ask.words|join:", " }}</legend>
+{% if not ask.answer %}<p class="sc-tone-warning">손님마다 빈 줄로 띄우세요</p>{% endif %}
+<label class="ax-opt" for="{{ m.id }}-ask-split"><input type="radio" id="{{ m.id }}-ask-split" name="ask-split" value="one"{% if ask.answer == "one" %} checked{% endif %}><span style="min-width: 0"><span class="ax-opt-l">한 손님 주문</span></span></label>
+</fieldset>
+{% endif %}{% endwith %}
+
 {% if card.extra.customer and d.kind == "order" %}{% elif card.extra.customer_options %}{% with opts=card.extra.customer_options %}
 <fieldset class="ax-box"{% if "customer" in card.missing %} aria-invalid="true"{% endif %}{% if d.customer.reason %} aria-describedby="{{ m.id }}-customer-why"{% endif %}>
 <legend class="sc-field-label">거래처 후보 · {{ opts|length }}건</legend>
@@ -88,10 +96,25 @@
 </fieldset>
 {% endif %}
 
+{% with ask=d.places_ask %}{% if ask %}
+<fieldset class="ax-box" data-kinds="order change"{% if d.kind != "order" and d.kind != "change" %} hidden disabled{% endif %}{% if "ask.places" in card.missing %} aria-invalid="true"{% endif %}>
+<legend class="sc-field-label">수량 확인</legend>
+<label class="ax-opt" for="{{ m.id }}-ask-places-each"><input type="radio" id="{{ m.id }}-ask-places-each" name="ask-places" value="each"{% if ask.answer == "each" %} checked{% endif %}><span style="min-width: 0"><span class="ax-opt-l">곳마다 이 수량</span><span class="ax-opt-n">{{ ask.words|length }}곳: {{ ask.words|join:" · " }}</span>{% if d.lines|length > 1 %}{% for line, total in d.each_results %}<span class="ax-opt-n">{{ ref|product_name:line.code|default:line.item }} {{ line.qty }} → {{ total }}{{ line.unit|default_if_none:'' }}</span>{% endfor %}{% endif %}</span></label>
+<label class="ax-opt" for="{{ m.id }}-ask-places-total"><input type="radio" id="{{ m.id }}-ask-places-total" name="ask-places" value="total"{% if ask.answer == "total" %} checked{% endif %}><span style="min-width: 0"><span class="ax-opt-l">합쳐서 이 수량</span></span></label>
+</fieldset>
+{% endif %}{% endwith %}
+
+{% with ask=d.date_ask %}{% if ask %}
+<fieldset class="ax-box" data-kinds="order"{% if d.kind != "order" %} hidden disabled{% endif %}{% if "ask.date" in card.missing %} aria-invalid="true"{% endif %}>
+<legend class="sc-field-label">배송일 확인</legend>
+{% for day, word in ask.choices %}<label class="ax-opt" for="{{ m.id }}-ask-date-{{ forloop.counter0 }}"><input type="radio" id="{{ m.id }}-ask-date-{{ forloop.counter0 }}" name="ask-date" value="{{ day }}"{% if day == d.delivery_date %} checked{% endif %}><span style="min-width: 0"><span class="ax-opt-l">{{ day|day_label }}</span><span class="ax-opt-n">「{{ word }}」</span></span></label>
+{% endfor %}{% if ask.unread %}<p class="sc-tone-warning">「{{ ask.unread|join:"」 「" }}」 — 날짜를 확인하세요</p>{% endif %}
+</fieldset>
+{% endif %}{% endwith %}
 {% if d.kind == "order" or d.kind == "change" %}
 <div class="ax-grid2">
 <div class="sc-field"><label class="sc-field-label" for="{{ m.id }}-date">배송일</label>
-<input id="{{ m.id }}-date" name="delivery_date" type="date" class="sc-input" value="{% if d.kind == "order" or not d.date_guessed %}{{ d.delivery_date }}{% endif %}"{% if d.date_guessed %} data-guessed="{{ d.delivery_date }}"{% endif %}{% if "deliveryDate" in card.missing %} aria-invalid="true"{% endif %}{% if d.date_flag %} aria-describedby="{{ m.id }}-date-n"{% endif %}>
+<input id="{{ m.id }}-date" name="delivery_date" type="date" class="sc-input" value="{% if d.kind == "order" or not d.date_guessed %}{{ d.delivery_date }}{% endif %}"{% if d.date_guessed %} data-guessed="{{ d.delivery_date }}"{% endif %}{% if "deliveryDate" in card.missing or "ask.date" in card.missing %} aria-invalid="true"{% endif %}{% if d.date_flag %} aria-describedby="{{ m.id }}-date-n"{% endif %}>
 {% if d.date_flag %}<span id="{{ m.id }}-date-n" class="sc-field-hint" data-kinds="order"{% if d.kind != "order" %} hidden{% endif %}>{{ d.date_flag }}</span>{% endif %}</div>
 <div class="sc-field"><label class="sc-field-label" for="{{ m.id }}-note">비고</label>
 <input id="{{ m.id }}-note" name="note" class="sc-input" value="{{ d.note }}"></div>
