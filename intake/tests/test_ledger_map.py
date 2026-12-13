@@ -682,3 +682,86 @@ def test_saved_view_shows_extra_columns_and_roles() -> None:
     table = page[page.index('aria-label="거래처 칸"') :].split("</ul>")[0]
     assert "추가 칸 · 마을" in table
     assert "동명 구분" in table
+
+
+def answer_sheets(*sheets: dict[str, JSON]) -> FakeProvider:
+    data: dict[str, JSON] = {"sheets": list(sheets)}
+    return FakeProvider().script(
+        LlmResponse(text=json.dumps(data), usage=Usage(input=40, output=10), model="m", json=data)
+    )
+
+
+def sheet(tab: str, kind: str, id_column: str, *columns: tuple[str, str]) -> dict[str, JSON]:
+    cells: list[JSON] = [{"column": c, "field": f} for c, f in columns]
+    return {"tab": tab, "kind": kind, "id_column": id_column, "columns": cells}
+
+
+@pytest.mark.parametrize(
+    ("head", "said", "id_col", "stored"),
+    [
+        # 머리 글로 답해도 그 탭에서 하나로 정해지면 담긴다 — 공백·대소문자는 가리지 않는다(#402)
+        (["거래처 코드", "상호", "Tel No"], ("거래처코드", "상호", "telno"), "A", ["B", "C"]),
+        # 같은 머리 글이 둘이면 버린다
+        (["코드", "상호", "상호"], ("코드", "상호", "없는 머리"), "A", []),
+        # 열 글자가 머리 글보다 먼저다
+        (["B", "C", "A"], ("A", "B", "C"), "A", ["B", "C"]),
+    ],
+)
+def test_an_answer_by_header_text(
+    head: list[str], said: tuple[str, str, str], id_col: str, stored: list[str]
+) -> None:
+    admin = seat("alpha", role="admin")
+    read(admin, values=head)
+    code, name, phone = said
+    fake = answer_sheets(sheet("거래처", "customers", code, (name, "name"), (phone, "phone")))
+    suggest(admin, fake)
+    with with_tenant(admin.tenant):
+        assert SheetBinding.objects.get().id_col == id_col
+        assert sorted(ColumnMap.objects.values_list("column", flat=True)) == stored
+    assert "열 글자" in fake.requests[0].system
+
+
+def test_a_tab_without_a_stored_suggestion_says_so() -> None:
+    admin = seat("alpha", role="admin")
+    read(admin)
+    read(admin, tab="메모장", values=["제목", "내용"])
+    suggest(admin, answer_sheets(sheet("거래처", "customers", "A", ("B", "name"))))
+    said = "AI 칸 제안 없음 · 메모장</p>"
+    assert said in admin.client.get(admin.url(URL)).content.decode()
+    memo = admin.client.get(admin.url(URL)).context["sections"][1]
+    assert post(admin, tab_1="메모장", kind_1="", sig_1=memo.sig).status_code == 302  # 확인
+    assert "AI 칸 제안 없음" not in admin.client.get(admin.url(URL)).content.decode()
+
+
+def test_the_state_tells_whether_a_suggestion_is_still_being_found() -> None:
+    admin = seat("alpha", role="admin")
+    read(admin)
+
+    def state() -> object:
+        accept = {"accept": "application/json"}
+        return admin.client.get(admin.url(URL), headers=accept).json()["ai"]
+
+    screen(admin)
+    assert state() is True
+    arrive(answer(("B", "name")))
+    assert state() is False
+
+
+def test_a_cell_changed_before_the_answer_stays() -> None:
+    admin = seat("alpha", role="admin")
+    read(admin)
+    waiting = screen(admin)
+    refresh(admin, waiting, kind_0="customers", col_0_D="address")
+    arrive(answer(("B", "name"), ("C", "phone"), ("D", "phone")))
+    assert picked(screen(admin)) == ("customers", "A", {"B": "name", "C": "phone", "D": "address"})
+
+
+def test_a_cleared_suggestion_stays_cleared_when_another_answer_arrives() -> None:
+    admin = seat("alpha", role="admin")
+    read(admin)
+    suggest(admin, answer(("B", "name"), ("C", "phone")))
+    read(admin, tab="메모장", values=["제목", "내용"])
+    waiting = screen(admin)
+    refresh(admin, waiting, col_0_C="")
+    arrive(answer_sheets(sheet("메모장", "products", "A", ("B", "name"))))
+    assert picked(screen(admin)) == ("customers", "A", {"B": "name"})

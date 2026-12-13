@@ -221,57 +221,100 @@ document.addEventListener("change", (event) => {
 
 // 장부 칸 맞추기: 종류를 바꾸면 그 시트의 모형 칸 후보를 바꾸고 고른 것을 비운다. 모형 칸을 고르면
 // 출처가 「관리자」가 된다. 머리 줄 번호를 바꾸면 그 시트를 다시 읽게 한다(고른 것·초점은 그대로).
-// 읽기를 기다리는 동안은 상태를 되묻고, 끝나면 고른 것·초점을 둔 채 새 머리 값으로 다시 그린다.
-const LEDGER_POLL_MS = 1000;
+// 읽기나 AI 제안을 기다리는 동안은 상태를 되묻고, 끝나면 고른 것·초점을 둔 채 새로 그린다.
+const LEDGER_POLL_MS = 1000; // 머리 줄 읽기
+const LEDGER_AI_POLL_MS = 3000; // AI 제안만 기다릴 때
 const LEDGER_POLL_LIMIT = 60;
 let ledgerPolling = false;
+let ledgerReading = false;
 
+const ledgerValues = (form) => new URLSearchParams([...new FormData(form)].filter(([, value]) => typeof value === "string")).toString();
+
+// 새로 그리면 시트 차례(이름의 번호)가 바뀔 수 있다 — 초점은 탭·맞춰져 있던 종류로 찾는다.
+function ledgerFocus(form) {
+  const el = document.activeElement;
+  if (!form.contains(el) || !el.name) return null;
+  const sheet = el.closest("[data-sheet]");
+  const at = (head) => sheet.querySelector(`input[name^="${head}_"]`).value;
+  return { name: el.name, value: el.value, tab: sheet && at("tab"), was: sheet && at("was") };
+}
+
+function ledgerRefocus(form, focus) {
+  if (!focus) return;
+  if (focus.tab === null) {
+    const same = [...form.querySelectorAll(`[name="${CSS.escape(focus.name)}"]`)];
+    (same.find((el) => el.value === focus.value) || same[0])?.focus();
+    return;
+  }
+  const sheets = [...form.querySelectorAll("[data-sheet]")].filter((s) => s.querySelector('input[name^="tab_"]').value === focus.tab);
+  const sheet = sheets.find((s) => s.querySelector('input[name^="was_"]').value === focus.was) || sheets[0];
+  if (!sheet) return;
+  const index = sheet.querySelector('input[name^="tab_"]').name.split("_")[1];
+  sheet.querySelector(`[name="${CSS.escape(focus.name.replace(/_\d+/, `_${index}`))}"]`)?.focus();
+}
+
+// 새로 그렸으면 true. 받는 사이에 고친 값이 있으면 그리지 않는다 — 다음 차례에 그 값을 실어 다시 받는다.
 async function ledgerRefresh(form) {
+  const sent = ledgerValues(form);
   const body = new FormData(form);
   body.set("action", "keep");
   body.delete("file"); // 고르던 값만 — 아직 안 올린 파일은 보내지 않는다
   const response = await fetch(window.location.href, { method: "POST", body });
-  if (!response.ok) return;
+  if (!response.ok) return false;
   const page = new DOMParser().parseFromString(await response.text(), "text/html");
   const fresh = page.querySelector("[data-ledger-map]");
-  if (!fresh) return;
-  const focused = form.contains(document.activeElement) ? document.activeElement.name : "";
+  if (!fresh || ledgerValues(form) !== sent) return false;
+  const focus = ledgerFocus(form);
+  fresh.querySelector('input[type="file"]').replaceWith(form.querySelector('input[type="file"]')); // 골라 둔 파일
   form.replaceChildren(...fresh.childNodes);
-  if (focused) form.querySelector(`[name="${CSS.escape(focused)}"]`)?.focus();
-  const live = document.querySelector("[data-say]");
-  if (live && !form.querySelector("[data-read-failed]")) live.textContent = "머리 줄을 읽었습니다";
+  form.ledgerBase = ledgerSignature(form);
+  ledgerRefocus(form, focus);
+  return true;
 }
 
-// 끝(읽음·실패)이나 도우미 꺼짐을 알리는 응답에서 멈춘다. 상한을 넘으면 「다시 보기」만 남는다.
+// 읽기의 끝(읽음·실패)이나 도우미 꺼짐, AI 제안의 끝을 알리면 멈춘다. 상한을 넘으면 「다시 보기」·
+// 「새로고침」만 남는다.
 function ledgerPoll(form) {
   if (ledgerPolling) return;
   ledgerPolling = true;
   let left = LEDGER_POLL_LIMIT;
+  const next = () => setTimeout(ask, ledgerReading ? LEDGER_POLL_MS : LEDGER_AI_POLL_MS);
   const ask = async () => {
     try {
       const response = await fetch(window.location.href, { headers: { Accept: "application/json" }, cache: "no-store" });
       if (response.ok) {
         const state = await response.json();
         const text = form.querySelector("[data-reading-text]");
-        if (!state.pending) await ledgerRefresh(form);
-        else if (text.textContent !== state.status) text.textContent = state.status;
-        if (!state.wait) {
-          ledgerPolling = false;
+        if (state.pending) {
+          ledgerReading = true;
+          if (text.textContent !== state.status) text.textContent = state.status;
+        }
+        const read = ledgerReading && !state.pending;
+        const found = !state.ai && form.querySelector("[data-ai-finding]") !== null;
+        if ((read || found) && (await ledgerRefresh(form))) {
+          if (read) ledgerReading = false;
+          const live = document.querySelector("[data-say]");
+          if (live && !form.querySelector("[data-read-failed]")) live.textContent = read ? "머리 줄을 읽었습니다" : "AI 제안을 다 찾았습니다";
+        }
+        if (!state.wait && !(ledgerReading && !state.pending) && !form.querySelector("[data-ai-finding]")) {
+          ledgerPolling = ledgerReading = false;
           return;
         }
       }
     } catch {
       // 연결이 잠깐 끊겨도 다음 차례에 다시 묻는다.
     }
-    if (--left > 0) setTimeout(ask, LEDGER_POLL_MS);
-    else ledgerPolling = false;
+    if (--left > 0) next();
+    else ledgerPolling = ledgerReading = false;
   };
-  setTimeout(ask, LEDGER_POLL_MS);
+  next();
 }
 
 document.addEventListener("DOMContentLoaded", () => {
   const form = document.querySelector("[data-ledger-map]");
-  if (form && form.querySelector("[data-reading-text]").textContent) ledgerPoll(form);
+  if (!form) return;
+  ledgerReading = Boolean(form.querySelector("[data-reading-text]").textContent);
+  if (ledgerReading || form.querySelector("[data-ai-finding]")) ledgerPoll(form);
 });
 
 function ledgerSource(select) {
@@ -351,6 +394,7 @@ document.addEventListener("change", async (event) => {
     form.querySelector("[data-reading-again]").hidden = Boolean(result.errors.length);
     if (result.errors.length) return;
     sheet.querySelector("[data-read-at]").textContent = "다시 읽는 중";
+    ledgerReading = true;
     ledgerPoll(form);
   }
 });
