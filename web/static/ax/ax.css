@@ -301,6 +301,9 @@ a.sc-chip.ax-seg-opt{text-decoration:none}
 .ax-acct{margin-top:auto;padding-top:var(--space-2);border-top:1px solid var(--color-line)}
 .ax-acct-btn{display:flex;align-items:center;gap:10px;min-height:2.75rem;padding:var(--space-1) var(--space-2);border-radius:var(--radius);color:var(--color-ink)}
 .ax-acct-btn:hover,.ax-acct[open]>.ax-acct-btn{background:var(--color-tint)}
+/* 계정 이름은 로그인 제공자에서 온다 — 길면 줄을 바꾸고 아바타는 그대로 */
+.ax-acct-btn .sc-topbar-account-text,.ax-pop-who .sc-topbar-account-text{min-width:0;overflow-wrap:anywhere}
+.ax-acct-btn .sc-topbar-avatar,.ax-pop-who .sc-topbar-avatar{flex:none}
 .ax-pop-panel{position:fixed;z-index:20;left:var(--space-3);width:min(17rem,calc(100vw - 24px));padding:var(--space-1) 0;border:1px solid var(--color-line-strong);border-radius:var(--radius);background:var(--color-canvas);color:var(--color-text);box-shadow:0 12px 40px var(--color-scrim)}
 .ax-pop-panel--org{top:4rem}
 .ax-pop-panel--acct{bottom:4rem}

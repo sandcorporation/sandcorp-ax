@@ -168,6 +168,7 @@ def _card(case: Case, status: str, buttons: tuple[Button, ...]) -> Shape:
         items.append(f"외 {rest}")
     kind = [escape(case.kind)] if case.special and case.kind else []
     delivery = [] if case.delivery is None else [_delivery(case.delivery)]
+    shown = escape(status)  # 알림용 글도 Slack 이 mrkdwn 으로 읽는다
     lines = (
         f"*{escape(_who(case))}*",
         *_about(case),
@@ -175,10 +176,10 @@ def _card(case: Case, status: str, buttons: tuple[Button, ...]) -> Shape:
         *items,
         *delivery,
         *_customer(case.proposal),
-        escape(status),
+        shown,
         f"받은 시각 {_time(case.received_at)}",
     )
-    return Shape(lines, buttons, status, case.ok_label)
+    return Shape(lines, buttons, shown, case.ok_label)
 
 
 def case_card(case: Case) -> Shape:

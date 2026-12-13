@@ -89,6 +89,7 @@ EMAIL_BACKEND = "sandcorp_kit.core.mail.GuardedBackend"
 
 # ── 사람 로그인: sandcorp-auth(OIDC) ─────────────────────────────────────────
 LOGIN_URL = "/kit/auth/social/sandcorp/start/"
+LOGIN_SCOPE = "openid email profile"  # profile: 계정에 채울 이름(#408)
 _OIDC_ISSUER = env.text("OIDC_ISSUER")
 _OIDC_CLIENT_ID = env.text("OIDC_CLIENT_ID")
 _OIDC_CLIENT_SECRET = env.text("OIDC_CLIENT_SECRET")
@@ -101,7 +102,7 @@ _LOGIN_PROVIDERS = (
             "client_id": _OIDC_CLIENT_ID,
             "client_secret": _OIDC_CLIENT_SECRET,
             "redirect_uri": env.text("OIDC_REDIRECT_URI"),
-            "scope": "openid email",
+            "scope": LOGIN_SCOPE,
             "id_token_alg": env.text("OIDC_ID_TOKEN_ALG", default="EdDSA"),
         }
     }
@@ -285,6 +286,8 @@ SANDCORP_KIT: dict[str, Any] = {
         "PROVIDERS": _LOGIN_PROVIDERS,
         # 확인된 메일에 열린 초대가 있거나 운영자일 때만 가입.
         "ON_FIRST_SOCIAL_LOGIN": "accounts.members.on_first_social_login",
+        # 거르지 않는다 — 이어진 계정의 이름을 로그인마다 따라 바꾼다.
+        "ALLOW_SOCIAL_LOGIN": "accounts.members.allow_social_login",
     },
     "OUTBOUND": {"ALLOW": env.items("OUTBOUND_ALLOW")},
     # 백업 작업이 상태를 적는 파일과 목적지. 비어 있으면 `kit_check --deploy` 가 실패한다.

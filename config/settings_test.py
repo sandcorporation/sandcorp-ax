@@ -41,7 +41,7 @@ SANDCORP_KIT = {
                 "issuer": TEST_ISSUER,
                 "client_id": "test-client",
                 "client_secret": "test-only-client-secret",
-                "scope": "openid email",
+                "scope": LOGIN_SCOPE,
                 "id_token_alg": "EdDSA",
             }
         },

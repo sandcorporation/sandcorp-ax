@@ -13,6 +13,7 @@ MAX_TABS = 100
 MAX_COLUMNS = 256  # 머리 줄에서 읽는 열 수
 MAX_HEADER_TEXT = 100
 _NOT_TEXT = re.compile(r"[+-]?[\d,]*\.?\d+%?|\d{4}-\d{2}-\d{2}")  # 숫자·날짜 꼴
+_LEADING_SIGNS = ("=", "+", "-", "@", "'")  # Excel 이 수식·부호·표시로 읽는 글머리
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,6 +128,15 @@ def rows_of(sheet: SheetMap, lines: dict[int, dict[str, Any]]) -> list[Row]:
             continue
         rows.append(Row(n, str(line.get(sheet.id_col) or "").strip(), values))
     return rows
+
+
+def com_value(value: Any) -> Any:
+    """COM 칸에 넣을 값. 글머리가 부호인 글은 `'` 를 앞에 붙여 글로 넣는다.
+
+    `'` 는 Excel 의 글 표시라 다시 읽은 값에는 없다. 숫자·날짜는 값 그대로."""
+    if isinstance(value, str) and value.startswith(_LEADING_SIGNS):
+        return f"'{value}"
+    return value
 
 
 @dataclass
@@ -244,7 +254,7 @@ class ComExcel:  # pragma: no cover — Windows·Excel 이 있어야 돈다(PR �
         self.ready()
         ws = self._ws(sheet)
         for c, v in cells.items():
-            ws.Cells(row, col_index(c)).Value = v
+            ws.Cells(row, col_index(c)).Value = com_value(v)
 
     def last_row(self, sheet: SheetMap) -> int:
         used = self._ws(sheet).UsedRange

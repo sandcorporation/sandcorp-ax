@@ -3,10 +3,12 @@
 - 운영자(`AX_OPERATOR_EMAILS`)는 관리 화면에서 테넌트와 첫 관리자(초대)를 만든다.
 - 사람은 sandcorp-auth 로만 들어온다. 확인된 메일로 열린 초대가 있을 때만 계정을 만든다
   (`ON_FIRST_SOCIAL_LOGIN`). 초대를 받아들이면 그 테넌트의 `active` 멤버십과 역할이 생긴다.
+- 로그인 제공자가 준 이름은 로그인마다 계정에 담는다(`ALLOW_SOCIAL_LOGIN`).
 """
 
 from __future__ import annotations
 
+import unicodedata
 from dataclasses import dataclass
 
 from django.conf import settings
@@ -14,6 +16,7 @@ from django.contrib.auth.models import AbstractBaseUser, User
 from django.db import transaction
 from django.db.models import QuerySet
 from sandcorp_kit.audit.record import record_change
+from sandcorp_kit.auth.models import ExternalIdentity
 from sandcorp_kit.auth.social import SocialProfile
 from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import current_tenant, with_tenant
@@ -35,6 +38,7 @@ from accounts import mailing
 from accounts.models import Invite, expiry_cutoff
 
 LEDGER_WRITER = "ledger_writer"  # 직원에게 덧붙이는 「거래처 장부 쓰기」 역할
+NAME_MAX = 150  # `User.first_name` 열 길이
 
 
 def operator_emails() -> frozenset[str]:
@@ -109,6 +113,39 @@ def accept_open(user: User, invite_id: int) -> Invite | None:
     return None
 
 
+def _storable(text: str) -> str:
+    """줄바꿈은 빈칸으로, 제어 글자(NUL 포함)·짝 없는 서러게이트(DB 가 못 받는다)는 뺀다."""
+    spaced = " ".join(text.splitlines())
+    return "".join(c for c in spaced if unicodedata.category(c) not in ("Cc", "Cs"))
+
+
+def _fill_name(users: QuerySet[User], display_name: str) -> None:
+    """로그인 제공자가 준 이름을 `first_name` 한 칸에 — `get_full_name()` 이 받은 글 그대로(#408).
+
+    비어 오면 있던 이름을 두고, 길면 열 길이에서 자른다. 꺼진 계정은 바꾸지 않는다.
+    `update` 라 저장 신호·감사 기록이 없다.
+    """
+    name = _storable(display_name).strip()[:NAME_MAX].strip()
+    if name:
+        rows = users.filter(is_active=True).exclude(first_name=name, last_name="")
+        rows.update(first_name=name, last_name="")
+
+
+def allow_social_login(profile: SocialProfile) -> bool:
+    """`AUTH["ALLOW_SOCIAL_LOGIN"]` — 아무도 거르지 않는다.
+
+    키트가 로그인마다 `SocialProfile` 을 앱에 주는 자리라, 이미 이어진 계정의 이름을 여기서 따라
+    바꾼다(아직 안 이어진 계정은 `on_first_social_login`). 키트가 거부할 연결(다른 발급자·꺼진
+    계정)은 바꾸지 않는다.
+    """
+    linked = ExternalIdentity.objects.filter(
+        provider=profile.provider, provider_sub=profile.sub, issuer=profile.issuer
+    )
+    users = User.objects.filter(pk__in=linked.values("user_id"))
+    _fill_name(users, profile.display_name)
+    return True
+
+
 def on_first_social_login(profile: SocialProfile) -> User | None:
     """`AUTH["ON_FIRST_SOCIAL_LOGIN"]` — 확인된 메일에 열린 초대가 있거나 운영자일 때만 가입.
 
@@ -127,6 +164,7 @@ def on_first_social_login(profile: SocialProfile) -> User | None:
     if operator and not user.is_staff:  # 초대가 먼저 만든 계정
         user.is_staff = True
         user.save(update_fields=["is_staff"])
+    _fill_name(User.objects.filter(pk=user.pk), profile.display_name)
     return user
 
 

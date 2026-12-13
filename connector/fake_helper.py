@@ -87,7 +87,10 @@ class XlsxFile:
     def put(self, sheet: SheetMap, row: int, cells: dict[str, Any]) -> None:
         ws = self._book[sheet.tab]
         for c, v in cells.items():
-            ws.cell(row, col_index(c)).value = v
+            cell = ws.cell(row, col_index(c))
+            cell.value = v
+            if isinstance(v, str):
+                cell.data_type = "s"  # `=` 로 시작해도 수식이 아니라 글
 
     def last_row(self, sheet: SheetMap) -> int:
         return max(int(self._book[sheet.tab].max_row), sheet.header_row)
