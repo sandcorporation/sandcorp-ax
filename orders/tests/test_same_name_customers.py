@@ -103,7 +103,7 @@ def test_the_title_has_no_address_or_phone_until_one_is_chosen(
 
 
 def test_a_long_reason_is_cut_to_the_column(two_tenants: tuple[Seat, Seat]) -> None:
-    """넘길 일의 까닭에 동명 구분 값이 실린다 — 추가 칸 값은 길이 제한이 없다."""
+    """넘길 일의 까닭은 중복 의심 글이 이어 붙어 길어질 수 있다."""
     a, _ = two_tenants
     box._load(a)
     a.client.post(a.url(), {"text": "[선우길] [오전 9:00] 상토 10포"})

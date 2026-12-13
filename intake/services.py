@@ -264,7 +264,7 @@ def hold(message_id: str, by: AbstractBaseUser, post: QueryDict | None = None) -
 
 def _hand_off(message: Message, note: flows.HandoffNote, *, name: str, at: datetime) -> None:
     """넘길 일을 만드는 한 곳. 거래처 코드는 건 코드가 먼저고, 없으면 `name` 이 사본의 한 곳일 때
-    그 코드. 넘길 곳·거래처 이름·까닭은 칸 길이로 자른다(추가 칸 값은 길이 제한이 없다)."""
+    그 코드. 넘길 곳·거래처 이름·까닭은 칸 길이로 자른다(추가 칸 값·이어 붙인 경고는 길 수 있다)."""
     Handoff.objects.create(
         message=message,
         at=at,
