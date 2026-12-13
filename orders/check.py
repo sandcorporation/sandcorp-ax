@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, get_args
 from orders import amounts
 from orders.draft import (
     DATE_GUESSED,
+    GREETING,
     MARK_AI,
     MARK_PAST,
     MARK_SENDER,
@@ -38,7 +39,6 @@ if TYPE_CHECKING:
 
 DATE_REACH = 60  # 배송일은 받은 날부터 이 날 수 안
 QTY_LIMIT = 1_000_000_000  # 저장 칸(12자리, 소수 3)에 담기는 수량
-GREETING = "인사"
 _WEEKDAYS = "월화수목금토일"
 
 

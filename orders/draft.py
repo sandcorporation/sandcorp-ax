@@ -21,6 +21,9 @@ MARK_AI = "AI가 이음"
 MARK_USUAL = "쓰던 말"
 MARK_SENDER = "보낸 사람"
 
+GREETING = "인사"  # 쓰이지 않은 원문 가운데 이 까닭만 Slack 확인을 막지 않는다
+UNUSED_LABEL = "쓰이지 않은 원문"
+
 
 def key_of(word: str) -> str:
     """맞춰 보는 꼴: 띄어쓰기와 대소문자를 접는다."""
@@ -189,6 +192,43 @@ class Draft:
     evidence: dict[str, list[Source]] = field(default_factory=dict)
     questions: list[Question] = field(default_factory=list)
     unused: list[Unused] = field(default_factory=list)
+
+    # 아래는 확인 검사(`orders.parser`)가 옛 초안에 묻는 것 — 새 초안은 그 물음이 `questions` 다.
+    @property
+    def date_ask(self) -> None:
+        return None
+
+    split_ask = places_ask = date_ask
+
+    @property
+    def date_guessed(self) -> bool:
+        return self.date_flag == DATE_GUESSED
+
+    @property
+    def each_results(self) -> list[tuple[Line, Number]]:
+        return []
+
+    def times(self, line: Line) -> int:
+        return 1
+
+
+def screen_marks(draft: Draft) -> list[str]:
+    """Slack 에서 바로 확인하지 못하는 까닭: 표시된 값과 인사가 아닌 쓰이지 않은 원문(#442)."""
+    marks = [*draft.marks.values(), *(m for line in draft.lines for m in line.marks.values())]
+    out = list(dict.fromkeys(marks))
+    if any(u.why != GREETING for u in draft.unused):
+        out.append(UNUSED_LABEL)
+    return out
+
+
+def unmark(target: Draft | Line, name: str) -> None:
+    """사람이 고친 칸: 표시·물음·지난 주문과 단어지도 근거를 거둔다. 원문 인용은 남는다."""
+    target.marks.pop(name, None)
+    target.questions = [q for q in target.questions if q.name != name]
+    if found := [s for s in target.evidence.get(name, []) if s.quote]:
+        target.evidence[name] = found
+    else:
+        target.evidence.pop(name, None)
 
 
 def draft_to_dict(draft: Draft) -> dict[str, Any]:

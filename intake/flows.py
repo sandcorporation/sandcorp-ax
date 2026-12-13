@@ -114,6 +114,9 @@ class Missing(Exception):
         self.missing = missing
 
 
+SCREEN = "screen"  # `Flow.missing` 의 칸 이름: 빈 칸이 아니라 화면에서 확인할 표시
+
+
 class Stale(Exception):
     """카드 폼이 본 초안이 지금 초안과 다르다 — 그 폼은 저장하지 않는다."""
 
@@ -253,6 +256,10 @@ class Flow:
             for f in self.fields
             if not str(form.get(f.name, "")).strip()
         ]
+
+    def screen_marks(self, message: Message) -> list[str]:
+        """카드를 안 보고는 확인할 수 없게 하는 표시들(Slack 카드에 그대로 보인다)."""
+        return []
 
     def customer_code(self, draft: Mapping[str, Any]) -> str:
         """초안에서 정해진 거래처 코드(후보는 아니다). 모르면 빈 글."""

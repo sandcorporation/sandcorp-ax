@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import re
+from collections.abc import Mapping
 from datetime import date
 
 from django import template
 from django.utils.html import format_html
 
+from orders import draft as drafting
 from orders import parser
 from proposals.transitions import STOP_LABELS
 
@@ -64,3 +67,28 @@ def list_price(ref: parser.Reference, code: str | None) -> int | None:
 def stop_label(reason: str) -> str:
     """제안이 멈춘 까닭. 정해 둔 값이 아니면 도우미가 보고한 글이다."""
     return STOP_LABELS.get(reason, reason)
+
+
+@register.filter
+def quote_of(evidence: Mapping[str, list[drafting.Source]] | str, name: str) -> list[str]:
+    """그 칸의 원문 인용들. 옛 초안에는 근거 칸이 없다(빈 글이 온다)."""
+    found = evidence.get(name, []) if isinstance(evidence, Mapping) else []
+    return list(dict.fromkeys(s.quote for s in found if s.quote))
+
+
+@register.filter
+def named(questions: list[drafting.Question] | str | None, name: str) -> list[drafting.Question]:
+    """옛 초안에는 물음이 없다 — `for`·`if` 태그에서는 None, 그 밖에는 빈 글이 온다."""
+    return [q for q in questions if q.name == name] if isinstance(questions, list) else []
+
+
+@register.filter
+def amount(option: str) -> tuple[str, str]:
+    """수량 보기(「3박스」 — `orders.check` 가 만든 글)를 (수, 단위)로."""
+    found = re.match(r"([0-9.]+)(.*)", option)
+    return (found[1], found[2]) if found else (option, "")
+
+
+@register.filter
+def quiet(why: str) -> bool:
+    return why == drafting.GREETING

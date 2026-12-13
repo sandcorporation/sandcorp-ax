@@ -1,0 +1,1 @@
+{% if mark or quotes %}<span{% if id %} id="{{ id }}"{% endif %} class="ax-basis">{% if mark %}<span class="sc-badge sc-badge--neutral ax-mark">{{ mark }}</span>{% endif %}{% for quote in quotes %}<span class="ax-muted">원문 「{{ quote }}」</span>{% endfor %}</span>{% endif %}

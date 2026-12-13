@@ -26,6 +26,7 @@ from intake import flows, korean
 from intake import services as intake_services
 from intake.card_hooks import card_changed
 from intake.models import Handoff, Message
+from orders import draft as drafting
 from orders import judge, parser, reference, services
 from orders.models import Customer, OrderLine
 from proposals import services as proposals
@@ -233,8 +234,10 @@ def release(proposal: CustomerProposal, code: str, name: str) -> None:
         held = _held(message)
         if message.state not in Message.OPEN and not held.exists():
             continue  # 버렸거나, 거래처를 기다리지 않고 끝난 건
-        draft = parser.set_customer(ref, parser.draft_from_dict(message.draft), code, rows)
-        message.draft = parser.draft_to_dict(draft)
+        draft = parser.set_customer(ref, services.load(message.draft), code, rows)
+        if new := services.fresh(draft):
+            drafting.unmark(new, "customer")
+        message.draft = services.dump(draft)
         flows.save_draft(message, [])
         # 거래처를 기다리던 건의 넘길 일은 코드 없이 만들어졌다.
         Handoff.objects.filter(message=message, customer_code="").update(

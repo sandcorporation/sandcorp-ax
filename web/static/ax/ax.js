@@ -709,3 +709,60 @@ window.addEventListener("pageshow", () => {
   new ResizeObserver(place).observe(document.body);
   place();
 })();
+
+// 물음의 보기 단추(data-fill): 그 칸에 값을 넣는다. 품목이면 위의 change 처리가 단가·단위를 맞춘다.
+const fillField = (id, value) => {
+  const field = document.getElementById(id);
+  if (!field || value === undefined) return;
+  field.value = value;
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+  field.dispatchEvent(new Event("change", { bubbles: true }));
+};
+document.addEventListener("click", (event) => {
+  const button = event.target instanceof Element && event.target.closest("[data-fill]");
+  if (!button) return;
+  fillField(button.dataset.fill, button.dataset.value);
+  if (button.dataset.valueAlso) fillField(button.dataset.fillAlso, button.dataset.valueAlso);
+});
+
+// 품목 찾기(data-find): 품목 칸의 「전체」 목록에서 이름·규격·코드로 추려 단추로 낸다. 띄어쓰기는 접는다.
+const FOUND_LIMIT = 8;
+const foldWord = (text) => text.replace(/\s+/g, "").toLowerCase();
+const showFound = (input) => {
+  const select = document.getElementById(input.dataset.find);
+  const list = input.nextElementSibling;
+  const say = list.nextElementSibling;
+  const word = foldWord(input.value);
+  const found = word
+    ? [...select.querySelectorAll('optgroup[label="전체"] option')].filter((o) => foldWord(o.textContent).includes(word))
+    : [];
+  list.replaceChildren(
+    ...found.slice(0, FOUND_LIMIT).map((option) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "sc-btn sc-btn--secondary sc-btn--sm";
+      button.textContent = option.textContent;
+      button.addEventListener("click", () => {
+        fillField(select.id, option.value);
+        input.value = "";
+        showFound(input);
+        select.focus();
+      });
+      const item = document.createElement("li");
+      item.append(button);
+      return item;
+    }),
+  );
+  list.hidden = !found.length;
+  say.textContent = !word ? "" : found.length ? `${found.length}개` : "맞는 품목 없음";
+};
+document.addEventListener("input", (event) => {
+  if (event.target.matches?.("[data-find]")) showFound(event.target);
+});
+// 찾기 칸의 Enter 는 확인이 아니라 첫 결과를 고른다
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Enter" || !event.target.matches?.("[data-find]")) return;
+  event.preventDefault();
+  event.stopPropagation();
+  event.target.nextElementSibling.querySelector("button")?.click();
+}, true);
