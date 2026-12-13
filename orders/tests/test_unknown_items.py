@@ -124,3 +124,41 @@ def test_numbered_line_without_quantity_is_still_an_item_line() -> None:
     assert [(line.code or line.item, line.qty) for line in lines] == [("S1", 3), ("모종삽", None)]
     assert _blocked(ref, lines)
     assert [line.line_text for line in lines] == ["1. 상토 3포", "2. 모종삽"]
+
+
+# 전화번호 뒤 조사와 시각 꼬리는 품목 빈 줄이 되지 않는다(#335 리뷰)
+NOT_A_NEW_LINE = [
+    "010-1234-5678로 전화주세요",
+    "010-1234-5678로 연락주세요",
+    "010-1234-5678 로 전화 주세요",
+    "010-0000-1001로 전화주세요",
+    ". 010-1234-5678로 전화주세요",
+    "7시 이후",
+    "내일 두시",
+    "오후 세시쯤",
+    "열시까지",
+    "두시 이후로 부탁드려요",
+    "점심 이후",
+    "내일 이후로",
+    "다음주 이후",
+    "20일 이후로 주세요",
+    "20일 이후 아무때나",
+    "20일 전까지",
+    "18~20일 사이",
+    "오후 2시에서 4시 사이",
+    "2~4시 사이",
+    "2시~4시",
+    "오전 9시~12시 사이에 와주세요",
+    "5시 넘어서",
+    "3시 넘어서 와주세요",
+    "일요일 빼고",
+    "일요일 제외",
+    "일요일 빼고 아무때나요",
+]
+
+
+@pytest.mark.parametrize("words", NOT_A_NEW_LINE)
+def test_a_phone_or_time_tail_is_not_an_item(words: str) -> None:
+    ref, lines = _lines("agri", f"상토 10포 {words}")
+    assert [(line.code, line.qty) for line in lines] == [("S1", 10)]
+    assert not _blocked(ref, lines)

@@ -189,3 +189,98 @@ def test_turning_other_into_order_reads_the_days() -> None:
 def test_the_day_said_is_not_copied_into_the_note() -> None:
     assert _draft("12/20 배송").note == ""
     assert _draft("20일 아니면 21일").note == "20일 아니면 21일"
+
+
+# ── 적힌 날이 배송일이 아닌 글(#338 리뷰) ──────────────────────────────────────────────
+@pytest.mark.parametrize(
+    "words",
+    [
+        # 분수
+        "1/2만 먼저 보내주세요",
+        "2/3는 하우스로",
+        "1/2은 하우스 1/2은 집",
+        "1/3만 먼저",
+        "반반 1/2씩 나눠서",
+        "1/2 정도만",
+        "1/2로 나눠 주세요",
+        # 부정·쉼
+        "20일은 안돼요",
+        "20일엔 집에 없어요",
+        "25일은 휴무예요",
+        "월요일은 집에 없어요",
+        "월요일은 쉬어요",
+        "월요일은 휴무입니다",
+        "내일은 비워요",
+        "내일은 집에 없으니 문앞에 놔주세요",
+        "일요일 빼고",
+        "일요일 제외",
+        "일요일 빼고 아무때나요",
+        "20일은 배송 안 돼요",
+        "20일에는 보내주지 마세요",
+        "20일은 못 받아요",
+        "20일은 자리 비웁니다",
+        "20일은 쉬는 날",
+        # 다른 일
+        "15일에 파종해요",
+        "토요일에 심을거에요",
+        "20일에 쓸 거예요",
+        "25일까지 서울 가요",
+        "20일에 행사가 있어요",
+        "내일 전화 주세요",
+        "내일 전화드릴게요",
+        # 그 날이 아니라 그 앞뒤
+        "20일 파종 예정이라 그전에 주세요",
+        "20일에 심어요 그전에 부탁",
+        "내일 비온대요. 그전에 주세요",
+        "20일 전에 주세요",
+        "20일전에 주세요",
+        "20일 이전에",
+        "20일 전까지",
+        "20일 이후로 주세요",
+        "20일 이후 아무때나",
+        "20일 이후에 주세요",
+        "내일 이후로",
+        "20일 지나서 주세요",
+    ],
+)
+def test_a_day_that_is_not_the_delivery_day_is_asked(words: str) -> None:
+    draft = _draft(words)
+    assert (draft.delivery_date, [a.kind for a in draft.asks]) == ("", ["date"])
+    assert _lines(draft) == [("S1", 10)]
+
+
+@pytest.mark.parametrize(
+    ("words", "day"),
+    [
+        ("내일까지", "2026-12-13"),
+        ("20일까지", "2026-12-20"),
+        ("20일까지 꼭 부탁해요", "2026-12-20"),
+        ("20일까지 차질 없이 부탁합니다", "2026-12-20"),
+        ("20일 아무때나 상관없어요", "2026-12-20"),
+        ("내일 사람 없으면 문 앞에 두세요", "2026-12-13"),
+        ("내일 부재시 경비실에 맡겨주세요", "2026-12-13"),
+        ("내일 배송, 전화 안 되면 문 앞에", "2026-12-13"),
+        ("내일 보내주세요 창고 열쇠는 없습니다", "2026-12-13"),
+        ("내일 도착 전에 전화 주세요", "2026-12-13"),
+        ("내일 12시 전에 부탁해요", "2026-12-13"),
+        ("1/5 배송", "2027-01-05"),
+        ("1/5까지 보내주세요", "2027-01-05"),
+        ("입금은 오늘 배송은 20일", "2026-12-20"),
+        ("결제는 내일 배송은 20일", "2026-12-20"),
+        ("오늘 주문합니다 20일에 보내주세요", "2026-12-20"),
+    ],
+)
+def test_an_ordinary_deadline_is_still_read(words: str, day: str) -> None:
+    draft = _draft(words)
+    assert (draft.delivery_date, draft.asks) == (day, [])
+    assert _lines(draft) == [("S1", 10)]
+
+
+def test_a_day_mentioned_about_a_call_already_made_is_not_the_delivery_day() -> None:
+    draft = _draft("오늘 전화드린 박말순입니다")
+    assert (draft.date_flag, draft.asks) == (P.DATE_GUESSED, [])
+
+
+def test_a_day_of_an_earlier_order_before_the_item_is_asked() -> None:
+    draft = P.parse(REF, "박말순 5일 전에 시킨거랑 같은걸로 상토 10포", today=TODAY)
+    assert (draft.delivery_date, [a.kind for a in draft.asks]) == ("", ["date"])

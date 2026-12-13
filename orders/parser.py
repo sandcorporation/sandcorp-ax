@@ -818,6 +818,38 @@ _PAY_WORD = r"(?:입금|결제|송금|계산서|명세서|영수증|수금|정�
 _PAID_AFTER = re.compile(rf"\s?(?:까지|에|에는|자로|날)?\s?(?:{_PAY_WORD})")
 _DELIVER = re.compile(r"배송|배달|보내|도착|납품|갖다|가져|받|출고|실어|내려|필요|부탁")
 _CLAUSE_END = re.compile(r"[,.!?\n;·]")
+# 돈·배송이라고 이름 붙여 적은 날(「입금은 오늘 배송은 20일」)
+_PAY_LABEL = re.compile(rf"{_PAY_WORD}(?:일)?(?:은|는)\s?\Z")
+_DELIVER_LABEL = re.compile(r"(?:배송|배달|도착|납품|출고)(?:일)?(?:은|는)?\s?\Z")
+# 주문·전화한 날(「오늘 주문합니다」「오늘 전화드린」)은 배송일이 아니다
+_ORDERED_NOW = re.compile(
+    r"\s?(?:주문\s?(?:합니다|해요|하면|드립|드려|이요|이에요|넣|할게)|(?:전화|연락)\s?(?:드린|드렸|한\s|했))"
+)
+
+# ── 배송일이 아닌 날(#338) ────────────────────────────────────────────────────────────────
+# 적혀 있어도 그날 보내라는 말이 아니면 못 정한 날로 보고 날짜 물음으로 보낸다.
+# 날 바로 뒤: 그 앞뒤의 날을 말하거나, 그날을 빼라거나, 그날 전화하라는 말
+_OFF_NEXT = re.compile(
+    r"\s?(?:(?:이)?전(?:에는|에|까지|으로|엔)?(?![가-힣])|이후|지나|넘어|다음(?!\s?[주달])"
+    r"|(?:은|는|에는|엔)?\s?(?:빼고|빼|제외|말고)"
+    r"|(?:은|는|에)?\s?(?:(?:오전|오후|아침|저녁)\s?(?:에\s?)?)?(?:전화|연락|통화))"
+)
+# 같은 마디에서 보내 달라는 말보다 앞: 못 받는 날이거나 다른 일의 날
+_ASKS_DELIVERY = re.compile(r"(?:보내|갖다|가져다|놔|넣어)\s?(?:주|줘)(?!지)|부탁|주세요|주셔요")
+_OFF_CLAUSE = re.compile(
+    r"안\s?(?:돼(?!면)|되(?!면)|됩|됨|된)|[못안]\s?받|불가|휴무|휴일|휴가|휴업|쉬어|쉽니|쉬는|쉬니|쉬고|쉼"
+    r"|쉴\s?(?:거|예정)|비워|비웁|비울|부재(?!\s?(?:시|중이면))"
+    r"|(?<!상관)(?<!상관 )(?<!문제)(?<!문제 )"
+    r"없(?:어|으니|으므로|고|습|을(?!\s?(?:때|시|경우))|는(?!\s?(?:경우|때))|다|네|대|답|음|예)"
+    r"|지\s?(?:마|말|않)"
+    r"|파종(?!용|기|상|판|트)|(?<![관안조욕중핵진])심(?:을|어|습|는|기)"
+    r"|정식(?!용|\s?(?:발주|주문|으로|견적|계약))|쓸\s?(?:거|겁|건|예정|계획)|쓰려|행사(?!용)"
+    r"|(?<![가-힣])(?:가요|갑니다|갈\s?(?:거|겁|예정)|간다|다녀)|여행|출장"
+    r"|비\s?(?:가|도)?\s?(?:오|온|와|옵)(?!면)"
+)
+_BEFORE_IT = re.compile(r"그\s?(?:이)?전(?:에|까지)(?!\s?(?:미리\s?)?(?:전화|연락))")
+# 「1/2만」「2/3는」은 분수다
+_FRACTION_NEXT = re.compile(r"\s?(?:만|은|는|씩|정도|로\s?나|나눠|나누|먼저|만큼|분량|나머지)")
 
 
 def _said_dates(text: str) -> list[tuple[re.Match[str], bool]]:
@@ -832,8 +864,12 @@ def _said_dates(text: str) -> list[tuple[re.Match[str], bool]]:
         paid = bool(_PAID_AFTER.match(clause_after)) or (
             bool(re.search(_PAY_WORD, clause_before + clause_after))
             and not _DELIVER.search(clause_after)
+            and not _DELIVER_LABEL.search(clause_before)
         )
-        past = bool(_PAST_BEFORE.search(before) or _PAST_AFTER.match(after))
+        paid = paid or bool(_PAY_LABEL.search(clause_before))
+        past = bool(
+            _PAST_BEFORE.search(before) or _PAST_AFTER.match(after) or _ORDERED_NOW.match(after)
+        )
         found.append((m, not (past or paid or m["wk"] in ("지난", "저번"))))
     return found
 
@@ -900,10 +936,25 @@ def _day_of(m: re.Match[str], base: date) -> date | None:
     return next((d for d in found if d and d >= base), None)
 
 
+def _off_day(text: str, m: re.Match[str]) -> bool:
+    """적힌 날이 배송일이 아니거나 분수인가."""
+    after = text[_date_end(text, m) :]
+    half = re.search(r"(?:반반|절반)\s?\Z", text[: m.start()])
+    if m["sm"] and int(m["sm"]) < int(m["sd"]) <= 10 and (_FRACTION_NEXT.match(after) or half):
+        return True
+    if _OFF_NEXT.match(after) or _BEFORE_IT.search(after.split("\n")[0]):
+        return True
+    clause = _CLAUSE_END.split(after)[0]
+    for later in (_DATE_SAID.search(clause), _ASKS_DELIVERY.search(clause)):
+        if later:
+            clause = clause[: later.start()]
+    return bool(_OFF_CLAUSE.search(clause))
+
+
 def _delivery_day(text: str, m: re.Match[str], base: date) -> str:
-    """배송일로 채울 날. 지났거나, 60일보다 멀거나, 붙인 요일이 어긋나면 ""."""
+    """배송일로 채울 날. 배송일이 아니거나, 지났거나, 60일보다 멀거나, 붙인 요일이 어긋나면 ""."""
     day = _day_of(m, base)
-    if day is None or not 0 <= (day - base).days <= DATE_REACH:
+    if day is None or not 0 <= (day - base).days <= DATE_REACH or _off_day(text, m):
         return ""
     tail = _WEEKDAY_AFTER.match(text, m.end())
     weekday = tail and (tail["pw"] or tail["pw2"])
@@ -945,7 +996,12 @@ def _mask_dates(text: str) -> str:
     return text
 
 
-_DATE_TAIL = re.compile(r"(?:까지|쯤|에는|에|은|는|도|요|부터|전에|안에|이랑|랑|하고|이나)*")
+_TAILS = r"(?:까지|쯤|에는|에|은|는|도|요|부터|전에|안에|이랑|랑|하고|이나)"
+# 뒤에 다른 글자가 붙지 않을 때만 꼬리다(「전착제」의 「전」은 아니다)
+_END_TAILS = (
+    r"(?:이후|이전|사이|전|후|넘어서?|지나서?|빼고|제외하고|제외|말고|다음|경|중|에서|로|으로|만)"
+)
+_DATE_TAIL = re.compile(rf"{_TAILS}*(?:(?:\s?(?:{_END_TAILS}|{_TAILS}))+(?![가-힣]))?")
 
 
 def _drop_dates(text: str) -> str:
@@ -956,8 +1012,24 @@ def _drop_dates(text: str) -> str:
     return text
 
 
-# 시각 말의 숫자(「3시 전에」)는 수량이 아니다(#277). 길이는 그대로 둔다.
-_CLOCK_DUE = re.compile(r"\d{1,2}시(?:\s?\d{1,2}분)?\s?(?:까지|전에|안에|쯤|중)")
+# 시각 말의 숫자(「3시 전에」「2~4시」)는 수량이 아니다(#277). 길이는 그대로 둔다.
+_CLOCK = r"\d{1,2}시(?!간|트)(?:\s?\d{1,2}분|\s?반)?"
+_CLOCK_FROM = rf"(?<!\d)(?:{_CLOCK}|\d{{1,2}})\s?(?:[~∼-]|에서|부터)\s?(?:(?:오전|오후)\s?)?"
+_CLOCK_DUE = re.compile(
+    rf"(?:{_CLOCK_FROM})?{_CLOCK}\s?(?:까지|전에|안에|쯤|중|이후|이전|넘어|지나|사이)"
+    rf"|{_CLOCK_FROM}{_CLOCK}"
+)
+_HOUR = re.compile(r"(?<!\d)\d{1,2}시(?!간)")
+# 때를 말한 토막(「내일 두시」「점심 이후」)은 품목이 아니다. 꼬리까지 지운다
+_HOUR_SAID = (
+    r"(?:\d{1,2}|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열|열\s?한|열\s?두)\s?시(?!간|트|루|키|험|작)"
+)
+_DAY_PART = r"(?:오전|오후|새벽|아침|점심|저녁|낮|밤)"
+_TIME_SAID = re.compile(
+    rf"(?<![가-힣])(?:{_DAY_PART}\s?)?(?:(?<!\d)\d{{1,2}}\s?[~∼-]\s?)?{_HOUR_SAID}"
+    rf"(?:\s?\d{{1,2}}분|\s?반)?(?:\s?(?:{_END_TAILS}|{_TAILS}|[~∼-]))*(?![가-힣])"
+    rf"|(?<![가-힣]){_DAY_PART}(?:\s?(?:이후|이전|전|후|쯤|까지|사이))+(?:{_TAILS}|로)*(?![가-힣])"
+)
 
 
 def _mask_times(text: str) -> str:
@@ -1135,6 +1207,10 @@ _CONTACT = re.compile(
     r"(?:(?:https?://|www\.)\S+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+|(?P<phone>(?<!\d)0\d{1,2}[\s.)-]?"
     r"\d{3,4}[\s.-]?\d{4}(?!\d)))",
     re.IGNORECASE,
+)
+# 번호에 붙은 조사까지 — 「…5678로 전화주세요」의 「로」는 품목이 아니다
+_CONTACT_SAID = re.compile(
+    _CONTACT.pattern + r"(?:\s?(?:으로|로|이요|이에요|예요|요|번)(?![가-힣]))?", re.IGNORECASE
 )
 # 메신저가 글 대신 남기는 줄
 _PLACEHOLDER = re.compile(r"이모티콘|동영상|음성메시지|사진(?:\s?\d+장)?|삭제된 메시지입니다\.?")
@@ -2108,7 +2184,8 @@ _MODIFIER = re.compile(
 # 달라는 때 — 「지우개 내일까지」의 지우개가 조용히 빠지지 않게 품목 말에 함께 올 수 있다
 _WHEN_WORD = re.compile(
     r"(?:오늘|내일|모레|글피|이번|다음|담주|다음주|이번주|주말|주중|오전|오후|아침|저녁|점심|새벽"
-    r"|낮|밤|월말|월초|급|빨리|먼저|나중|\S*요일|이따|곧|내년|일찍|중)(?:중|으로|까지|안에|도|요|이요)*"
+    r"|낮|밤|월말|월초|급|빨리|먼저|나중|\S*요일|이따|곧|내년|일찍|중|아무때(?:나|든지|든|라도)?)"
+    r"(?:중|으로|까지|안에|도|요|이요)*"
 )
 # 풀이말 — 문장이지 품목 나열이 아니다
 _SENTENCE = re.compile(
@@ -2119,11 +2196,11 @@ _SENTENCE = re.compile(
     r"|\S*(?:맡기고|들러|말고|가서|와서|주면|었다|았다|였다|겠다|한다|된다|있다|없다|했다|됐다)"
     r"|\S*(?:오나요|있나요|되나요|하나요|없나요|었나요|았나요|셨나요|시나요|겠나요)|\S*언제|얼마|어디|어떻게|왜"
     r"|줘|됨|보낸|받은|받을|드릴|말한|말씀하신|하신|주신|보내신|있는|없는|하는|되는|오는|가는"
-    r"|해|돼|봐|와|오|놔|다|안|못|\S+[시으]기"
+    r"|해|돼|봐|와|오|놔|다|안|못|\S+[시으]기|\S*(?:온|간|한|된|인|겠)대요?"
 )
 # 조사가 붙은 낱말은 늘어놓은 품목이 아니라 곳·때·화제다. 「난로」가 있어 「로」는 낱말을 정해 뗀다
 _ADVERBIAL = re.compile(
-    r"\S{2,}(?:으로|에|에서|에게|한테|께|은|는|처럼|마다|대로)|(?:걸|쪽|번|편|앞|층|호|택배|퀵|현금|비닐|박스)로"
+    r"\S{2,}(?:으로|에|에서|에게|한테|께|은|는|처럼|마다|대로)|(?:걸|쪽|번|편|앞|층|호|택배|퀵|현금|비닐|박스)로|차질|없이"
 )
 # 품목 아닌 낱말에 붙는 조사(「밭으로」「전에」)
 _ON_NO_ITEM = re.compile(r"(.+?)(?:으로|로|에는|에|은|는|이|가|도|만|의|을|를|과|와|요|입니다|분)")
@@ -2148,12 +2225,12 @@ _NUMERIC = re.compile(
 
 def _leftover(ref: Reference, text: str) -> tuple[list[str], bool]:
     """`text` 에 남은 품목일 수 있는 낱말과, 품목 말이 아닌 낱말이 섞였는가."""
-    text = _drop_dates(text)
+    text = _TIME_SAID.sub(" ", _drop_dates(text))
     mixed = bool(_SIGNED.search(text) or _ADDRESS.search(text))
     mixed = mixed or bool(RE_CONSULT.search(text) and _ASKING.search(text))
     if asked := _ORDERING.search(text):
         text = text[: asked.start()]
-    text = RE_CONSULT.sub(" ", _CONTACT.sub(" ", text))
+    text = RE_CONSULT.sub(" ", _CONTACT_SAID.sub(" ", text))
     names = {n for c in ref.customers for n in (c.name, c.base, c.contact) if len(n) > 1}
     for name in sorted(names, key=len, reverse=True):
         mixed = mixed or name in text
@@ -2288,7 +2365,6 @@ def _unnamed(ref: Reference, text: str) -> str:
 
 
 # 되풀이 말과 함께면 횟수·곳에 더해 시각·요일도 적힌 수가 한 번 치라는 뜻이다(#345)
-_HOUR = re.compile(r"(?<!\d)\d{1,2}시(?!간)")
 # 곳(층·호)은 나눔표로 이어진 토막마다 한 곳이다(#350). 나눔표는 글자·숫자가 아닌 것 전부와 이음말,
 # 숫자 뒤의 띄어쓰기. 토막은 숫자(앞에 글자가 붙은 것 포함)나 「지하」.
 _SEGMENT = r"(?:지하[^\S\n]?\d+|(?:[A-Za-z]+-?|[^\W\d_ㆍᆞ]*)\d+|지하)"  # ㆍ 는 낱말 글자다
@@ -2687,7 +2763,6 @@ _READ = re.compile(
     r"(?<!\d)(?:(?:19|20)\d\d년|(?:1[0-2]|[1-9])월|\d{1,2}분\s?(?:전|뒤|후))"
 )
 # 때 말이 앞뒤에 붙은 시각. 둘 이상이면 여러 번이라는 뜻일 수 있어 읽었다고 하지 않는다
-_CLOCK = r"\d{1,2}시(?:\s?\d{1,2}분|\s?반)?"
 _TIME = re.compile(
     rf"(?:오전|오후|아침|저녁|점심|낮|밤|일|오늘|내일|모레|글피|#)\s?{_CLOCK}"
     rf"|(?<!\d){_CLOCK}\s?(?:에|부터|이전|이후|전|경|배송|배달|도착|출고)"
