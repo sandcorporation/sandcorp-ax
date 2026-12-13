@@ -1,0 +1,132 @@
+"""확인할 건 카드: 더한 줄의 단위, 패널에서 고른 거래처, 단추 줄의 자리(#432)."""
+
+from __future__ import annotations
+
+import pytest
+from playwright.sync_api import Page, expect
+from pytest_django.live_server_helper import LiveServer
+from sandcorp_kit.core.context import with_tenant
+
+from accounts.testing import Seat, seat
+from orders.models import OrderLine
+from orders.tests.test_customers import HEAD, PHONED, _load, _paste
+from orders.tests.test_e2e_stale_card import _open
+
+pytestmark = [pytest.mark.e2e, pytest.mark.timeout(3, func_only=True)]
+
+
+def _card(page: Page, live_server: LiveServer, width: int, text: str = PHONED) -> Seat:
+    who = seat("alpha")
+    _load(who)
+    (m, *_) = _paste(who, text)
+    page.set_viewport_size({"width": width, "height": 844})
+    _open(page, live_server, who, m)
+    return who
+
+
+def test_an_added_line_takes_the_unit_of_the_picked_item_and_keeps_it(
+    page: Page, live_server: LiveServer, transactional_db: None
+) -> None:
+    who = _card(page, live_server, 1280)
+    shown = page.url
+    page.get_by_role("button", name="줄 더하기").click()
+    line = page.get_by_role("group", name="품목 2")
+    item, unit = line.get_by_label("품목"), line.get_by_label("단위")
+    item.select_option("F04")
+    expect(unit).to_have_value("포")
+
+    page.goto(who.url("prices/"))
+    page.goto(shown)
+    expect(item).to_have_value("F04")
+    expect(unit).to_have_value("포")
+    item.select_option("M03")  # 되살린 뒤에도 채운 단위는 품목을 따라간다
+    expect(unit).to_have_value("롤")
+    unit.fill("박스")
+    item.select_option("F04")  # 직원이 적은 단위는 덮지 않는다
+    expect(unit).to_have_value("박스")
+
+
+def test_the_panel_pick_is_confirmed_by_the_card_button(
+    page: Page, live_server: LiveServer, transactional_db: None
+) -> None:
+    who = _card(page, live_server, 1280)
+    panel = page.get_by_role("form", name="거래처")
+    panel.locator("summary", has_text="다른 거래처").click()
+    panel.locator("#cust-other").select_option("C012")
+    page.locator('button[value="confirm"]').click()
+
+    expect(page.get_by_text("확인했습니다")).to_be_visible()
+    with with_tenant(who.tenant):
+        [line] = OrderLine.objects.all()
+    assert line.customer_code == "C012"
+
+
+def _after_items(page: Page) -> bool:
+    button = page.locator('button[value="confirm"]').bounding_box()
+    item = page.get_by_role("group", name="품목 1").bounding_box()
+    assert button and item
+    return button["y"] >= item["y"] + item["height"]
+
+
+def _off_tabs(page: Page) -> bool:
+    bar = page.locator(".ax-tabs").bounding_box()
+    actions = page.locator("form.ax-draft > .ax-actions").bounding_box()
+    assert bar and actions
+    return actions["y"] + actions["height"] <= bar["y"] or actions["y"] >= bar["y"] + bar["height"]
+
+
+def _form_top_at_the_edge(page: Page) -> None:
+    """초안 폼 머리가 화면 끝에 걸치는 자리 — 붙박이 줄이 폼 위에 박히던 곳."""
+    page.get_by_role("form", name="초안").evaluate(
+        "f => scrollBy(0, f.getBoundingClientRect().top - innerHeight + 90)"
+    )
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+def test_a_card_with_the_panel_keeps_the_action_row_after_the_items(
+    page: Page, live_server: LiveServer, transactional_db: None, width: int
+) -> None:
+    _card(page, live_server, width)
+    assert _after_items(page) and (width == 1280 or _off_tabs(page))
+    _form_top_at_the_edge(page)
+    assert _after_items(page) and (width == 1280 or _off_tabs(page))
+
+
+def test_the_sticky_action_row_is_not_left_under_the_tabs_at_390px(
+    page: Page, live_server: LiveServer, transactional_db: None
+) -> None:
+    _card(page, live_server, 390, HEAD + "[박말순] [오전 9:00] 상토 10포\n장갑")
+    expect(page.get_by_text("품목일 수 있음").first).to_be_visible()
+    actions = page.locator("form.ax-draft > .ax-actions")
+    assert _off_tabs(page)
+    _form_top_at_the_edge(page)
+    expect(actions).to_have_css("position", "static")
+    assert _off_tabs(page)
+    # 폼 머리가 올라온 뒤에는 다시 화면 끝에 붙는다
+    page.get_by_role("form", name="초안").evaluate(
+        "f => scrollBy(0, f.getBoundingClientRect().top - 100)"
+    )
+    expect(actions).to_have_css("position", "sticky")
+    assert _off_tabs(page)
+
+
+def test_undoing_the_drop_after_a_blocked_confirm_removes_the_dropped_note(
+    page: Page, live_server: LiveServer, transactional_db: None
+) -> None:
+    who = _card(page, live_server, 1280, HEAD + "[선우길] [오전 9:00] 상토 10포\n석회고토 3포")
+    shown, drop = page.url, page.get_by_role("checkbox", name="1줄 빼기")
+    page.get_by_label("비고").fill("문 앞")
+    page.get_by_label("수량").nth(1).fill("")
+    drop.check()
+    page.locator('button[value="confirm"]').click()
+    expect(page.get_by_text("뺀 줄: 상토 10포")).to_be_visible()
+
+    page.goto(who.url("prices/"))
+    page.goto(shown)
+    drop.uncheck()
+    page.get_by_label("수량").nth(1).fill("3")
+    page.locator('button[value="confirm"]').click()
+
+    expect(page.get_by_text("확인했습니다")).to_be_visible()
+    with with_tenant(who.tenant):
+        assert [x.note for x in OrderLine.objects.all()] == ["문 앞", "문 앞"]
