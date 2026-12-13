@@ -19,6 +19,7 @@ from django.db.models import QuerySet
 from django.utils import timezone
 from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import current_tenant
+from sandcorp_kit.core.principal import Principal
 
 from connector import mapping, snapshots, writes
 from connector.models import Helper
@@ -27,7 +28,7 @@ from intake import services as intake_services
 from intake.card_hooks import card_changed
 from intake.models import Handoff, Message
 from orders import draft as drafting
-from orders import judge, parser, reference, services
+from orders import intake_read, judge, parser, reference, reread, services
 from orders.models import Customer, OrderLine
 from proposals import services as proposals
 from proposals.models import CustomerProposal, ProposalMessage
@@ -228,19 +229,33 @@ def linked(proposal: CustomerProposal) -> list[Message]:
     )
 
 
-def release(proposal: CustomerProposal, code: str, name: str) -> None:
+def release(
+    proposal: CustomerProposal, code: str, name: str, principal: Principal | None = None
+) -> None:
     """거래처 코드가 정해졌다: 확인 전 주문은 그 코드를 고른 상태로, 확인해 둔 주문은 줄에 코드를
-    채우고 미뤄 둔 장부 쓰기를 만든다. 부른 쪽 트랜잭션에서 돈다."""
+    채우고 미뤄 둔 장부 쓰기를 만든다. 부른 쪽 트랜잭션에서 돈다. `principal` 을 주면 거래처가
+    바뀐 확인 전 건의 품목을 그 거래처로 다시 읽는다."""
     ref, rows = reference.current(), services.draft_ledger()
     for message in linked(proposal):
         held = _held(message)
         if message.state not in Message.OPEN and not held.exists():
             continue  # 버렸거나, 거래처를 기다리지 않고 끝난 건
-        draft = parser.set_customer(ref, services.load(message.draft), code, rows)
+        draft = services.load(message.draft)
+        before = draft.customer.code
+        open_ = message.state in Message.OPEN
+        again: tuple[str, ...] = ()
         if new := services.fresh(draft):
+            if open_:
+                reread.pick_customer(ref, new, code, rows)
+            else:
+                parser.set_customer(ref, draft, code, rows)
             drafting.unmark(new, "customer")
+            if open_ and principal and before != code:
+                again = intake_read.queue_again(message, new, principal)
+        else:
+            parser.set_customer(ref, draft, code, rows)
         message.draft = services.dump(draft)
-        flows.save_draft(message, [])
+        flows.save_draft(message, again)
         # 거래처를 기다리던 건의 넘길 일은 코드 없이 만들어졌다.
         Handoff.objects.filter(message=message, customer_code="").update(
             customer_code=message.customer_code
@@ -268,6 +283,7 @@ def match(
     by: AbstractBaseUser,
     scopes: Collection[str],
     keep: Callable[[], None] = nothing,
+    principal: Principal | None = None,
 ) -> Rejected | None:
     """같음·다른 거래처: 장부의 그 거래처로 맞춘다. `keep` 은 받아들여진 단계에서만, 제안을
     잠근 채 부른다(`new`·`discard`·`ledger_writes` 도 같다)."""
@@ -279,7 +295,7 @@ def match(
         return result
     assert found is not None
     keep()
-    release(proposal, found.code, found.name)
+    release(proposal, found.code, found.name, principal)
     return None
 
 

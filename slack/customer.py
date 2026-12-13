@@ -95,7 +95,9 @@ def press(action: CardAction, message: Message) -> CardResult:
         if len(proposal.candidates) != 1:
             raise Rejected(GONE)
         code = str(proposal.candidates[0]["code"])
-        result = customers.match(proposal.pk, code, by=by, scopes=scopes)
+        result = customers.match(
+            proposal.pk, code, by=by, scopes=scopes, principal=action.principal
+        )
     if result is None:
         return CardResult(action.action)
     if result.refusal != Refusal.ALREADY:

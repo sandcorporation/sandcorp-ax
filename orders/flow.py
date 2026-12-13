@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 
 from django.contrib.auth.base_user import AbstractBaseUser
 from django.http import HttpRequest, QueryDict
@@ -23,7 +23,17 @@ from connector.cells import uncomma
 from connector.models import Job
 from intake import flows, shell
 from intake.models import Message, Paste
-from orders import ai, customers, dispatch, intake_read, ledger_writes, parser, reference, services
+from orders import (
+    ai,
+    customers,
+    dispatch,
+    intake_read,
+    ledger_writes,
+    parser,
+    reference,
+    reread,
+    services,
+)
 from orders import draft as drafting
 from orders.check import loose_lines
 from orders.models import Customer, OrderLine
@@ -379,6 +389,13 @@ class OrderFlow(flows.Flow):
                 card = flows.Card(message, services.current_draft(message, ref, rows))
             draft: parser.Draft = card.draft
             card.extra["ref"] = ref
+            # 읽은 건은 거래처를 고르면 화면이 바로 다시 읽기로 보낸다
+            card.extra["reread"] = bool(
+                services.fresh(draft)
+                and message.read_from
+                and message.reading == Message.Reading.DONE
+                and draft.kind != "other"
+            )
             if panel := panels.get(message.pk):
                 card.extra["customer"] = panel
                 card.extra["panel"] = "orders/_customer.html"
@@ -505,15 +522,30 @@ class OrderFlow(flows.Flow):
         sender = str(draft.get("sender") or "")
         return f"{sender} · {body}" if sender else body
 
-    def rework(self, message: Message, post: QueryDict, action: str) -> bool:
+    def rework(
+        self, message: Message, post: QueryDict, action: str, principal: Principal | None = None
+    ) -> bool:
         """지금 고친 값(뺀 줄 포함)을 초안에 남긴다. 「줄 더하기」(`add_line`)면
-        빈 줄 하나를 더하고, 거래처 단추(`keep`)는 남기기만 한다."""
-        if action not in ("add_line", "keep"):
+        빈 줄 하나를 더하고, 거래처 단추(`keep`)는 남기기만 한다. 거래처를 고른 것(`reread`,
+        `add_line` 때 바뀐 거래처도)은 남긴 뒤 그 거래처로 품목을 다시 읽는다."""
+        if action not in ("add_line", "keep", "reread"):
             return False
         change = card_edits(message, post)
-        draft = services.apply_edits(services.current_draft(message), change)
+        current = services.current_draft(message)
+        before = current.customer.code
+        draft = services.apply_edits(current, change)
         if action == "add_line" and len(draft.lines) < MAX_LINES:
-            draft.lines.append(services.new_line(draft))
+            line = services.new_line(draft)
+            if services.fresh(draft):
+                cast(drafting.Line, line).fixed = ["added"]
+            draft.lines.append(line)
+        again: tuple[str, ...] = ()
+        new = services.fresh(draft)
+        # `keep` 뒤에는 거래처 맞추기(`customers.release`)가 잇는다
+        if action != "keep" and new and new.customer.code != before:
+            reread.forget(new, before)
+            if principal:
+                again = intake_read.queue_again(message, new, principal)
         hints = message.ai.get("lines") if isinstance(message.ai, dict) else None
         if (
             isinstance(hints, dict) and change.lines_posted
@@ -531,7 +563,7 @@ class OrderFlow(flows.Flow):
         message.draft = services.dump(draft)
         if picks := panel_picks(post):
             message.draft["picks"] = picks
-        flows.save_draft(message, ["ai"])
+        flows.save_draft(message, ["ai", *again])
         return True
 
     def versioned(self, draft: Mapping[str, Any]) -> Any:

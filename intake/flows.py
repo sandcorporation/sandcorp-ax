@@ -285,7 +285,9 @@ class Flow:
         """초안 없이 원문만으로 한 줄(버린 건 목록 등). 무슨 건인지(누구·무엇)가 앞에 온다."""
         return message.text
 
-    def rework(self, message: Message, post: QueryDict, action: str) -> bool:
+    def rework(
+        self, message: Message, post: QueryDict, action: str, principal: Principal | None = None
+    ) -> bool:
         """확인 말고 초안만 고치는 동작(예: 줄 더하기). 맡았으면 고친 초안을 저장하고 True."""
         return False
 

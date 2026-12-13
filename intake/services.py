@@ -15,6 +15,7 @@ from django.db.models import CharField
 from django.http import QueryDict
 from django.utils import timezone
 from sandcorp_kit.core.clock import now
+from sandcorp_kit.core.principal import Principal
 
 from intake import ai, flows
 from intake.card_hooks import card_changed
@@ -119,11 +120,14 @@ def check_card(message: Message, post: QueryDict) -> None:
 
 
 @transaction.atomic
-def rework(message_id: str, post: QueryDict, action: str) -> bool:
-    """확인 말고 초안만 고치는 카드 폼(줄 더하기·거래처 단추). 흐름이 맡지 않으면 False."""
+def rework(
+    message_id: str, post: QueryDict, action: str, principal: Principal | None = None
+) -> bool:
+    """확인 말고 초안만 고치는 카드 폼(줄 더하기·거래처 단추). 흐름이 맡지 않으면 False.
+    `principal` 은 흐름이 AI 일감을 걸 때의 요청자."""
     message = Message.objects.select_for_update().get(pk=message_id)
     check_card(message, post)
-    if not flows.of(message).rework(message, post, action):
+    if not flows.of(message).rework(message, post, action, principal):
         return False
     card_changed(message)
     return True

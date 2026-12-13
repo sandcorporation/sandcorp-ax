@@ -496,7 +496,7 @@ def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
         elif action in STEPS:
             STEPS[action](message.pk, request.user)
         elif action and action != "confirm":
-            if not services.rework(message.pk, request.POST, action):
+            if not services.rework(message.pk, request.POST, action, current_principal(request)):
                 return HttpResponse(status=400)
         else:
             confirming.confirm(message.pk, request.POST, request.user, via="web")

@@ -546,6 +546,41 @@ window.addEventListener("pageshow", () => {
   for (const form of document.querySelectorAll("form[data-sent]")) delete form.dataset.sent;
 });
 
+// 거래처를 고르면 화면의 값을 남기고 그 거래처로 품목을 다시 읽는다(#444). 사람이 바꾼 때만.
+// 글쇠로 옮겨 다니는 중에는 Enter 나 칸을 벗어날 때까지 기다린다 — 지나친 거래처마다 읽으면 과금된다.
+(() => {
+  const isPick = (el) => el.name === "customer" || el.name === "customer_other";
+  const formOf = (event) => (isPick(event.target) ? event.target.closest("form[data-reread]") : null);
+  let arrowing = false;
+  const differs = (form) =>
+    (form.elements.customer_other?.value || form.elements.customer?.value || "") !==
+    form.elements["draft-customer"].value;
+  const send = (form) => {
+    arrowing = false;
+    if (differs(form)) form.requestSubmit(form.querySelector('[value="reread"]'));
+  };
+  document.addEventListener("pointerdown", (event) => {
+    if (isPick(event.target.closest("label")?.control ?? event.target)) arrowing = false; // 라벨도
+  });
+  document.addEventListener("keydown", (event) => {
+    const form = formOf(event);
+    if (!form) return;
+    if (event.key !== "Enter") arrowing = true;
+    else if (differs(form)) {
+      event.preventDefault();
+      send(form);
+    }
+  });
+  document.addEventListener("change", (event) => {
+    const form = formOf(event);
+    if (form && event.isTrusted && !arrowing) send(form);
+  });
+  document.addEventListener("focusout", (event) => {
+    const form = formOf(event);
+    if (form && arrowing && event.relatedTarget?.name !== event.target.name) send(form);
+  });
+})();
+
 // 확인할 건에서 고치던 값(이슈 422): 다른 건·메뉴에 다녀와도 남게 이 탭의 저장소에 둔다. 주문 글에는 이름·전화번호가
 // 있어 로그인·회사가 바뀌거나, 로그아웃하거나, 건이 끝나면 버린다. 저장한 값이 아니라서 되살리면 알린다.
 (() => {

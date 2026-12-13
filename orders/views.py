@@ -11,6 +11,7 @@ from django.shortcuts import get_object_or_404, render
 from django.urls import reverse
 from django.utils import timezone
 from sandcorp_kit.core.clock import now
+from sandcorp_kit.perm.check import current_principal
 
 from accounts.access import member_page
 from connector import snapshots
@@ -140,7 +141,14 @@ def _customer_step(request: HttpRequest, message_id: str) -> HttpResponse:
         found = Customer.objects.filter(code=request.POST.get(field, "")).first()
         if found is None:
             return turned_down(customers.Form({field: "거래처를 고르세요"}), 400)
-        if result := customers.match(proposal.pk, found.code, by=by, scopes=scopes, keep=accepted):
+        if result := customers.match(
+            proposal.pk,
+            found.code,
+            by=by,
+            scopes=scopes,
+            keep=accepted,
+            principal=current_principal(request),
+        ):
             return rejected(result, {})
         return succeeded()
     if step == "new":

@@ -130,6 +130,14 @@ def wants_items(case: Mapping[str, Any], skip: frozenset[str] = frozenset()) -> 
     return case.get("kind") != "other" and not {"item", "qty"} <= skip
 
 
+def case_basis(
+    text: str, case: Mapping[str, Any], code: str, sources: Sources
+) -> reading.ItemBasis:
+    """그 건의 줄과 그 거래처로 만든 품목 읽기의 근거."""
+    start, end = span_of(case, lines_of(text))
+    return item_basis("\n".join(lines_of(text)[start - 1 : end]), code, sources)
+
+
 def read_lines(
     principal: Principal,
     text: str,
@@ -141,7 +149,7 @@ def read_lines(
 ) -> tuple[reading.Reading, reading.ItemBasis]:
     """품목 읽기: 그 건의 줄과 그 거래처의 맥락만 보낸다."""
     start, end = span_of(case, lines_of(text))
-    basis = item_basis("\n".join(lines_of(text)[start - 1 : end]), code, sources)
+    basis = case_basis(text, case, code, sources)
     answer = reading.read_items(principal, text, first=start, last=end, basis=basis, trail=trail)
     return answer, basis
 
@@ -153,8 +161,9 @@ def draft_of(
     known: Known,
     basis: reading.ItemBasis | None,
     received: Received,
+    code: str | None = None,
 ) -> Draft:
-    """건 읽기의 건 하나와 품목 답(없으면 None)을 대조해 초안을 낸다."""
+    """건 읽기의 건 하나와 품목 답(없으면 None)을 대조해 초안을 낸다. `code` 는 고른 거래처."""
     if basis is not None:
         known = replace(
             known,
@@ -163,7 +172,8 @@ def draft_of(
             context=basis.context,
         )
     if answer is not None:
-        known = with_found(known, answer, code_of(text, case, known, received))
+        said = code_of(text, case, known, received) if code is None else code
+        known = with_found(known, answer, said)
     return check(text, case, answer, known, received)
 
 

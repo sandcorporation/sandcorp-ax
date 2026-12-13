@@ -108,6 +108,7 @@ class Line:
     evidence: dict[str, list[Source]] = field(default_factory=dict)  # 칸 → 근거
     questions: list[Question] = field(default_factory=list)
     place_qtys: list[Place] = field(default_factory=list)
+    fixed: list[str] = field(default_factory=list)  # 직원이 정한 것: code · qty(단위 포함) · added
 
 
 @dataclass
@@ -167,6 +168,7 @@ class Draft:
     kind_reason: str = ""
     customer: CustomerPick = field(default_factory=CustomerPick)
     lines: list[Line] = field(default_factory=list)
+    removed: list[Source] = field(default_factory=list)  # 직원이 뺀 줄의 인용
     delivery_date: str = ""
     date_flag: str = ""
     note: str = ""
@@ -262,6 +264,7 @@ def draft_from_dict(data: Mapping[str, Any]) -> Draft:
     d = dict(data)
     d["customer"] = _known(CustomerPick, d.get("customer") or {})
     d["lines"] = [_line(x) for x in d.get("lines") or []]
+    d["removed"] = _each(Source, d.get("removed"))
     for name, cls in (
         ("past_orders", PastOrder),
         ("links", Link),

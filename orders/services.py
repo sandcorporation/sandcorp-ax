@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import Decimal
@@ -244,6 +244,26 @@ def current_draft(
     return parser.refresh_links(ref, draft, rows)
 
 
+def _fix(line: drafting.Line, edit: LineEdit, before: Sequence[tuple[Any, ...]]) -> None:
+    """직원이 고치거나 더한 칸을 남긴다 — 다시 읽기가 덮지 않는다."""
+    found: list[str] = []
+    if edit.at >= len(before):
+        found.append("added")
+    else:
+        code, qty, unit = before[edit.at]
+        if edit.code != code:
+            found.append("code")
+        if (edit.qty, edit.unit or None) != (qty, unit):
+            found.append("qty")
+    line.fixed = list(dict.fromkeys([*line.fixed, *found]))
+
+
+def _quotes(line: drafting.Line) -> list[drafting.Source]:
+    """뺀 줄이 차지하던 원문. 인용이 확인되지 않은 줄은 적힌 말로 남긴다."""
+    quoted = [s for s in line.evidence.get("code", []) if s.quote]
+    return quoted or ([drafting.Source(quote=line.raw)] if line.raw else [])
+
+
 def apply_edits(draft: parser.Draft, edits: Edits) -> parser.Draft:
     ref, rows = reference.current(), draft_ledger()
     known = {r.id for r in rows}  # 폼이 보낸 줄 id 는 이 테넌트 장부에 있는 것만
@@ -257,6 +277,8 @@ def apply_edits(draft: parser.Draft, edits: Edits) -> parser.Draft:
             parser.refresh_links(ref, draft, rows)
         else:
             parser.set_kind(ref, draft, edits.kind, rows)
+    # 거래처를 바꾸면 값이 따라 바뀌므로, 직원이 고쳤는지는 바꾸기 전 값과 견준다
+    before = [(x.code, x.qty, x.unit) for x in draft.lines]
     if edits.customer != draft.customer.code:
         parser.set_customer(ref, draft, edits.customer, rows)
         if new:
@@ -264,6 +286,8 @@ def apply_edits(draft: parser.Draft, edits: Edits) -> parser.Draft:
     kept: list[parser.Line] = []
     for edit in edits.lines:
         line = draft.lines[edit.at] if edit.at < len(draft.lines) else new_line(draft)
+        if new:
+            _fix(cast(drafting.Line, line), edit, before)
         if edit.code != line.code:
             line.code = edit.code
             if line.qty_raw is not None:
@@ -292,6 +316,8 @@ def apply_edits(draft: parser.Draft, edits: Edits) -> parser.Draft:
         if (answer := edits.answers.get(ask.kind, "")) in ask.options:
             ask.answer = answer
     parser.keep_dropped(draft, dropped, ref)
+    if new:
+        new.removed += [s for x in dropped for s in _quotes(cast(drafting.Line, x))]
     draft.selected_links = [x for x in edits.selected_links if x in linkable]
     return draft
 

@@ -476,6 +476,13 @@ def _said_number(
     return value, quote, numbers[0][1], ""
 
 
+def same_place(rows: Sequence[str], a: Source, b: Source) -> bool:
+    """두 인용이 원문에서 겹치는가."""
+    if not all(0 < s.line <= len(rows) and s.quote for s in (a, b)):
+        return False
+    return _overlaps(rows, _Quote(a.line, a.quote), _Quote(b.line, b.quote))
+
+
 def _past_qtys(code: str | None, known: Known) -> list[str]:
     found = [
         f"{line.qty}{line.unit}"
@@ -841,8 +848,10 @@ def _leftover(number: int, text: str, covered: set[tuple[int, int]]) -> Iterator
 
 
 def _sources(draft: Draft) -> list[Source]:
-    """값이 된 인용. 규격·단위가 품목 말·수량의 인용 안에 있으면 따로 자리를 잡지 않는다."""
+    """값이 된 인용. 규격·단위가 품목 말·수량의 인용 안에 있으면 따로 자리를 잡지 않는다.
+    직원이 뺀 줄의 인용도 쓰인 것이다."""
     out = [s for found in draft.evidence.values() for s in found]
+    out += draft.removed
     for line in draft.lines:
         outer = [*line.evidence.get("code", []), *line.evidence.get("qty", [])]
         for name, found in line.evidence.items():
@@ -876,6 +885,14 @@ def _unused(
                 why = next(others, "")
             out.append(Unused(number, text[start:end].strip(" \t,.!?~·…-"), why))
     return out
+
+
+def leftover(draft: Draft, rows: Sequence[str], reasons: Sequence[Unused]) -> list[Unused]:
+    """줄을 합친 초안의 쓰이지 않은 원문. 까닭은 앞서 읽은 것에서 잇는다."""
+    if not draft.span:
+        return draft.unused
+    quoted = [{"line": u.line, "quote": u.text, "why": u.why} for u in reasons if u.why]
+    return _unused(draft, rows, (draft.span[0], draft.span[1]), quoted)
 
 
 def loose_lines(text: str, drafts: Sequence[Draft]) -> list[Unused]:
