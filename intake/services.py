@@ -143,6 +143,7 @@ def confirm(
         by.pk,
     )
     flows.save_draft(message)
+    flows.of(message).on_confirm(message, by)
     _close_held(message, by)
     for h in result.handoffs:
         # `customer` 는 표시 줄 「이름 · …」이라 앞이 이름이다.

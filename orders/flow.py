@@ -82,7 +82,7 @@ def edits(post: QueryDict) -> services.Edits:
         note=str(post.get("note", "")).strip(),
         selected_links=post.getlist("link"),
         dup_ok={at[i]: post.getlist(f"dup-{i}") for i in range(count)},
-        lines_posted=count > 0,
+        lines_posted=count > 0 or bool(gone),  # 다 빼고 막힌 화면은 `gone` 만 보낸다
         dropped=tuple(sorted(gone - {at[i] for i in range(count) if not post.get(f"drop-{i}")})),
         answers={
             k.removeprefix("ask-"): str(post[k])
@@ -363,6 +363,8 @@ class OrderFlow(flows.Flow):
             if panel := panels.get(message.pk):
                 card.extra["customer"] = panel
                 card.extra["panel"] = "orders/_customer.html"
+                # 막힌 화면은 방금 낸 고름(`failed_card`)이 먼저다
+                card.extra.setdefault("picks", panel.held(message.draft.get("picks") or {}))
             card.extra["line_miss"] = {
                 i: {f.split(".", 1)[1] for f in card.missing if f.startswith(f"line{i}.")}
                 for i in range(len(draft.lines))
@@ -459,6 +461,10 @@ class OrderFlow(flows.Flow):
                 for w in draft.warnings
                 if w.startswith(parser.MAYBE_ITEM)
             ]
+        panel = customers.panels([message.pk]).get(message.pk)
+        picked = panel and panel.held(message.draft.get("picks") or {})
+        if picked and not any(m["field"] == "customer" for m in miss):
+            miss.append({"field": "customer", "msg": "고른 거래처 확인 전"})
         return miss
 
     def headline(self, message: Message) -> str:
@@ -490,7 +496,10 @@ class OrderFlow(flows.Flow):
                 message.ai["lines"] = moved
             else:
                 message.ai.pop("lines")
+        # 패널에서 고르던 곳은 건의 거래처로 삼지 않고 다시 그릴 값으로만 둔다(#432)
         message.draft = parser.draft_to_dict(draft)
+        if picks := panel_picks(post):
+            message.draft["picks"] = picks
         flows.save_draft(message, ["ai"])
         return True
 
@@ -516,6 +525,9 @@ class OrderFlow(flows.Flow):
 
     def on_ready(self, message: Message) -> None:
         customers.consider(message)
+
+    def on_confirm(self, message: Message, by: AbstractBaseUser) -> None:
+        customers.confirmed(message, by)
 
     def on_skip(self, message: Message, by: AbstractBaseUser) -> None:
         customers.skipped(message, by)

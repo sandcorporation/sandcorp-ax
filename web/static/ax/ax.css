@@ -141,7 +141,7 @@ textarea.sc-input{min-height:4.5rem;resize:vertical;line-height:1.5}
 .sc-table tr.ax-row--danger td{background:var(--color-danger-tint)}
 .ax-marks{display:flex;flex-wrap:wrap;gap:4px}
 @media (max-width:720px){.ax-marks .sc-badge{white-space:normal;word-break:keep-all;overflow-wrap:break-word}}
-@media screen and (max-width:720px){.ax-board .sc-table th:nth-child(3){width:6rem}} /* 표시 칸이 넓어져도 품목은 읽힌다 */
+@media screen and (max-width:430px){.ax-board .sc-table th:nth-child(3){width:6rem}} /* 표시 칸이 넓어져도 품목은 읽힌다 */
 /* 배차표: 좁은 화면에서 동명 구분은 이름 아래 줄 — 표는 동명이 없는 날과 같은 너비다(이슈 424) */
 @media screen and (max-width:720px){.ax-board .sc-table :is(th,td){padding-inline:var(--space-2)}.ax-board:has(.ax-apart) .sc-table :is(th,td){padding-inline:var(--space-1)}.ax-apart{display:block;font-size:var(--text-xs)}.ax-apart-sep{display:none}}
 

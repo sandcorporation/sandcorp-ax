@@ -166,6 +166,29 @@ def consider(message: Message) -> CustomerProposal | None:
     )
 
 
+def confirmed(message: Message, by: AbstractBaseUser) -> None:
+    """거래처를 정해 확인한 건은 열린 제안에서 할 일이 끝났다(#432). 확인 전이거나 거래처를
+    기다리는 다른 건이 남으면 이 건만 뺀다(남은 건의 거래처는 「같음」만 바꾼다). 없으면 그
+    거래처로 맞춰 닫는다 — 열린 채 남으면 같은 손님의 다음 주문이 「새 거래처」로 묶인다."""
+    mine = ProposalMessage.objects.filter(
+        message=message, proposal__state__in=(State.PROPOSED, State.DRAFT)
+    ).first()
+    if mine is None or not message.customer_code:
+        return
+    others = ProposalMessage.objects.filter(proposal_id=mine.proposal_id).exclude(message=message)
+    ids = others.values("message_id")
+    if (
+        others.filter(message__state__in=Message.OPEN).exists()
+        or OrderLine.objects.filter(message_id__in=ids, customer_code="").exists()
+    ):
+        proposal_id = mine.proposal_id
+        mine.delete()
+        for other in linked(CustomerProposal.objects.get(pk=proposal_id)):
+            card_changed(other)  # 「묶인 건 N」이 줄었다
+        return
+    match(mine.proposal_id, message.customer_code, by=by, scopes=[proposals.CONFIRM_SCOPE])
+
+
 def skipped(message: Message, by: AbstractBaseUser) -> None:
     """묶인 건을 모두 버렸으면 아직 열린 제안(제안·초안)은 닫는다. 쓰기에 들어간 제안은 둔다."""
     mine = ProposalMessage.objects.filter(message=message).values("proposal_id")
@@ -392,6 +415,21 @@ class Panel:
             return "고른 거래처와 같음"
         name = self.only["name"]
         return f"{name}{korean.gwa(name)} 같음"
+
+    def held(self, picks: Mapping[str, str]) -> dict[str, str]:
+        """고르던 곳 가운데 지금 패널에 그 고르는 칸이 있는 것."""
+        if self.proposed:
+            found = self.proposal.candidates
+            # 후보가 하나뿐이면 고르는 칸이 없다
+            several = [x["code"] for x in found] if len(found) > 1 else []
+            return {
+                k: v
+                for k, v in picks.items()
+                if k == "other" or (k == "candidate" and v in several)
+            }
+        if self.drafting:
+            return {k: v for k, v in picks.items() if k == "same_code"}
+        return {}
 
     @property
     def evidence(self) -> list[str]:

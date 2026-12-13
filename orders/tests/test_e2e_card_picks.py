@@ -9,7 +9,7 @@ from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat, seat
 from orders.models import OrderLine
-from orders.tests.test_customers import HEAD, PHONED, _load, _paste
+from orders.tests.test_customers import HEAD, NEW, PHONED, _load, _paste
 from orders.tests.test_e2e_stale_card import _open
 
 pytestmark = [pytest.mark.e2e, pytest.mark.timeout(3, func_only=True)]
@@ -130,3 +130,67 @@ def test_undoing_the_drop_after_a_blocked_confirm_removes_the_dropped_note(
     expect(page.get_by_text("확인했습니다")).to_be_visible()
     with with_tenant(who.tenant):
         assert [x.note for x in OrderLine.objects.all()] == ["문 앞", "문 앞"]
+
+
+def test_the_panel_pick_stays_after_adding_a_line(
+    page: Page, live_server: LiveServer, transactional_db: None
+) -> None:
+    who = _card(page, live_server, 1280, NEW)
+    panel = page.get_by_role("form", name="거래처")
+    panel.get_by_role("button", name="새 거래처").click()
+    panel.locator("summary", has_text="같음으로 바꾸기").click()
+    panel.locator("#cust-same").select_option("C012")
+    page.get_by_role("button", name="줄 더하기").click()
+
+    expect(panel.locator("#cust-same")).to_have_value("C012")
+    expect(panel.get_by_text("고른 거래처 · 확인 전")).to_be_visible()
+    line = page.get_by_role("group", name="품목 2")
+    line.get_by_label("품목").select_option("F04")
+    line.get_by_label("수량").fill("2")
+    page.locator('button[value="confirm"]').click()
+
+    expect(page.get_by_text("확인했습니다")).to_be_visible()
+    with with_tenant(who.tenant):
+        assert [x.customer_code for x in OrderLine.objects.all()] == ["C012", "C012"]
+
+
+def test_the_last_of_the_two_panel_picks_wins(
+    page: Page, live_server: LiveServer, transactional_db: None
+) -> None:
+    who = _card(page, live_server, 390, HEAD + "[길동농장] [오전 9:00] 상토 10포 010-0000-1004")
+    panel = page.get_by_role("form", name="거래처")
+    first = panel.get_by_role("radio").first
+    first.check()
+    panel.locator("summary", has_text="다른 거래처").click()
+    panel.locator("#cust-other").select_option("C012")
+    expect(first).not_to_be_checked()
+    first.check()
+    expect(panel.locator("#cust-other")).to_have_value("")
+    panel.locator("#cust-other").select_option("C011")
+    page.locator('button[value="confirm"]').click()
+
+    expect(page.get_by_text("확인했습니다")).to_be_visible()
+    with with_tenant(who.tenant):
+        assert [x.customer_code for x in OrderLine.objects.all()] == ["C011"]
+
+
+def test_one_of_two_dropped_lines_comes_back_after_a_blocked_confirm(
+    page: Page, live_server: LiveServer, transactional_db: None
+) -> None:
+    who = _card(page, live_server, 1280, HEAD + "[선우길] [오전 9:00] 상토 10포\n석회고토 3포")
+    shown, confirm = page.url, page.locator('button[value="confirm"]')
+    page.get_by_role("checkbox", name="1줄 빼기").check()
+    page.get_by_role("checkbox", name="2줄 빼기").check()
+    confirm.click()
+    expect(page.get_by_text("빈 칸: 품목 줄")).to_be_visible()
+    confirm.click()
+    expect(page.get_by_text("빈 칸: 품목 줄")).to_be_visible()
+
+    page.goto(who.url("prices/"))
+    page.goto(shown)
+    page.get_by_role("checkbox", name="2줄 빼기").uncheck()
+    confirm.click()
+
+    expect(page.get_by_text("확인했습니다")).to_be_visible()
+    with with_tenant(who.tenant):
+        assert [x.item_raw for x in OrderLine.objects.all()] == ["석회고토 3포"]

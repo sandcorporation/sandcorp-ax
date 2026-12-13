@@ -23,6 +23,19 @@ document.addEventListener("formdata", (event) => {
   }
 });
 
+// 패널의 두 고르기는 마지막에 고른 쪽이 선다 — 둘이 함께 남으면 확인이 막힌 채 풀 길이 없다(이슈 432)
+document.addEventListener("change", (event) => {
+  const input = event.target;
+  const panel = input.closest?.("form.ax-cust");
+  if (!panel) return;
+  if (input.name === "candidate" && input.checked) {
+    const other = panel.querySelector('select[name="other"]');
+    if (other) other.value = "";
+  } else if (input.name === "other" && input.value) {
+    for (const radio of panel.querySelectorAll('input[type="radio"][name="candidate"]')) radio.checked = false;
+  }
+});
+
 // 거래처 단추는 옆의 주문 칸 값도 함께 보낸다 — 고친 것이 되돌아가지 않게(이슈 378)
 document.addEventListener("formdata", (event) => {
   const form = event.target;
@@ -30,7 +43,7 @@ document.addEventListener("formdata", (event) => {
   const draft = form.closest(".ax-draft")?.querySelector("form.ax-draft");
   if (!draft) return;
   for (const [name, value] of new FormData(draft)) {
-    if (name !== "csrfmiddlewaretoken" && !name.startsWith("panel-")) event.formData.append(name, value);
+    if (name !== "csrfmiddlewaretoken") event.formData.append(name, value);
   }
 });
 
