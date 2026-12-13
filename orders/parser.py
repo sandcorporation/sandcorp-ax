@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import date, timedelta
 from functools import cached_property, lru_cache
 from typing import Any, Literal, TypedDict
@@ -2168,13 +2168,19 @@ def draft_to_dict(draft: Draft) -> dict[str, Any]:
     return data
 
 
+def _known[T](cls: type[T], data: Mapping[str, Any]) -> T:
+    """모르는 칸은 버린다 — 뒤 판이 저장한 초안도 열린다."""
+    names = {f.name for f in fields(cls)}  # type: ignore[arg-type]
+    return cls(**{k: v for k, v in data.items() if k in names})
+
+
 def draft_from_dict(data: Mapping[str, Any]) -> Draft:
     d = dict(data)
-    d["customer"] = CustomerPick(**d["customer"])
-    d["lines"] = [Line(**x) for x in d.get("lines", [])]
-    d["past_orders"] = [PastOrder(**x) for x in d.get("past_orders", [])]
-    d["links"] = [Link(**x) for x in d.get("links", [])]
-    d["consult"] = Consult(**d.get("consult", {}))
-    d["handoffs"] = [Handoff(**x) for x in d.get("handoffs", [])]
-    d["unit_memory"] = {k: UnitMemo(**v) for k, v in d.get("unit_memory", {}).items()}
-    return Draft(**d)
+    d["customer"] = _known(CustomerPick, d["customer"])
+    d["lines"] = [_known(Line, x) for x in d.get("lines", [])]
+    d["past_orders"] = [_known(PastOrder, x) for x in d.get("past_orders", [])]
+    d["links"] = [_known(Link, x) for x in d.get("links", [])]
+    d["consult"] = _known(Consult, d.get("consult", {}))
+    d["handoffs"] = [_known(Handoff, x) for x in d.get("handoffs", [])]
+    d["unit_memory"] = {k: _known(UnitMemo, v) for k, v in d.get("unit_memory", {}).items()}
+    return _known(Draft, d)
