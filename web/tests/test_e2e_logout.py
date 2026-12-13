@@ -1,5 +1,5 @@
 """뒤로·앞으로 가기(#412): 로그인한 동안은 고치던 화면이 그대로 돌아오고, 로그아웃했거나 사람이
-바뀌면 되살린 화면은 버린다. 데스크톱·390px.
+바뀌면 보존해 둔 화면은 버려져 되살아나지 않는다. 데스크톱·390px.
 
 다른 e2e 의 브라우저로는 볼 수 없다 — Playwright 는 뒤로-앞으로 캐시(bfcache)를 끄고, 요청을
 가로채면 HTTP 캐시도 끈다. 여기서는 가로채지 않고, bfcache 를 켠 Chrome 과 끈 Chrome(HTTP 캐시에서
@@ -32,10 +32,13 @@ SHOTS = os.environ.get("AX_SHOTS", "")
 SENDER = "길동농장"
 """업무 화면에만 있는 글 — 로그아웃 뒤에는 어디에도 보이면 안 된다."""
 
-# 되살아난 화면을 화면의 스크립트보다 먼저 본다: 그때 내용이 가려져 있어야 깜박임이 없다.
+# 로그인한 화면이 bfcache 에서 되살아나면(pageshow persisted) 화면의 스크립트보다 먼저
+# 그때의 가림을 적는다. 다시 읽어도 남게 sessionStorage 에. 로그인 안 한 화면은 되살아나도 된다.
 RESTORED = """addEventListener("pageshow", (event) => {
-  if (event.persisted) sessionStorage.axRestored = getComputedStyle(document.body).visibility;
+  if (event.persisted && document.querySelector("script[data-mark]"))
+    sessionStorage.axRestored = getComputedStyle(document.body).visibility;
 });"""
+NO_CHANNEL = "delete window.BroadcastChannel;"
 NO_COOKIES = 'Object.defineProperty(document, "cookie", { get: () => "" });'
 NAVIGATION = "performance.getEntriesByType('navigation')[0].type"
 
@@ -72,7 +75,6 @@ def chromes(
 class Screen:
     page: Page
     who: Seat
-    bfcache: bool
     inbox: str
     """주문 초안 하나가 열린 확인할 건."""
 
@@ -99,7 +101,7 @@ def _screen(
     context.tracing.start(screenshots=True, snapshots=True)
     opened = context.new_page()
     opened.set_default_timeout(2_500)
-    screen = Screen(opened, who, kind == "bfcache", who.url(f"?m={message.pk}"))
+    screen = Screen(opened, who, who.url(f"?m={message.pk}"))
     opened.goto(screen.inbox)
     yield screen
     failed = request.node.stash.get(call_failed_key, False)
@@ -152,6 +154,11 @@ def _back(page: Page) -> None:
 
 def _forward(page: Page) -> None:
     page.go_forward(wait_until="commit")
+
+
+def _restored(page: Page) -> str | None:
+    """되살아난 로그인 화면이 그 순간 보이던 상태 — 되살아난 적이 없으면 None."""
+    return page.evaluate("sessionStorage.getItem('axRestored')")  # type: ignore[no-any-return]
 
 
 def _log_out(page: Page) -> None:
@@ -207,6 +214,7 @@ def test_back_while_signed_in_keeps_what_was_typed(signed_in: Screen) -> None:
     expect(page.get_by_label("수량")).to_have_value("77")
     expect(page.locator("#paste")).to_have_value("붙여넣던 글")
     expect(page.get_by_label("수량")).to_be_visible()
+    assert _restored(page) is not None  # 다시 받은 것이 아니라 되살아났다
 
 
 def test_back_to_a_blocked_confirm_shows_that_screen_again(signed_in: Screen) -> None:
@@ -219,6 +227,20 @@ def test_back_to_a_blocked_confirm_shows_that_screen_again(signed_in: Screen) ->
     expect(note).to_have_value("문 앞에")
     expect(note).to_be_visible()
     expect(page.get_by_label("수량")).to_have_value("")
+
+
+def test_a_message_leaves_a_visible_tab_alone(signed_in: Screen) -> None:
+    page = signed_in.page
+    page.get_by_label("수량").fill("77")
+    page.evaluate("new BroadcastChannel('ax-login').onmessage = () => { window.axHeard = true }")
+    other = page.context.new_page()
+    other.goto(signed_in.who.url("customers/"))
+
+    _log_out(other)
+
+    page.wait_for_function("() => window.axHeard")
+    expect(page.get_by_label("수량")).to_have_value("77")
+    expect(page.get_by_label("수량")).to_be_visible()
 
 
 def test_a_browser_whose_script_cannot_read_cookies_reloads_once(unreadable: Screen) -> None:
@@ -241,8 +263,6 @@ def test_back_and_forward_after_logout_show_nothing(either: Screen) -> None:
 
     _back(page)  # 거래처
     _login_needed(page)
-    if either.bfcache:
-        assert page.evaluate("sessionStorage.axRestored") == "hidden"
     _back(page)  # 확인할 건
     _login_needed(page)
     _forward(page)
@@ -251,6 +271,23 @@ def test_back_and_forward_after_logout_show_nothing(either: Screen) -> None:
     expect(page.get_by_role("link", name="로그인", exact=True)).to_be_visible()
     _back(page)
     _login_needed(page)
+    assert _restored(page) is None
+
+
+def test_without_broadcast_channel_a_restored_screen_is_hidden_and_refetched(
+    signed_in: Screen,
+) -> None:
+    page = signed_in.page
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.add_init_script(NO_CHANNEL)
+    page.goto(signed_in.who.url("customers/"))
+    _log_out(page)
+
+    _back(page)
+
+    _login_needed(page)
+    assert _restored(page) == "hidden" and errors == []
 
 
 def test_back_after_logout_to_a_posted_screen_shows_nothing(either: Screen) -> None:
@@ -265,6 +302,7 @@ def test_back_after_logout_to_a_posted_screen_shows_nothing(either: Screen) -> N
 
     expect(page.get_by_role("link", name="로그인", exact=True)).to_be_visible()
     _nothing_of_theirs(page)
+    assert _restored(page) is None
 
 
 def test_back_after_another_person_signs_in_shows_nothing_of_the_first(
@@ -283,6 +321,7 @@ def test_back_after_another_person_signs_in_shows_nothing_of_the_first(
     _back(page)
     expect(refused).to_be_visible()
     _nothing_of_theirs(page)
+    assert _restored(page) is None
 
 
 def test_logout_by_keyboard(signed_in: Screen) -> None:
