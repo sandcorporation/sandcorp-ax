@@ -32,6 +32,12 @@ def product_label(ref: parser.Reference, code: str | None) -> str:
 
 
 @register.filter
+def product_name(ref: parser.Reference, code: str | None) -> str:
+    product = ref.product(code)
+    return product.name if product else ""
+
+
+@register.filter
 def day_label(ymd: str) -> str:
     """「12/13(일)」."""
     return f"{parser.md(ymd)}({'월화수목금토일'[date.fromisoformat(ymd).weekday()]})"

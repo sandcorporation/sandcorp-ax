@@ -212,6 +212,7 @@ def current_draft(
         # 물음과 저절로 채운 날만 다시 셈한다. 줄은 사람이 고쳤을 수 있어 읽지 않는다
         got = parser.read(ref, draft.text, draft.date)
         draft.asks = got.asks
+        parser.share_places(draft.lines, got)
         if draft.date_guessed:
             draft.delivery_date, draft.date_flag = got.date, got.date_flag
     if draft.ref_past:

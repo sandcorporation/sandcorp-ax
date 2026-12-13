@@ -198,6 +198,7 @@ class Line:
     qty_reason: str = ""
     from_qty: str = ""
     dup_ok: list[str] = field(default_factory=list)
+    places: int = 1  # 「곳마다」를 고르면 곱할 곳 수 — 이 줄 원문에 적힌 곳만. 손으로 더한 줄은 1
 
 
 @dataclass
@@ -343,11 +344,18 @@ class Draft:
     def places_ask(self) -> Ask | None:
         return next((a for a in self.asks or () if a.kind == "places"), None)
 
-    @property
-    def times(self) -> int:
-        """칸의 수량이 곱해지는 곳 수 — 「곳마다」를 고른 건만 1 보다 크다."""
+    def times(self, line: Line) -> int:
+        """칸의 수량이 곱해지는 곳 수 — 「곳마다」를 고른 건의 그 줄만 1 보다 크다."""
         ask = self.places_ask
-        return len(ask.words) if ask and ask.answer == "each" else 1
+        return line.places if ask and ask.answer == "each" else 1
+
+    @property
+    def each_results(self) -> list[tuple[Line, Number]]:
+        """「곳마다」를 고를 때 줄마다 나갈 수량."""
+        if not (ask := self.places_ask):
+            return []
+        picked = replace(self, asks=[replace(ask, answer="each")])
+        return [(x, ordered_qty(picked, x)) for x in self.lines if x.qty is not None]
 
     @property
     def date_guessed(self) -> bool:
@@ -2805,6 +2813,59 @@ def places(ref: Reference, text: str) -> list[str]:
     return [" ".join(a.name + a.unit for a in group) for group in found]
 
 
+def _item_start(ref: Reference, text: str, prev: int, at: int, line: Line) -> int:
+    """앞 줄의 원문이 끝나고 이 줄의 원문이 시작하는 자리 — 제 품목 말, 없으면 마지막 쉼표."""
+    between = text[prev:at]
+    words = [a.word for a in ref.aliases if a.word and a.code == line.code]
+    named = [
+        m.start()
+        for word in words
+        for m in re.finditer(r"\s*".join(map(re.escape, word)), between, re.IGNORECASE)
+    ]
+    if named:
+        return prev + max(named)
+    comma = between.rfind(",")
+    return prev + comma + 1 if comma >= 0 else at
+
+
+def _count_places(
+    ref: Reference, total: int, text: str, lines: list[Line], at: Sequence[int]
+) -> None:
+    """줄마다 제 원문에 적힌 곳을 센다. 곳이 품목 줄 밖에 따로 있거나 어느 줄에도 곳이 둘이
+    아니면 누구 것인지 알 수 없어 모두 `total` 곳이다."""
+    own, start, apart = [1] * len(lines), 0, False
+    for row in text.split("\n"):
+        end = start + len(row)
+        here = sorted((pos, i) for i, pos in enumerate(at) if start <= pos <= end)
+        if here:
+            cuts = [
+                start,
+                *(
+                    _item_start(ref, text, prev, pos, lines[i])
+                    for (prev, _), (pos, i) in itertools.pairwise(here)
+                ),
+                end,
+            ]
+            for (_, i), (lo, hi) in zip(here, itertools.pairwise(cuts), strict=True):
+                own[i] = max(len(places(ref, text[lo:hi])), 1)
+        else:
+            apart = apart or len(places(ref, row)) > 1
+        start = end + 1
+    unknown = apart or max(own, default=1) < 2
+    for line, count in zip(lines, own, strict=True):
+        line.places = total if unknown else count
+
+
+def share_places(lines: list[Line], got: Reading) -> None:
+    """저장해 둔 줄에 지금 읽은 곳 수를 옮긴다. 짝이 없는 글 줄은 모든 곳이고, 손으로 더한 줄은
+    그대로다."""
+    ask = next((a for a in got.asks if a.kind == "places"), None)
+    counts = {(x.raw, x.item): x.places for x in got.lines}
+    for line in lines:
+        if ask and line.raw:
+            line.places = counts.get((line.raw, line.item), len(ask.words))
+
+
 def _repeats(ref: Reference, text: str) -> bool:
     """「10포씩 / 2층 3층」「10포 5일, 12일」 — 적힌 수가 전부인지 알 수 없다(#330·#345)."""
     masked = _mask_item_numbers(ref, PHONE.sub(lambda m: "#" * len(m[0]), text))
@@ -2856,7 +2917,13 @@ ITEM_TEXT_MAX = 500  # 주문 줄 `item_raw` 의 길이
 
 
 def build_lines(ref: Reference, text: str) -> list[Line]:
-    lines = []
+    lines: list[Line] = []
+    at: list[int] = []  # 줄마다 그 줄이 읽힌 자리(곳 세기)
+
+    def add(line: Line, pos: int) -> None:
+        lines.append(line)
+        at.append(pos)
+
     # 점으로 적은 전화번호가 문장 나누기에 쪼개지지 않게 먼저 붙임표로 바꾼다.
     src = _no_photo(text)
     body = PHONE.sub(
@@ -2867,7 +2934,7 @@ def build_lines(ref: Reference, text: str) -> list[Line]:
     # 「12. 20.」의 점에서 조각이 갈리지 않게 한다 — 길이는 그대로
     body = re.sub(_DOTTED, lambda m: f"{m['pm']}/{m['pd']}".ljust(len(m[0])), body)
     unsure = _repeats(ref, body) or _dropped(ref, body)
-    places = _place_spans(ref, body)
+    located = _place_spans(ref, body)
     spans, start = [], 0
     for sep in [*(m for m in _PIECES.finditer(body) if not m[1]), None]:
         end = sep.start() if sep else len(body)
@@ -2879,7 +2946,7 @@ def build_lines(ref: Reference, text: str) -> list[Line]:
         [
             q
             for q in find_qtys(body[lo:hi], ref)
-            if not any(start <= lo + q.index < end for start, end in places)
+            if not any(start <= lo + q.index < end for start, end in located)
         ]
         for lo, hi in spans
     ]
@@ -2899,9 +2966,9 @@ def build_lines(ref: Reference, text: str) -> list[Line]:
             whole = ""
         if not qs:
             if _other_item(ref, seg, []):
-                lines.append(make_line(ref, src[lo:hi], seg, None, whole))
+                add(make_line(ref, src[lo:hi], seg, None, whole), lo)
             elif body.rfind("\n", 0, lo) in ordered and (name := _unnamed(ref, seg)):
-                lines.append(make_line(ref, src[lo:hi], name, None, whole))
+                add(make_line(ref, src[lo:hi], name, None, whole), lo)
             continue
         raw = src[lo + _lead(seg[: qs[0].index]) : hi].strip()
         prev, first, taken = 0, len(lines), False
@@ -2910,7 +2977,7 @@ def build_lines(ref: Reference, text: str) -> list[Line]:
             if i:
                 item_text = _ASKED.sub("", item_text)
             elif name := _beside(ref, item_text):
-                lines.append(make_line(ref, raw, name, None, whole))
+                add(make_line(ref, raw, name, None, whole), lo + prev)
             if not find_aliases(ref, item_text):
                 # 제 이름이 앞에 없는 끝 수량만 뒤의 이름을 갖는다(「10포 상토」).
                 # 모르는 품목은 남의 이름을 빌리지 않는다(#335)
@@ -2931,7 +2998,7 @@ def build_lines(ref: Reference, text: str) -> list[Line]:
                     item_text, taken = name, True
                 else:  # 흐린 말(「비료」)로 걸린 조각도 거래처·시간 말은 뺀다(#267)
                     item_text = _item_words(item_text)
-            lines.append(make_line(ref, raw, item_text, None if unsure else q, whole))
+            add(make_line(ref, raw, item_text, None if unsure else q, whole), lo + q.index)
             prev = q.end
         # 마지막 수량 뒤에 남은 품목은 수량 빈 줄로 막는다(#321·#335)
         tail = seg[qs[-1].end :]
@@ -2939,9 +3006,11 @@ def build_lines(ref: Reference, text: str) -> list[Line]:
             tail = tail[particle.end() :]
         if _other_item(ref, tail, lines[first:]):
             words = _item_words(_ASKED.sub("", tail).strip())
-            lines.append(make_line(ref, raw, words, None, whole))
+            add(make_line(ref, raw, words, None, whole), lo + qs[-1].end)
         if not taken and (name := _unnamed(ref, tail)):
-            lines.append(make_line(ref, raw, name, None, whole))
+            add(make_line(ref, raw, name, None, whole), lo + qs[-1].end)
+    if (total := len(places(ref, text))) > 1:
+        _count_places(ref, total, body, lines, at)
     return lines
 
 
@@ -3100,6 +3169,7 @@ def set_kind(ref: Reference, draft: Draft, kind: Kind, ledger: Sequence[Row]) ->
         got = read(ref, draft.text, draft.date)
         if draft.asks is None:
             draft.asks = got.asks
+            share_places(draft.lines, got)
         if not draft.delivery_date:
             draft.delivery_date, draft.date_flag = got.date, got.date_flag
     return refresh_links(ref, draft, ledger)
@@ -3113,7 +3183,7 @@ QTY_LIMIT = 999_999_999  # `OrderLine.qty`(12,3)에 담기는 크기
 
 def ordered_qty(draft: Draft, line: Line) -> Number:
     """장부에 넣고 장부와 견주는 수량. 「곳마다」의 곱하기는 여기 한 곳뿐이다."""
-    return _n(round(_num(line.qty) * draft.times, 3))
+    return _n(round(_num(line.qty) * draft.times(line), 3))
 
 
 _ASK_MSG = {

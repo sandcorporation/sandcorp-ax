@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -235,3 +236,45 @@ def test_unanswered_places_block_confirm() -> None:
     draft = _draft(answer="")
     msgs = [m["msg"] for m in P.validate(REF, draft) if m["field"] == "ask.places"]
     assert msgs == ["수량(2층 회의실·3층 로비·5층 탕비실 곳마다인지)"]
+
+
+# 곱하기는 그 줄 원문에 적힌 곳만 센다(#357 리뷰)
+OWN = [
+    ("상토 10포 2층, 3층\n고토 5포", [20, 5]),
+    ("상토 10포 2층, 3층\n고토 5포 4층", [20, 5]),
+    ("상토 10포 3층, 5층\n고토 5포 창고", [20, 5]),
+    ("고토 5포\n상토 10포 본관, 별관", [5, 20]),
+    ("상토 10포 본관, 별관, 고토 5포 본관", [20, 5]),
+    ("상토 10포 본관 별관 각각, 고토 5포", [20, 5]),
+    # 곳이 따로 한 줄이면 어느 품목의 것인지 알 수 없어 모든 줄에 곱한다
+    ("상토 10포, 고토 5포\n2층, 3층", [20, 10]),
+    ("2층, 3층\n상토 10포\n고토 5포", [20, 10]),
+]
+
+
+@pytest.mark.parametrize(("text", "totals"), OWN, ids=[t for t, _ in OWN])
+def test_each_place_multiplies_only_the_line_that_names_it(text: str, totals: list[int]) -> None:
+    draft = _draft(text)
+    assert [P.ordered_qty(draft, line) for line in draft.lines] == totals
+    again = P.draft_from_dict(P.draft_to_dict(draft))
+    assert [P.ordered_qty(again, line) for line in again.lines] == totals
+    assert [row.qty for row in P.confirm(REF, again, P.State()).added] == totals
+
+
+def test_a_line_added_by_hand_is_not_multiplied() -> None:
+    draft = _draft()
+    draft.lines.append(P.Line(code="F04", qty=5, unit="포"))
+    assert [P.ordered_qty(draft, line) for line in draft.lines] == [30, 5]
+
+
+def test_total_multiplies_no_line() -> None:
+    draft = _draft("상토 10포 2층, 3층\n고토 5포", answer="total")
+    assert [P.ordered_qty(draft, line) for line in draft.lines] == [10, 5]
+
+
+def test_a_draft_saved_before_the_question_counts_the_places_of_its_lines() -> None:
+    draft = _draft("상토 10포 2층, 3층\n고토 5포")
+    lines = [replace(line, places=1) for line in draft.lines]
+    lines.append(P.Line(code="F04", qty=1, unit="포"))  # 손으로 더한 줄
+    P.share_places(lines, _read(draft.text))
+    assert [line.places for line in lines] == [2, 1, 1]
