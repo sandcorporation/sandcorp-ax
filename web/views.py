@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
+from django.http import HttpRequest, HttpResponse
 from django.http.response import HttpResponseBase
 from django.shortcuts import render
 from django.template import loader
@@ -10,6 +10,7 @@ from django.urls import reverse
 from django.views import csrf as django_csrf
 from django.views import static as django_static
 
+from web import logout_notice
 from web.blocked import login_required_page, wants_page
 
 ROOT = Path(__file__).resolve().parent / "static"
@@ -40,8 +41,8 @@ def csrf_failed(request: HttpRequest, reason: str = "") -> HttpResponse:
         return django_csrf.csrf_failure(request, reason=reason)
     leaving = request.path == reverse("accounts:logout")
     if not request.user.is_authenticated:
-        if leaving:  # 이미 나간 사람
-            return HttpResponseRedirect("/", status=303)
+        if leaving:  # 이미 나간 사람 — 힌트 없이 보내면 인증 서버가 확인을 받는다
+            return logout_notice.leave(logout_notice.provider_url(), "ended")
         return login_required_page(request, status=403)
     return render(request, "web/stale.html", {"leaving": leaving}, status=403)
 

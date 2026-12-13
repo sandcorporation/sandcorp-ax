@@ -22,16 +22,23 @@ from accounts.models import Invite
 from intake import korean, shell
 from intake.money import usd
 from intake.ops import NOT_AI, LimitForm, flow_summary, limit_initial, set_monthly_limit
+from web import logout_notice
 
 # 키트 소셜 콜백은 시작 때 `next` 가 없으면 JSON 을 돌려준다 — 화면 링크는 늘 돌아갈 곳을 준다.
 HOME_LOGIN_URL = f"{settings.LOGIN_URL}?{urlencode({'next': '/'})}"
 
 
 def home(request: HttpRequest) -> HttpResponse:
+    if "state" in request.GET:  # 인증 서버에서 로그아웃하고 돌아왔다
+        return logout_notice.returned(request)
     user = request.user
     if not isinstance(user, User):
-        anonymous = {"tenants": [], "login_url": HOME_LOGIN_URL}
-        return render(request, "accounts/home.html", anonymous)
+        left = logout_notice.said(request)
+        anonymous = {"tenants": [], "login_url": HOME_LOGIN_URL, "left": left}
+        response = render(request, "accounts/home.html", anonymous)
+        if logout_notice.COOKIE in request.COOKIES:  # 한 번만 말한다
+            response.delete_cookie(logout_notice.COOKIE, samesite="Lax")
+        return response
     joined = members.active_tenants(user)
     invites = members.open_invites(user.email)
     operator = members.is_operator(user)
@@ -49,14 +56,13 @@ def home(request: HttpRequest) -> HttpResponse:
 @require_POST
 def log_out(request: HttpRequest) -> HttpResponse:
     """AX 세션을 지우고, 인증 서버의 세션도 끝낼 주소가 있으면 그리로, 없으면 첫 화면으로.
-    이미 나간 뒤(두 번 누름·다른 탭)에 누르면 첫 화면이다.
+    이미 나간 뒤(다른 탭·세션 만료)에 눌러도 인증 서버에는 묻고 온다.
 
     인증 서버 주소에는 ID 토큰이 든다 — 응답의 Location 말고는 어디에도 남기지 않는다."""
-    end_session = session.logout(request) if request.user.is_authenticated else None
+    was_logged_in = request.user.is_authenticated
+    end_session = session.logout(request) if was_logged_in else logout_notice.provider_url()
     request.session[LOGGED_OUT_KEY] = True
-    response = HttpResponseRedirect(end_session or "/", status=303)
-    response["Cache-Control"] = "no-store"
-    return response
+    return logout_notice.leave(end_session, "app" if was_logged_in else "ended")
 
 
 @require_POST

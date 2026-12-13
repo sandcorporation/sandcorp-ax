@@ -15,6 +15,7 @@ from urllib.parse import parse_qsl, urlsplit
 import pytest
 from django.conf import settings
 from django.contrib.auth.models import User
+from django.contrib.sessions.models import Session
 from django.template import loader
 from django.test import Client, override_settings
 from sandcorp_kit.audit.models import AuditEvent
@@ -217,10 +218,11 @@ def test_logout_goes_through_the_auth_server_with_the_id_token(
         sent = _query(_log_out(client))
         first = _page(client, "/")
 
+    assert sent.pop("state")
     assert sent == {
         "id_token_hint": token,
         "client_id": "test-client",
-        "post_logout_redirect_uri": BACK,
+        "post_logout_redirect_uri": BACK,  # 등록한 글자 그대로
     }
     kept = [r.getMessage() for r in caplog.records]
     kept.append(str(list(AuditEvent.objects.values())))
@@ -239,6 +241,7 @@ def test_a_session_from_before_the_deploy_is_sent_without_a_hint(
     )
     with _returning_to(BACK):
         sent = _query(_log_out(who.client))
+    assert sent.pop("state")
     assert sent == {"client_id": "test-client", "post_logout_redirect_uri": BACK}
 
 
@@ -451,3 +454,138 @@ def test_a_posted_screen_without_a_login_can_be_reopened_too(db: None) -> None:
     # 401 답은 브라우저가 저장하지 않아 403 이다.
     assert posted.status_code == 403 and LOGIN_NEEDED in posted.content.decode()
     assert "Cookie" not in posted.get("Vary", "")
+
+
+# ── 로그아웃하고 돌아온 첫 화면(#417) ──────────────────────────────────────────────
+
+LOGGED_OUT = "로그아웃했습니다."
+APP_ONLY = "AX에서 로그아웃했습니다. 로그인 서버에는 로그인이 남아 있을 수 있습니다."
+ENDED = "AX 로그인은 이미 끝나 있었습니다. 로그인 서버에는 로그인이 남아 있을 수 있습니다."
+RETRY_HINT = "끝내려면 로그인한 뒤 다시 로그아웃하세요."
+SAID = re.compile(r'role="status"[^>]*><span>([^<]*)</span>')
+
+
+def _said(client: Client) -> list[str]:
+    return [str(text) for text in SAID.findall(_page(client, "/"))]
+
+
+def _come_back(client: Client, state: str) -> None:
+    """인증 서버가 돌려보낸 주소. 값은 주소에 남지 않는다."""
+    back = client.get("/", {"state": state}, headers=PAGE)
+    assert back.status_code == 303 and back["Location"] == "/"
+
+
+def test_first_screen_says_logged_out_once_when_the_auth_server_sent_us_back(
+    idp: FakeOidcIssuer, db: None
+) -> None:
+    with _returning_to(BACK):
+        client = _logged_in_through_the_auth_server(idp)
+        _come_back(client, _query(_log_out(client))["state"])
+        assert _said(client) == [LOGGED_OUT]
+    assert _said(client) == []
+
+
+@pytest.mark.parametrize("came_back_with", [None, "forged"])
+def test_first_screen_without_the_right_state_does_not_claim_the_auth_server(
+    idp: FakeOidcIssuer, db: None, came_back_with: str | None
+) -> None:
+    """인증 서버에서 끝내기 전에 주소창으로 왔거나, 남이 만든 주소."""
+    with _returning_to(BACK):
+        client = _logged_in_through_the_auth_server(idp)
+        state = _query(_log_out(client))["state"]
+        if came_back_with:
+            _come_back(client, came_back_with)
+        assert _said(client) == [APP_ONLY]
+        assert _said(client) == []  # 한 번만
+        _come_back(client, state)  # 늦게라도 확인 화면을 마치고 돌아오면
+        assert _said(client) == [LOGGED_OUT]
+
+
+def test_every_logout_has_its_own_state(idp: FakeOidcIssuer, db: None) -> None:
+    with _returning_to(BACK):
+        client = _logged_in_through_the_auth_server(idp)
+        first = _query(_log_out(client))["state"]
+        second = _query(client.post("/logout/")["Location"])["state"]
+        assert first != second
+        _come_back(client, first)  # 앞 값은 더는 맞지 않는다
+        assert LOGGED_OUT not in _said(client)
+
+
+def test_an_old_tab_after_logout_does_not_ask_to_log_in_again(
+    idp: FakeOidcIssuer, db: None
+) -> None:
+    """다른 탭에서 인증 서버까지 나간 뒤 — 옛 탭의 단추도 인증 서버에 묻고 온다."""
+    with _returning_to(BACK):
+        client = _logged_in_through_the_auth_server(idp)
+        _come_back(client, _query(_log_out(client))["state"])
+        assert _said(client) == [LOGGED_OUT]
+        sent = _query(client.post("/logout/")["Location"])
+        assert "id_token_hint" not in sent and sent["post_logout_redirect_uri"] == BACK
+        _come_back(client, sent["state"])
+        assert _said(client) == [LOGGED_OUT]
+
+
+def test_first_screen_does_not_claim_the_auth_server_was_logged_out(db: None) -> None:
+    client = seat("alpha").client
+    client.post("/logout/")
+    assert _said(client) == [APP_ONLY]
+
+
+def test_logout_on_a_tab_whose_app_session_ended_goes_to_the_auth_server(
+    idp: FakeOidcIssuer, db: None
+) -> None:
+    with _returning_to(BACK):
+        client = _logged_in_through_the_auth_server(idp)
+        Session.objects.all().delete()  # 앱 세션만 만료 — 인증 서버 쪽은 모른다
+        sent = _query(client.post("/logout/")["Location"])
+        assert "id_token_hint" not in sent
+        assert _said(client) == [f"{ENDED} {RETRY_HINT}"]  # 돌아오기 전에는 모른다
+        _come_back(client, sent["state"])
+        assert _said(client) == [LOGGED_OUT]
+
+
+@pytest.mark.parametrize("branch", ["not-configured", "discovery-fails"])
+def test_logout_on_an_ended_tab_with_nowhere_to_go_says_so(
+    idp: FakeOidcIssuer, db: None, branch: str
+) -> None:
+    with _returning_to(BACK) if branch != "not-configured" else nullcontext():
+        client = _logged_in_through_the_auth_server(idp)
+        Session.objects.all().delete()
+        clear_discovery_cache()
+        idp.tamper["network_down"] = branch == "discovery-fails"
+        assert client.post("/logout/")["Location"] == "/"
+        hint = f" {RETRY_HINT}" if branch != "not-configured" else ""
+        assert _said(client) == [ENDED + hint]
+
+
+def test_logout_with_a_stale_csrf_value_after_the_login_ended_says_so(db: None) -> None:
+    client = Client(enforce_csrf_checks=True)
+    client.post("/logout/", {"csrfmiddlewaretoken": "x" * 64}, headers=PAGE)
+    assert _said(client) == [ENDED]
+
+
+def test_a_stale_csrf_value_after_the_login_ended_goes_to_the_auth_server_too(
+    idp: FakeOidcIssuer, db: None
+) -> None:
+    client = Client(enforce_csrf_checks=True)
+    with _returning_to(BACK):
+        done = client.post("/logout/", {"csrfmiddlewaretoken": "x" * 64}, headers=PAGE)
+        sent = _query(done["Location"])
+    assert done.status_code == 303 and "id_token_hint" not in sent and sent["state"]
+
+
+def test_a_made_up_notice_cookie_shows_nothing(db: None) -> None:
+    client = Client()
+    client.cookies["ax_left"] = "<b>x</b>"
+    assert _said(client) == []
+
+
+def test_blocked_screen_shows_the_status_it_was_answered_with(db: None) -> None:
+    who = seat("alpha")
+    who.client.post("/logout/")
+    for response, status in (
+        (who.client.get(who.url(), headers=PAGE), 401),
+        (who.client.post(who.url(), {"text": PHONED}, headers=PAGE), 403),
+    ):
+        assert response.status_code == status
+        assert f'aria-hidden="true">{status}</span>' in response.content.decode()

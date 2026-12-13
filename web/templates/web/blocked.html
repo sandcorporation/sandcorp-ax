@@ -1,8 +1,8 @@
 {% extends "web/_state.html" %}
 {% block title %}{{ blocked.title }} · AX{% endblock %}
-{% block tone %}{% if code == "unauthenticated" or code == "identity_not_linked" %}neutral{% else %}danger{% endif %}{% endblock %}
+{% block tone %}{% if neutral %}neutral{% else %}danger{% endif %}{% endblock %}
 {% block role %}{% endblock %}
-{% block code %}{% if code == "unauthenticated" or code == "identity_not_linked" %}401{% else %}403{% endif %}{% endblock %}
+{% block code %}{{ status }}{% endblock %}
 {% block heading %}{{ blocked.title }}{% endblock %}
 {% block text %}<span data-blocked="{{ code }}">{{ blocked.reason }}</span>{% if unsaved %} 저장하지 않았습니다.{% endif %}{% endblock %}
 {% block acts %}<a class="sc-btn" href="{{ href }}">{{ blocked.action }}</a>{% if href != "/" %}<a class="sc-btn sc-btn--secondary" href="/">첫 화면으로</a>{% else %}<button type="button" class="sc-btn sc-btn--secondary" data-back hidden>이전 화면</button>{% endif %}{% endblock %}
