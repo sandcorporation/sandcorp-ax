@@ -279,9 +279,12 @@ def test_a_day_mentioned_about_a_call_already_made_is_not_the_delivery_day() -> 
     assert (draft.date_flag, draft.asks) == (P.DATE_GUESSED, [])
 
 
-def test_a_day_of_an_earlier_order_before_the_item_is_asked() -> None:
-    draft = P.parse(REF, "박말순 5일 전에 시킨거랑 같은걸로 상토 10포", today=TODAY)
-    assert (draft.delivery_date, [a.kind for a in draft.asks or []]) == ("", ["date"])
+@pytest.mark.parametrize(
+    "words", ["5일 전에 시킨거랑", "5일전에 주문한거랑", "3일 전에 시켰던거랑"]
+)
+def test_a_day_of_an_earlier_order_is_not_the_delivery_day(words: str) -> None:
+    draft = P.parse(REF, f"박말순 {words} 같은걸로 상토 10포", today=TODAY)
+    assert (draft.date_flag, draft.asks) == (P.DATE_GUESSED, [])
 
 
 @pytest.mark.parametrize(
