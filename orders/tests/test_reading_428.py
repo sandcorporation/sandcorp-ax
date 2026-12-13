@@ -363,3 +363,185 @@ def test_a_long_run_of_places_is_read_in_time(unit: str) -> None:
 def test_a_header_row_or_a_recipient_label_is_not_told_as_an_item(text: str) -> None:
     draft = _draft(text)
     assert not [w for w in draft.warnings if w.startswith(P.MAYBE_ITEM)]
+
+
+# ── 리뷰 A. 부서와 층·방은 한 곳이다. 부서끼리 둘일 때만 묻는다 ───────────────────────────
+@pytest.mark.parametrize(
+    "text",
+    [
+        "총무부 복사지 3박스 3층 회의실로 보내주세요",
+        "총무부\n복사지 3박스\n3층 회의실",
+        "총무과 홍길동\n복사지 3박스 3층 회의실",
+        "푸른상사 총무과\n복사지 3박스\n본관 2층",
+        "복사지 3박스 총무부로, 계산서는 경리부로",
+        "복사지 3박스 총무부 옆 회의실",
+        "복사지 3박스 총무부\n2층 회의실로 보내주세요",
+        "복사지 3박스 총무부, 창고",
+        "총무부 3층 복사지 3박스, 3층 회의실로 보내주세요",
+        "복사지 3박스 3층 총무부\n3층 회의실",
+    ],
+)
+def test_a_department_with_a_floor_or_room_is_one_place(text: str) -> None:
+    draft = _draft(text, OFFICE)
+    assert not draft.places_ask
+    assert [line.qty for line in draft.lines] == [3]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "복사지 3박스 총무부 2층, 영업부 3층",
+        "복사지 3박스 총무부, 영업부 창고",
+        "총무부 복사지 3박스, 영업부 3층 회의실",
+        "복사지 3박스 2층, 3층 회의실",
+        "영업팀 복사지 3박스 3층 회의실",
+    ],
+)
+def test_two_departments_or_two_rooms_are_still_asked(text: str) -> None:
+    assert _draft(text, OFFICE).places_ask
+
+
+# ── 리뷰 B. 맡길 곳 하나만 빼고 뒤의 진짜 곳은 센다 ──────────────────────────────────────
+@pytest.mark.parametrize(
+    "text",
+    [
+        "상토 10포 2층 부재시 경비실, 3층",
+        "상토 10포 2층 부재시 경비실\n3층 부재시 관리실",
+        "상토 10포 2층(부재시 경비실), 3층(부재시 관리실)",
+        "상토 10포 2층 부재시 경비실, 그리고 3층 사무실",
+    ],
+)
+def test_places_after_a_fallback_place_are_counted(text: str) -> None:
+    draft = _draft(text)
+    assert draft.places_ask and len(draft.places_ask.words) == 2
+
+
+# ── 리뷰 C. 다른 글 줄의 곳은 곱하지 않는다 ──────────────────────────────────────────────
+@pytest.mark.parametrize(
+    ("text", "totals"),
+    [
+        ("상토 10포, 고토 5포 2층, 3층\n퇴비 3포 4층", [20, 10, 3]),
+        ("2층, 3층 상토 10포, 고토 5포\n퇴비 3포", [20, 10, 3]),
+        ("상토 10포, 고토 5포 2층, 3층\n퇴비 3포", [20, 10, 3]),
+        # 곳을 적은 품목이 둘이면 곳 없는 품목의 수량을 비운다(0)
+        ("상토 10포 2층, 3층, 고토 5포 4층, 퇴비 3포", [20, 5, 0]),
+    ],
+)
+def test_places_of_one_row_do_not_multiply_another(text: str, totals: list[int]) -> None:
+    assert _each(text) == totals
+
+
+# ── 리뷰 D. 라벨·머리 줄은 품목이 아니다 ─────────────────────────────────────────────────
+@pytest.mark.parametrize(
+    "row",
+    [
+        "- 배송일: 내일",
+        "- 납품일/희망일/도착일: 내일",
+        "* 납기: 내일",
+        "- 배송지: 푸른시 푸른로 12",
+        "- 주문내역",
+        "납기: 내일",
+        "납품일 12/15",
+        "배송지: 푸른시 푸른로 12",
+        "발주서",
+        "방문수령",
+    ],
+)
+def test_a_label_row_neither_blocks_nor_is_told(row: str) -> None:
+    for text in (f"- 상토 10포\n{row}", f"{row}\n- 상토 10포"):
+        draft = _draft(text)
+        assert not _items(draft)
+        assert not _maybe(draft)
+
+
+@pytest.mark.parametrize("row", ["- 호미", "- 메모지", "- 택배박스", "- 발주서 주세요"])
+def test_a_bulleted_unknown_item_still_blocks(row: str) -> None:
+    assert _items(_draft(f"상토 10포\n{row}"))
+
+
+# ── 리뷰 E. 홀로 선 모르는 품목은 알리거나 막는다 ────────────────────────────────────────
+@pytest.mark.parametrize("row", ["장갑 필요", "장갑 부탁이요", "장갑 주문이요"])
+def test_a_bare_soft_ask_is_told(row: str) -> None:
+    draft = _draft(f"상토 10포\n{row}")
+    assert not _blocked(draft)
+    assert _maybe(draft) == ["품목일 수 있음: 장갑"]
+
+
+@pytest.mark.parametrize(
+    ("row", "name"),
+    [
+        ("아 장갑도 주세요", "장갑"),
+        ("장갑도 다 주세요", "장갑"),
+        ("장갑도 저번처럼 주세요", "장갑"),
+        ("할머니 장갑도 주세요", "장갑"),
+        ("사무실 커피도 주세요", "커피"),
+        ("양동이 주세요", "양동이"),
+        ("- 양동이", "양동이"),
+        ("장갑도요", "장갑"),
+        ("장갑 하나요", "장갑"),
+    ],
+)
+def test_a_lone_request_with_other_words_blocks(row: str, name: str) -> None:
+    draft = _draft(f"상토 10포\n{row}")
+    assert [n for n in _items(draft) if name in n]
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        "마당에 내려놔 주세요",
+        "내일도 보내주세요",
+        "영수증도 같이 주세요",
+        "전화도 주세요",
+        "세금계산서 필요",
+        "배송 부탁이요",
+    ],
+)
+def test_a_request_that_names_no_item_stays_silent(row: str) -> None:
+    draft = _draft(f"상토 10포\n{row}")
+    assert not _items(draft)
+    assert not _maybe(draft)
+
+
+# ── 리뷰 F. 붙여 쓴 품목 이름은 「걸로」에 쓸려 가지 않는다 ────────────────────────────────
+@pytest.mark.parametrize(
+    "said",
+    ["호미큰걸로", "장갑새걸로", "호미큰거로", "보내주셰요 장갑"],
+)
+def test_an_item_glued_to_an_aside_still_blocks(said: str) -> None:
+    assert _items(_draft(f"상토 10포 {said}"))
+
+
+@pytest.mark.parametrize(
+    "said",
+    ["새걸로", "큰걸로", "좋은걸로", "튼튼한거로", "저번걸로", "빨간걸로", "그걸로", "보내주셰요"],
+)
+def test_an_aside_alone_is_still_free(said: str) -> None:
+    assert not _items(_draft(f"상토 10포 {said}"))
+
+
+# ── 리뷰 G. 날을 바꾸지 않는 말이 붙은 날은 읽는다 ───────────────────────────────────────
+@pytest.mark.parametrize(
+    "said",
+    [
+        "내일와주세요",
+        "내일오세요",
+        "내일발송",
+        "내일발송 부탁드려요",
+        "내일방문",
+        "내일택배",
+        "내일택배로",
+        "내일바로",
+        "내일빨리",
+        "내일정도",
+    ],
+)
+def test_a_day_word_with_a_known_tail_keeps_its_day(said: str) -> None:
+    draft = _draft(f"상토 10포 {said}")
+    assert draft.delivery_date == "2026-12-13" and not draft.date_ask
+
+
+@pytest.mark.parametrize("said", ["내일상토", "내일박말순", "내일모래와주세요", "내일다음날에요"])
+def test_a_day_word_with_an_unknown_tail_is_asked(said: str) -> None:
+    draft = _draft(f"상토 10포 {said}")
+    assert draft.date_ask and not draft.delivery_date
