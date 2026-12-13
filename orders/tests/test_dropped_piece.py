@@ -33,13 +33,17 @@ def test_a_dropped_item_is_named_once_after_a_blocked_confirm_and_reopen() -> No
     assert blocked.status_code == 400
     card = blocked.content.decode()
     note = re.findall(r'name="note" class="sc-input" value="([^"]*)"', card)[0]
-    assert note.count(MOVED) == 1 and note.endswith(MOVED)
+    # 막힌 화면은 뺀 줄을 비고 칸 밖에 보인다 — 빼기를 풀면 같이 사라진다(#432)
+    assert MOVED not in note and card.count(MOVED) == 1
 
     # 저장(「줄 더하기」) 뒤 다시 연 화면 — 더한 빈 줄을 빼고 확인해도 뺀 품목은 한 번만 적힌다
     assert who.client.post(url, data | {"drop-1": "1", "action": "add_line"}).status_code == 303
-    assert f'value="{note}"' in who.client.get(who.url()).content.decode()
     with with_tenant(who.tenant):
         message.refresh_from_db()
+    note = message.draft["note"]
+    assert note.count(MOVED) == 1 and note.endswith(MOVED)
+    assert f'value="{note}"' in who.client.get(who.url()).content.decode()
+    with with_tenant(who.tenant):
         saved = dict(flows.of(message).confirm_form(message).lists())
     with use_clock(FixedClock(T0 + timedelta(seconds=40))):
         assert who.client.post(url, saved | {"drop-1": "1"}).status_code == 303

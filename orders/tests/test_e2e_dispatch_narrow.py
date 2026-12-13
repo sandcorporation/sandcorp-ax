@@ -37,6 +37,30 @@ def test_same_names_fit_the_narrow_board(
     below, label = phone.bounding_box(), name.bounding_box()
     assert below and label and below["y"] >= label["y"] + label["height"]
 
+    page.set_viewport_size({"width": 720, "height": 844})  # 390 의 좁힘이 번지지 않는다(#432)
+    column = page.get_by_role("columnheader", name="품목 · 수량").bounding_box()
+    assert column and column["width"] > 200
+
     page.set_viewport_size({"width": 1280, "height": 844})  # 넓은 화면은 한 줄
     wide, label = phone.bounding_box(), name.bounding_box()
     assert wide and label and abs(wide["y"] - label["y"]) < label["height"]
+
+
+@pytest.mark.parametrize("item", ["점적 4롤", "석회고토 3포"])
+def test_the_unwritten_badge_reads_across(
+    page: Page, live_server: LiveServer, transactional_db: None, item: str
+) -> None:
+    who = seat("alpha")
+    _load(who)
+    for code in ("C011", "C012"):
+        m = _paste(who, HEAD + f"[김영수] [오전 9:{code[-2:]}] {item}")[-1]
+        data = _card(who, m) | {"customer": code, "delivery_date": "2026-04-15"}
+        assert _press(who, m, data, "confirm").status_code == 303
+    page.set_viewport_size({"width": 390, "height": 844})
+    _open(page, live_server, who, m)
+    page.goto(who.url("dispatch/?day=2026-04-15"))
+
+    badge = page.get_by_text("엑셀에 아직 안 씀").first.bounding_box()
+    assert badge and badge["height"] < 60  # 낱말 단위로만 꺾인다(세 줄 이하)
+    table, box = page.get_by_role("table").evaluate(WIDTHS)
+    assert table <= box

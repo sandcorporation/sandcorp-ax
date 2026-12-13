@@ -10,6 +10,32 @@ document.addEventListener("keydown", (event) => {
 
 // 동작 뒤 초점은 web/base.html 끝의 인라인 스크립트가 옮긴다 — 이 파일은 늦게 올 수 있다(이슈 202).
 
+// 주문 카드 폼에는 옆 거래처 패널에서 고른 곳을 `panel-` 이름으로 함께 보낸다 — 「확인」이 비우지 않게(이슈 432)
+document.addEventListener("formdata", (event) => {
+  const form = event.target;
+  if (!(form instanceof HTMLFormElement) || !form.classList.contains("ax-draft")) return;
+  const panel = form.parentElement.querySelector(":scope > form.ax-cust");
+  if (!panel) return;
+  for (const name of ["candidate", "other", "same_code"]) {
+    // 후보가 하나뿐인 숨은 칸은 사람이 고른 것이 아니다
+    const value = panel.querySelector(`[name="${name}"]:checked, select[name="${name}"]`)?.value;
+    if (value) event.formData.append(`panel-${name}`, value);
+  }
+});
+
+// 패널의 두 고르기는 마지막에 고른 쪽이 선다 — 둘이 함께 남으면 확인이 막힌 채 풀 길이 없다(이슈 432)
+document.addEventListener("change", (event) => {
+  const input = event.target;
+  const panel = input.closest?.("form.ax-cust");
+  if (!panel) return;
+  if (input.name === "candidate" && input.checked) {
+    const other = panel.querySelector('select[name="other"]');
+    if (other) other.value = "";
+  } else if (input.name === "other" && input.value) {
+    for (const radio of panel.querySelectorAll('input[type="radio"][name="candidate"]')) radio.checked = false;
+  }
+});
+
 // 거래처 단추는 옆의 주문 칸 값도 함께 보낸다 — 고친 것이 되돌아가지 않게(이슈 378)
 document.addEventListener("formdata", (event) => {
   const form = event.target;
@@ -77,6 +103,22 @@ document.addEventListener("change", (event) => {
   const price = [...select.options].find((o) => o.value === select.value && o.dataset.price)?.dataset.price;
   out.textContent = price || "없음";
   out.parentElement.className = price ? "ax-muted" : "sc-tone-warning";
+});
+
+// 빈 단위 칸은 고른 품목의 단위로 채운다. 읽었거나 직원이 적은 단위는 덮지 않는다 — 「4롤」이 「4포」가 된다(이슈 432).
+document.addEventListener("change", (event) => {
+  const select = event.target;
+  if (!(select instanceof HTMLSelectElement) || !select.name.startsWith("code-")) return;
+  const unit = select.form?.elements.namedItem(select.name.replace("code-", "unit-"));
+  if (!unit) return;
+  const own = [...select.options].find((o) => o.value === select.value && o.dataset.unit)?.dataset.unit ?? "";
+  // 되살리기(이슈 422)가 다시 넣은 값이 그 품목의 단위면 채운 값으로 본다 — 품목을 또 바꾸면 따라간다
+  if (!event.isTrusted && unit.value === own && unit.value !== unit.defaultValue) unit.dataset.auto = own;
+  if (unit.value && unit.value !== unit.dataset.auto) return;
+  unit.value = unit.dataset.auto = own;
+});
+document.addEventListener("input", (event) => {
+  if (event.target.name?.startsWith("unit-")) delete event.target.dataset.auto;
 });
 
 // 거래처를 고르면 「기존 주문」 후보를 그 거래처의 것으로 바로 바꾼다(고르기 전엔 거래처 후보들).
@@ -650,4 +692,20 @@ window.addEventListener("pageshow", () => {
     store((s) => s.removeItem(key));
   });
   document.addEventListener("DOMContentLoaded", "unsaved" in box.dataset ? save : restore);
+})();
+
+// 붙박이 단추 줄은 초안 폼 위로 못 올라간다 — 폼 머리가 화면 끝에 걸치면 품목 칸 앞·아래 탭 뒤에 박힌다.
+// 머리가 줄 높이만큼 올라오기 전에는 제자리(폼 끝)에 둔다. 두 자리 모두 같은 칸을 차지해 화면은 밀리지 않는다(이슈 432).
+(() => {
+  const bar = document.querySelector(".ax-detail form.ax-draft > .ax-actions");
+  if (!bar) return;
+  const place = () => {
+    const tabs = document.querySelector(".ax-tabs");
+    const floor = tabs?.offsetHeight ? tabs.getBoundingClientRect().top : innerHeight;
+    bar.classList.toggle("ax-actions--flow", bar.parentElement.getBoundingClientRect().top + bar.offsetHeight > floor);
+  };
+  addEventListener("scroll", place, { capture: true, passive: true });
+  addEventListener("resize", place);
+  new ResizeObserver(place).observe(document.body);
+  place();
 })();

@@ -272,6 +272,9 @@ class Flow:
     def on_ready(self, message: Message) -> None:
         """받은 건이 AI 후보 채움까지 끝났다(카드에 넣기 전). 부른 쪽 트랜잭션에서 돈다."""
 
+    def on_confirm(self, message: Message, by: AbstractBaseUser) -> None:
+        """건을 확인했다(건 상태·초안을 저장한 뒤). 부른 쪽 트랜잭션에서 돈다."""
+
     def on_skip(self, message: Message, by: AbstractBaseUser) -> None:
         """건을 버렸다(건너뛰기·흐름이 버림). 부른 쪽 트랜잭션에서 돈다."""
 

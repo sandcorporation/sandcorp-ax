@@ -61,6 +61,9 @@ def edits(post: QueryDict) -> services.Edits:
     count = min(int(post.get("lines", "0") or 0), MAX_LINES)
     # 폼의 i 번째 줄이 저장한 초안의 몇 번째 줄인가 — 막힌 화면은 뺀 줄 없이 다시 그려 어긋난다
     at = [int(v) if (v := str(post.get(f"at-{i}", ""))).isdecimal() else i for i in range(count)]
+    # 막힌 화면은 뺀 줄을 그리지 않고 저장한 줄 번호만 `gone` 으로 보낸다
+    gone = {int(v) for v in post.getlist("gone") if v.isdecimal()}
+    gone |= {at[i] for i in range(count) if post.get(f"drop-{i}")}
     return services.Edits(
         kind=kind if kind in parser.KIND_LABEL else "other",  # type: ignore[arg-type]
         customer=post.get("customer_other") or post.get("customer") or None,
@@ -79,8 +82,8 @@ def edits(post: QueryDict) -> services.Edits:
         note=str(post.get("note", "")).strip(),
         selected_links=post.getlist("link"),
         dup_ok={at[i]: post.getlist(f"dup-{i}") for i in range(count)},
-        lines_posted=count > 0,
-        dropped=tuple(at[i] for i in range(count) if post.get(f"drop-{i}")),
+        lines_posted=count > 0 or bool(gone),  # 다 빼고 막힌 화면은 `gone` 만 보낸다
+        dropped=tuple(sorted(gone - {at[i] for i in range(count) if not post.get(f"drop-{i}")})),
         answers={
             k.removeprefix("ask-"): str(post[k])
             for k in post
@@ -106,6 +109,30 @@ def card_edits(message: Message, post: QueryDict) -> services.Edits:
         return change
     shown = {x["id"] for x in message.draft.get("links", [])}  # 옛 거래처의 주문은 잇지 않는다
     return replace(change, selected_links=[x for x in change.selected_links if x in shown])
+
+
+def panel_picks(post: QueryDict) -> dict[str, str]:
+    """거래처 패널에서 고른 곳(ax.js 가 「확인」에 `panel-` 을 붙여 보낸다, #432)."""
+    names = ("candidate", "other", "same_code")
+    return {k: v for k in names if (v := str(post.get(f"panel-{k}", "")))}
+
+
+def with_pick(change: services.Edits, post: QueryDict) -> tuple[services.Edits, str]:
+    """패널에서 고른 거래처를 이 건의 거래처로 얹는다. 카드·패널의 고른 곳이 다르거나 장부에
+    없으면 얹지 않고 까닭을 돌려준다. 묶인 다른 건과 제안은 건드리지 않는다."""
+    picked = set(panel_picks(post).values())
+    if not picked:
+        return change, ""
+    if change.customer:
+        picked.add(change.customer)
+    ref = reference.current()
+    if len(picked) > 1:
+        names = " / ".join(parser.customer_label(ref, ref.customer(c)) or c for c in sorted(picked))
+        return change, f"거래처가 서로 다름: {names}"
+    (code,) = picked
+    if not ref.customer(code):
+        return change, f"장부에 없는 거래처: {code}"
+    return replace(change, customer=code), ""
 
 
 def _md(ymd: str) -> str:
@@ -336,6 +363,8 @@ class OrderFlow(flows.Flow):
             if panel := panels.get(message.pk):
                 card.extra["customer"] = panel
                 card.extra["panel"] = "orders/_customer.html"
+                # 막힌 화면은 방금 낸 고름(`failed_card`)이 먼저다
+                card.extra.setdefault("picks", panel.held(message.draft.get("picks") or {}))
             card.extra["line_miss"] = {
                 i: {f.split(".", 1)[1] for f in card.missing if f.startswith(f"line{i}.")}
                 for i in range(len(draft.lines))
@@ -361,10 +390,13 @@ class OrderFlow(flows.Flow):
         return out
 
     def failed_card(self, message: Message, post: QueryDict, error: flows.Missing) -> flows.Card:
-        change = card_edits(message, post)
+        change, why = with_pick(card_edits(message, post), post)
         draft = services.current_draft(message)
         saved = len(draft.lines)
         draft = services.apply_edits(draft, change)
+        # 「뺀 줄」은 비고 칸에 넣지 않는다 — 빼기를 풀면 같이 사라져야 한다(#432)
+        gone_note = draft.note.removeprefix(change.note).lstrip(" /")
+        draft.note = change.note
         card = flows.Card(
             message,
             draft,
@@ -372,6 +404,7 @@ class OrderFlow(flows.Flow):
             dups=[m["msg"] for m in error.missing if m["field"].endswith(".dup")],
             missing={m["field"] for m in error.missing},
         )
+        card.extra.update(why=why, picks=panel_picks(post), gone_note=gone_note)
         if change.lines_posted:
             card.extra["at"] = {i: line.at for i, line in enumerate(change.lines)}
             # 이 화면에 없는 저장한 초안 줄(뺀 줄) — 고치던 값이 줄 번호를 잃지 않게 한다(ax.js)
@@ -379,10 +412,11 @@ class OrderFlow(flows.Flow):
         return card
 
     def confirm(self, message: Message, post: QueryDict, by: AbstractBaseUser) -> flows.Confirmed:
+        change, why = with_pick(card_edits(message, post), post)
+        if why:
+            raise flows.Missing([{"field": "customer", "msg": "거래처"}])
         try:
-            return services.confirm(
-                message, card_edits(message, post), by, pending=_pending(message)
-            )
+            return services.confirm(message, change, by, pending=_pending(message))
         except parser.MissingFields as e:
             raise flows.Missing([{"field": m["field"], "msg": m["msg"]} for m in e.missing]) from e
 
@@ -427,6 +461,10 @@ class OrderFlow(flows.Flow):
                 for w in draft.warnings
                 if w.startswith(parser.MAYBE_ITEM)
             ]
+        panel = customers.panels([message.pk]).get(message.pk)
+        picked = panel and panel.held(message.draft.get("picks") or {})
+        if picked and not any(m["field"] == "customer" for m in miss):
+            miss.append({"field": "customer", "msg": "고른 거래처 확인 전"})
         return miss
 
     def headline(self, message: Message) -> str:
@@ -458,7 +496,10 @@ class OrderFlow(flows.Flow):
                 message.ai["lines"] = moved
             else:
                 message.ai.pop("lines")
+        # 패널에서 고르던 곳은 건의 거래처로 삼지 않고 다시 그릴 값으로만 둔다(#432)
         message.draft = parser.draft_to_dict(draft)
+        if picks := panel_picks(post):
+            message.draft["picks"] = picks
         flows.save_draft(message, ["ai"])
         return True
 
@@ -484,6 +525,9 @@ class OrderFlow(flows.Flow):
 
     def on_ready(self, message: Message) -> None:
         customers.consider(message)
+
+    def on_confirm(self, message: Message, by: AbstractBaseUser) -> None:
+        customers.confirmed(message, by)
 
     def on_skip(self, message: Message, by: AbstractBaseUser) -> None:
         customers.skipped(message, by)
