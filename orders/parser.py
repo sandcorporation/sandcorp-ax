@@ -853,6 +853,11 @@ _DAY = {"일": 0, "월": 1, "화": 2, "수": 3, "목": 4, "금": 5, "토": 6}
 
 
 def extract_note(text: str) -> str:
+    return ", ".join(h[0] for h in _note_hits(text))
+
+
+def _note_hits(text: str) -> list[tuple[str, int, int]]:
+    """`extract_note` 가 뽑는 때·곳 말과 그 자리."""
     hits: list[tuple[str, int, int]] = []
     for regex in _NOTES:
         for m in regex.finditer(text):
@@ -860,7 +865,7 @@ def extract_note(text: str) -> str:
             if s and not any(start <= m.start() < end for _, start, end in hits):
                 hits.append((s, m.start(), m.end()))
     hits.sort(key=lambda h: h[1])
-    return ", ".join(h[0] for h in hits)
+    return hits
 
 
 # 인사·맺음말·서명(#367). 한 줄이 이름과 아래 말·기호로만 되면 비고에 옮기지 않는다.
@@ -927,17 +932,32 @@ def _party_names(ref: Reference, sender: str, text: str, code: str | None) -> li
     return names + ([buyer.name, buyer.base, buyer.contact] if buyer else [])
 
 
-def order_note(ref: Reference, text: str, names: Sequence[str], phones: set[str]) -> str:
-    """비고 초깃값. 품목 줄에서는 때·곳 말만 뽑고, 품목 없는 줄의 부탁은 통째로 옮긴다(#365)."""
+def order_note(
+    ref: Reference,
+    text: str,
+    names: Sequence[str],
+    phones: set[str],
+    lines: Sequence[Line] = (),
+) -> str:
+    """비고 초깃값. 품목 줄에서는 때·곳 말을 뽑고 어느 칸에도 못 들어간 글을 덧붙인다(#335).
+    품목 없는 줄의 부탁은 통째로 옮긴다(#365)."""
     used: list[str] = []
     asked: list[str] = []
+    rest: list[str] = []
     for line in (raw.strip() for raw in RE_PHOTO.sub("", text).split("\n")):
         # 흐린 말(「비닐」)만 걸린 줄은 부탁일 수 있어 품목 줄로 치지 않는다
-        if find_qtys(line, ref) or find_aliases(ref, line):
+        known = find_aliases(ref, line)
+        if find_qtys(line, ref) or known:
             used.append(line)
+            covering = [x for x in lines if x.raw and x.raw in line]
+            if known or any(x.code for x in covering):
+                rest.append(_unplaced(ref, line, names, phones, covering))
+            # 아는 품목이 없는 줄은 빈 품목 줄로 막혀 보인다. 줄도 안 생겼으면 통째로 남긴다
+            elif lines and not covering and not _small_talk(line, names, phones):
+                asked.append(line)
         elif not _small_talk(line, names, phones):
             asked.append(line)
-    return " / ".join(filter(None, [extract_note("\n".join(used)), *asked]))
+    return " / ".join(filter(None, [extract_note("\n".join(used)), *rest, *asked]))
 
 
 def keep_dropped(draft: Draft, dropped: Sequence[Line]) -> None:
@@ -1698,6 +1718,80 @@ def _starts_item(ref: Reference, text: str) -> bool:
     return _names_item(ref, " ".join(words))
 
 
+# 칸에 담긴 말에 붙는 조사·말끝과 부탁·인사 — 이것뿐인 토막은 잃을 것이 없다
+_FILLER = re.compile(
+    rf"(?>{_ORDERING.pattern}|(?:감사|부탁드리)(?:하)?겠습니다|{'|'.join(_SMALL_TALK)}|"
+    r"이랑|랑|하고|으로|로|씩|만|요|이요|은|는|이|가|을|를|도|과|와|에|의|정도|쯤|짜리|더|추가|또|및|"
+    r"그리고|[^0-9A-Za-z가-힣])*+"
+)
+
+
+def _spans_of(ref: Reference, text: str, names: Sequence[str], phones: set[str]) -> list[slice]:
+    """`text` 에서 거래처·품목·수량·때·곳 칸에 담긴 자리."""
+    places = _place_spans(ref, text)
+    taken = [
+        slice(q.index, q.end)
+        for q in find_qtys(text, ref)
+        if not any(lo <= q.index < hi for lo, hi in places)
+    ]
+    named = []
+    for word in sorted({a.word for a in ref.aliases if a.word}, key=len, reverse=True):
+        spaced = r"\s*".join(map(re.escape, word))
+        named += [m.span() for m in re.finditer(spaced, text, re.IGNORECASE)]
+    named += [m.span() for v in ref.vague for m in v.regex.finditer(text)]
+    # 품목 말에 붙은 글자는 그 낱말이다(「석회고토」「복합비료」). 띄어 적은 꾸밈말은 남는다
+    for lo, hi in named:
+        before = re.search(r"[^\W\d_]*\Z", text[:lo])
+        after = re.match(r"[^\W\d_]*", text[hi:])
+        taken.append(slice(before.start() if before else lo, hi + (after.end() if after else 0)))
+    for name in filter(None, names):
+        taken += [slice(*m.span()) for m in re.finditer(re.escape(name), text)]
+    # 거래처 장부에 있는 번호만 서명이다. 그 밖의 번호는 받는 사람 것일 수 있다(#374)
+    taken += [
+        slice(*m.span()) for m in _CONTACT.finditer(text) if m["phone"] and _phones(m[0]) <= phones
+    ]
+    taken += [slice(start, end) for _, start, end in _note_hits(text)]
+    return taken
+
+
+def _unplaced(
+    ref: Reference,
+    text: str,
+    names: Sequence[str],
+    phones: set[str],
+    lines: Sequence[Line],
+) -> str:
+    """품목 줄에서 어느 칸에도 못 들어간 글. 빈 품목 줄의 이름은 그 줄에 담긴 것이다."""
+    masked = _unmark(text)
+    taken = _spans_of(ref, masked, names, phones)
+    # 고른 품목의 이름·규격 낱말과, 빈 품목 줄에 담긴 낱말
+    words: set[str] = set()
+    for line in lines:
+        if product := ref.product(line.code):
+            words.update(product.name.split(), product.spec.split())
+        else:
+            words.update(line.item.split())
+    for word in words:
+        spaced = rf"(?<![^\s,.]){re.escape(word)}(?![^\s,.\d])"
+        taken += [slice(*m.span()) for m in re.finditer(spaced, masked)]
+    gone = bytearray(len(masked))
+    for part in taken:
+        gone[part] = b"\1" * len(gone[part])
+    kept = []
+    for m in re.finditer(
+        r"[^\0]+", "".join("\0" if g else c for c, g in zip(masked, gone, strict=True))
+    ):
+        chunk = m[0]
+        # 앞 칸에 붙은 조사(「상토는」의 「는」)는 그 낱말의 것이다
+        head = re.match(r"\S*", chunk)
+        if m.start() and head and _FILLER.fullmatch(head[0]):
+            chunk = chunk[head.end() :]
+        chunk = chunk.strip(" \t,./;·~!?^()[]{}:-")
+        if chunk and not _FILLER.fullmatch(chunk):
+            kept.append(" ".join(chunk.split()))
+    return " ".join(kept)
+
+
 def _unnamed(ref: Reference, text: str) -> str:
     """수량 없이 남은 모르는 품목 이름. 넷 이상이면 나열이 아니라 말이다."""
     words, mixed = _leftover(ref, text)
@@ -2059,7 +2153,8 @@ def parse(
         draft.delivery_date, draft.date_flag = got.date, got.date_flag
         names = _party_names(ref, who, body_text, draft.customer.code)
         buyer = ref.customer(draft.customer.code)
-        draft.note = order_note(ref, body_text, names, _phones(buyer.phone) if buyer else set())
+        phones = _phones(buyer.phone) if buyer else set()
+        draft.note = order_note(ref, body_text, names, phones, draft.lines)
     elif kind == "change":
         q = qtys[-1] if qtys else None
         if mentioned:
