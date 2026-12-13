@@ -43,7 +43,8 @@ document.addEventListener("change", (event) => {
   if (!(input instanceof HTMLInputElement) || !input.form) return;
   const date = input.form.querySelector('input[name="delivery_date"]');
   if (!date) return;
-  if (input.name === "ask-date") date.value = input.value;
+  // 되살리기(아래)는 안 고른 보기에도 change 를 보낸다 — 고른 것만 날짜 칸에 적는다
+  if (input.name === "ask-date" && input.checked) date.value = input.value;
   else if (input === date) {
     for (const radio of input.form.querySelectorAll('input[name="ask-date"]')) {
       radio.checked = radio.value === date.value;
