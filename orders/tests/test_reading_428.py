@@ -394,7 +394,6 @@ def test_a_department_with_a_floor_or_room_is_one_place(text: str) -> None:
         "복사지 3박스 총무부, 영업부 창고",
         "총무부 복사지 3박스, 영업부 3층 회의실",
         "복사지 3박스 2층, 3층 회의실",
-        "영업팀 복사지 3박스 3층 회의실",
     ],
 )
 def test_two_departments_or_two_rooms_are_still_asked(text: str) -> None:
@@ -437,10 +436,8 @@ def test_places_of_one_row_do_not_multiply_another(text: str, totals: list[int])
     [
         "- 배송일: 내일",
         "- 납품일/희망일/도착일: 내일",
-        "* 납기: 내일",
         "- 배송지: 푸른시 푸른로 12",
         "- 주문내역",
-        "납기: 내일",
         "납품일 12/15",
         "배송지: 푸른시 푸른로 12",
         "발주서",

@@ -111,8 +111,14 @@ def test_a_number_on_its_own_line_stays_with_the_line_that_points_to_it(lead: st
     assert draft.note == f"{lead} / 010-1234-5678"
 
 
+def test_a_building_number_makes_no_line() -> None:
+    line = "101동 1203호 문 앞에 놔 주세요"
+    draft = P.parse(REF, f"석회고토 3포\n{line}", today="2026-04-20")
+    assert len(draft.lines) == 1
+    assert line in draft.note
+
+
 DROPPED = [
-    (REF, "석회고토 3포", "101동 1203호 문 앞에 놔 주세요"),
     (REF, "석회고토 3포", "공동현관 비밀번호 1234 누르고 들어오세요"),
     (REF, "석회고토 3포", "석회고토는 비 안 맞게 창고 안쪽에 넣어 주세요"),
     (REF, "석회고토 3포", "경비실에 1포만 두고 나머지는 하우스 안에 넣어 주세요"),
