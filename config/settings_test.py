@@ -2,6 +2,7 @@
 
 import os
 
+from config import env
 from config.settings import *
 
 DEBUG = False
@@ -81,6 +82,12 @@ SANDCORP_KIT = {
 
 # 시험의 live_server 가 문자열 값을 요구한다.
 STATIC_URL = "/static/"
+
+# 변수 없이 친 pytest 도 `make db` 의 DB 에 붙는다(Makefile 과 같은 값). 환경 변수가 이긴다.
+globals()["DATABASES"]["default"].update(
+    PORT=env.text("DB_PORT") or os.environ.get("DEV_DB_PORT") or "45432",
+    PASSWORD=env.text("DB_PASSWORD", "local-only"),
+)
 
 # CI 가 마이그레이션 적용본을 되살려 둔 템플릿 DB 이름. 있으면 시험 DB 를 그것에서 복제한다.
 if template := os.environ.get("TEST_DB_TEMPLATE"):

@@ -12,7 +12,7 @@ import resource
 import time
 from collections.abc import Generator
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from django.db import connections
@@ -20,6 +20,8 @@ from django.test import TransactionTestCase
 from playwright.sync_api import Browser, BrowserContext, Page, Route, sync_playwright
 from pytest_django import DjangoDbBlocker
 from pytest_django.live_server_helper import LiveServer
+
+from config.test_db_template import existing_template
 
 if TYPE_CHECKING:
     from accounts.testing import Seat
@@ -116,6 +118,19 @@ def _forget_security_log(django_db_blocker: DjangoDbBlocker) -> None:
     with django_db_blocker.unblock():
         forget_committed_security_log()
     _security_writes_seen = separate_writes()
+
+
+@pytest.fixture(scope="session")
+def django_db_modify_db_settings(django_db_modify_db_settings_parallel_suffix: None) -> None:
+    """`make db` 가 만든 템플릿이 있으면 시험 DB 를 복제한다. CI 는 `TEST_DB_TEMPLATE` 로 준다.
+    시험 DB 를 만들기 직전에만 불려, DB 를 안 쓰는 시험은 DB 에 붙지 않는다."""
+    from django.conf import settings
+
+    if os.environ.get("TEST_DB_TEMPLATE") or os.environ.get("CI"):
+        return
+    database = cast("dict[str, Any]", settings.DATABASES["default"])
+    if template := existing_template(database):
+        database.setdefault("TEST", {})["TEMPLATE"] = template
 
 
 # ── transactional 시험의 뒤처리: 쓴 표만 비운다 ─────────────────────────────────────────────
