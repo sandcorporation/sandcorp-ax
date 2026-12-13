@@ -329,3 +329,87 @@ def test_a_two_day_word_leaves_no_day_in_the_note(said: str) -> None:
     draft = _draft(f"상토 10포 {said}")
     assert not [word for word in ("내일", "낼", "모래") if word in draft.note]
     assert said in draft.original
+
+
+# ── 3. 곳 ────────────────────────────────────────────────────────────────────────────────
+@pytest.mark.parametrize(
+    ("text", "count"),
+    [
+        ("상토 10포 2층 부재중이면 관리실이나 경비실", 1),
+        ("상토 10포 2층 부재시 경비실 또는 관리실", 1),
+        ("상토 10포 3층, 없으면 경비실", 1),
+        ("상토 10포 3층. 안 계시면 옆 매장이나 경비실", 1),
+        ("상토 10포 2층 전화 안받으면 경비실", 1),
+        ("상토 10포 2층 전화 안 받으면 관리실", 1),
+        ("상토 10포\n- 납품장소: 본관 1층", 1),
+        ("상토 10포\n배송 장소 : 본관 1층", 1),
+        ("상토 10포\n- 도착지: 별관 2층", 1),
+        # 진짜 둘째 곳은 계속 센다
+        ("상토 10포 2층이랑 3층 경비실", 2),
+        ("상토 10포 2층 사무실, 3층 관리실", 2),
+        ("상토 10포 2층, 3층 부재시 경비실", 2),
+        ("상토 10포\n- 납품장소: 본관 1층, 별관 2층", 2),
+    ],
+)
+def test_places_are_counted_as_written(text: str, count: int) -> None:
+    assert len(P.places(AGRI, text)) == count
+
+
+def test_a_place_to_leave_it_is_not_counted() -> None:
+    assert len(P.places(AGRI, "상토 10포 전화 안받으면 경비실")) <= 1
+
+
+@pytest.mark.parametrize(
+    ("text", "count"),
+    [
+        ("영업팀 복사지 3박스 3층 회의실", 1),
+        ("영업팀 창고 복사지 3박스", 1),
+        ("복사지 3박스 영업팀 창고", 1),
+        ("영업팀 복사지 3박스 창고", 1),
+        ("영업팀, 창고 복사지 3박스", 2),
+        ("생산팀, 영업팀 복사지 3박스", 2),
+        ("복사지 3박스 영업팀이랑 회의실", 2),
+    ],
+)
+def test_a_team_before_its_room_is_one_place(text: str, count: int) -> None:
+    assert len(P.places(OFFICE, text)) == count
+
+
+# ── 5. 줄마다 다른 곳, 뺀 줄 ─────────────────────────────────────────────────────────────
+def _notes(text: str) -> list[str]:
+    draft = _draft(text)
+    for ask in draft.asks or ():
+        ask.answer = ask.options[0]
+    return [row.note for row in P.confirm(AGRI, draft, P.State(ledger=[])).added]
+
+
+@pytest.mark.parametrize(
+    ("text", "wheres"),
+    [
+        ("2층, 3층 상토 10포, 4층 고토 5포", ["2층·3층", "4층"]),
+        ("2층 상토 10포, 4층 고토 5포", ["2층", "4층"]),
+        ("상토 10포 2층\n고토 5포 3층", ["2층", "3층"]),
+    ],
+)
+def test_each_row_says_where_it_goes(text: str, wheres: list[str]) -> None:
+    notes = _notes(text)
+    assert [note.split("곳: ")[-1] for note in notes] == wheres
+
+
+@pytest.mark.parametrize("text", ["2층 상토 10포, 고토 5포", "상토 10포 2층\n고토 5포 2층"])
+def test_one_shared_place_is_not_repeated(text: str) -> None:
+    assert not [note for note in _notes(text) if "곳: " in note]
+
+
+def _without(text: str, code: str) -> str:
+    draft = _draft(text)
+    dropped = [line for line in draft.lines if line.code == code]
+    draft.lines = [line for line in draft.lines if line.code != code]
+    P.keep_dropped(draft, dropped, AGRI)
+    return draft.note
+
+
+def test_words_between_a_dropped_and_a_kept_item_stand_apart() -> None:
+    note = _without("상토 10포 편옥자네 고토 3포", "S1")
+    assert note.endswith("뺀 줄: 상토 10포 / 편옥자네")
+    assert "고토" not in note

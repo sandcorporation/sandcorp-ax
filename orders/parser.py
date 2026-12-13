@@ -200,6 +200,7 @@ class Line:
     from_qty: str = ""
     dup_ok: list[str] = field(default_factory=list)
     places: int = 1  # 「곳마다」를 고르면 곱할 곳 수 — 이 줄 원문에 적힌 곳만. 손으로 더한 줄은 1
+    where: str = ""  # 줄마다 곳이 다를 때 이 줄의 곳 — 확인하면 그 주문 줄의 비고에 붙는다
 
 
 @dataclass
@@ -1446,6 +1447,13 @@ def _without_kept(ref: Reference | None, draft: Draft, dropped: Line) -> str:
     rest = list(filter(None, left))
     # 남은 글을 이어 붙이지 않는다 — 원문 한 덩이일 때만 뺀 품목의 글로 본다
     if len(rest) == 1 and dropped.item and dropped.item in rest[0]:
+        # 뺀 품목과 남는 품목 사이에 띄어 쓴 말(「편옥자네」)은 누구 것인지 몰라 따로 적는다
+        if rest[0] == left[0]:
+            for q in find_qtys(rest[0], ref):
+                tail = rest[0][q.end :]
+                said = (q.value, q.unit) == (dropped.qty_raw, dropped.unit_raw)
+                if said and tail[:1].isspace() and not _FILLER.fullmatch(tail.strip()):
+                    return f"{rest[0][: q.end]} / {tail.strip()}"
         return rest[0]
     return raw
 
@@ -2723,12 +2731,17 @@ _AFFILIATION = re.compile(
 )
 # 부서 바로 뒤의 곳(「총무부 창고」「영업부 앞 창고」)은 그 부서의 곳 하나
 _DEPT_WORD = re.compile(rf"[가-힣]*{_DEPT}")
+# 곳 앞에 적은 부서·팀(「영업팀 창고」)은 그 곳과 하나다
+_UNIT_LEAD = re.compile(rf"[가-힣]*{_DEPT}|(?!스팀)[가-힣]+팀")
 # 못 받을 때 맡길 곳(「부재시 경비실」)은 둘째 곳이 아니다(#428)
 _FALLBACK = re.compile(
     r"(?:부재(?:\s?(?:시|중))?(?:에는|에|엔|이면|면|일\s?(?:때|경우)(?:에는|엔|는)?)?"
-    r"|(?:(?:아무도|사람이?)\s?없|(?:안\s?계시|못\s?받))(?:으면|면|을\s?(?:때|시|경우)(?:에는|엔|는)?))"
+    r"|(?:(?:(?:아무도|사람이?)\s?|(?<=[,.]\s)|(?<=[,.]))없|안\s?계시|[못안]\s?받)"
+    r"(?:으면|면|을\s?(?:때|시|경우)(?:에는|엔|는)?))"
     r"[\s,:→]*\Z"
 )
+# 맡길 곳을 둘 적으면(「관리실이나 경비실」) 둘 다 맡길 곳이다
+_OR = re.compile(r"\s?(?:이나|나|또는|아니면)\s?")
 # 「복사지 A4」의 A4 는 종이 크기다
 _PAPER = re.compile(r"(?<![A-Za-z])(?:A[3-5]|B[45])(?![-\d]|\s?[층호동]|\s?[,·~/]\s?[A-Z]?\d)")
 # 물건을 맡기거나 전화하는 곳은 받는 곳이 아니다(「부재 시 경비실에 맡겨 주세요」)
@@ -2768,7 +2781,7 @@ def _placeless(ref: Reference, text: str) -> str:
     """곳이 아닌 것(전화·길 번호·날짜·수량·품목·거래처)을 같은 길이로 가린 글."""
     counted = [(q.index, q.end) for q in _counted_qtys(ref, text)]
     text = _mask_item_numbers(ref, PHONE.sub(lambda m: "#" * len(m[0]), text))
-    for pattern in (_PAPER, _NOT_HO):
+    for pattern in (_PLACE_LABEL, _PAPER, _NOT_HO):
         text = pattern.sub(lambda m: "#" * len(m[0]), text)
 
     def street(m: re.Match[str]) -> str:
@@ -2875,7 +2888,7 @@ def _atoms(ref: Reference, text: str) -> list[_Atom]:
                 start, word = words.pop().start, f"{lead.name} {word}"
         if kind != "x" and words and not _DEPT_WORD.fullmatch(word):
             lead, gap = words[-1], text[words[-1].end : start]
-            if _DEPT_WORD.fullmatch(lead.name) and gap.isspace() and "\n" not in gap:
+            if _UNIT_LEAD.fullmatch(lead.name) and gap.isspace() and "\n" not in gap:
                 words.pop()
                 start, word = lead.start, f"{lead.name} {word}"
         words.append(_Atom(start, end, kind, word))
@@ -2936,10 +2949,15 @@ def _groups(said: str, text: str, atoms: Sequence[_Atom]) -> list[list[_Atom]]:
         else:
             groups.append([atom])
     merged: list[list[_Atom]] = []
+    left: int | None = None  # 방금 뺀 맡길 곳의 끝
     for group in groups:
         at = group[0].start
-        if _FALLBACK.search(said, max(0, at - 25), at):
+        if _FALLBACK.search(said, max(0, at - 25), at) or (
+            left is not None and _OR.fullmatch(said, left, at)
+        ):
+            left = group[-1].end
             continue
+        left = None
         head = merged[-1] if merged else []
         if head and _gap(text, head[-1], group[0]) == "list":
             units = {u for u, _ in _floored(head)}, {u for u, _ in _floored(group)}
@@ -2961,6 +2979,21 @@ def _own_quantities(groups: Sequence[Sequence[_Atom]], at: Sequence[int]) -> boo
         any(a[-1].end <= q < b[0].start for q in at) for a, b in itertools.pairwise(groups)
     )
     return between and any(q < groups[0][0].start or q >= groups[-1][-1].end for q in at)
+
+
+def _without_lone_team(text: str, found: list[list[_Atom]], single: set[str]) -> list[list[_Atom]]:
+    """품목 너머의 팀 하나(「영업팀 복사지 3박스 3층 회의실」)는 부서처럼 소속이다. 곳과 늘어놓으면
+    (「영업팀, 창고」) 곳이다."""
+
+    def lone(i: int) -> bool:
+        group = found[i]
+        if not all(a.name in single and a.name.endswith("팀") for a in group):
+            return False
+        near = [(found[j][-1], group[0]) for j in (i - 1,) if j >= 0]
+        near += [(group[-1], found[j][0]) for j in (i + 1,) if j < len(found)]
+        return all(_gap(text, a, b) == "far" for a, b in near)
+
+    return [g for i, g in enumerate(found) if not lone(i)] or found
 
 
 def places(ref: Reference, text: str) -> list[str]:
@@ -2999,6 +3032,7 @@ def places(ref: Reference, text: str) -> list[str]:
             seen.append((end, more, floors, stopped.end() if stopped else len(text) + 1))
     if single:
         found = [g for g in found if any(a.kind != "dept" for a in g)] or found
+        found = _without_lone_team(masked, found, single)
     if len(found) > 1 and _own_quantities(found, [q.index for q in _counted_qtys(ref, text)]):
         return []
     return [" ".join(a.name + a.unit for a in group) for group in found]
@@ -3019,6 +3053,54 @@ def _item_start(ref: Reference, text: str, prev: int, at: int, line: Line) -> in
     return prev + comma + 1 if comma >= 0 else at
 
 
+def _line_cuts(
+    ref: Reference,
+    text: str,
+    row: tuple[int, int],
+    here: Sequence[tuple[int, int]],
+    lines: Sequence[Line],
+    counted: dict[int, int],
+) -> tuple[bool, list[int]]:
+    """한 글 줄을 품목 줄마다 끊는 자리와, 곳을 품목 앞에 적었는지."""
+    start, end = row
+    before = False
+    if len(here) > 1:
+        head = text[start : here[0][0]]
+        # 앞 문장의 곳(「3층 사무실입니다.」)은 품목 앞에 적은 곳이 아니다
+        opening = max((m.end() for m in _STOP.finditer(head)), default=0)
+        before = bool(places(ref, head[opening:]))
+    cuts = [
+        start,
+        *(
+            counted[j] if before and j in counted else _item_start(ref, text, prev, pos, lines[i])
+            for (prev, j), (pos, i) in itertools.pairwise(here)
+        ),
+        end,
+    ]
+    return before, cuts
+
+
+def _mark_places(
+    ref: Reference, text: str, lines: list[Line], at: Sequence[int], counted: dict[int, int]
+) -> None:
+    """줄마다 제 곳이 다르게 읽히면 줄에 적는다 — 어느 품목이 어디로 가는지 비고에 남긴다."""
+    said: dict[int, str] = {}
+    start = 0
+    for row in text.split("\n"):
+        end = start + len(row)
+        if here := sorted((pos, i) for i, pos in enumerate(at) if start <= pos <= end):
+            before, cuts = _line_cuts(ref, text, (start, end), here, lines, counted)
+            tail = max(counted.get(i, p) for p, i in here)
+            if not (before and places(ref, text[tail:end])):
+                for (_, i), (lo, hi) in zip(here, itertools.pairwise(cuts), strict=True):
+                    if found := places(ref, text[lo:hi]):
+                        said[i] = "·".join(found)
+        start = end + 1
+    if len(set(said.values())) > 1:
+        for i, where in said.items():
+            lines[i].where = where
+
+
 def _count_places(
     ref: Reference,
     total: int,
@@ -3037,25 +3119,10 @@ def _count_places(
         end = start + len(row)
         here = sorted((pos, i) for i, pos in enumerate(at) if start <= pos <= end)
         if here:
-            before = False
-            if len(here) > 1:
-                head = text[start : here[0][0]]
-                # 앞 문장의 곳(「3층 사무실입니다.」)은 품목 앞에 적은 곳이 아니다
-                opening = max((m.end() for m in _STOP.finditer(head)), default=0)
-                before = bool(places(ref, head[opening:]))
+            before, cuts = _line_cuts(ref, text, (start, end), here, lines, counted)
             if before and places(ref, text[max(counted.get(i, p) for p, i in here) : end]):
                 for _, i in here:
                     _unknown_owner(lines[i])
-            cuts = [
-                start,
-                *(
-                    counted[j]
-                    if before and j in counted
-                    else _item_start(ref, text, prev, pos, lines[i])
-                    for (prev, j), (pos, i) in itertools.pairwise(here)
-                ),
-                end,
-            ]
             placed, bare = 0, []
             for (_, i), (lo, hi) in zip(here, itertools.pairwise(cuts), strict=True):
                 n = len(places(ref, text[lo:hi]))
@@ -3088,10 +3155,14 @@ def share_places(lines: list[Line], got: Reading) -> None:
     """저장해 둔 줄에 지금 읽은 곳 수를 옮긴다. 짝이 없는 글 줄은 모든 곳이고, 손으로 더한 줄은
     그대로다."""
     ask = next((a for a in got.asks if a.kind == "places"), None)
-    counts = {(x.raw, x.item): x.places for x in got.lines}
+    read_as = {(x.raw, x.item): x for x in got.lines}
     for line in lines:
-        if ask and line.raw:
-            line.places = counts.get((line.raw, line.item), len(ask.words))
+        if not line.raw:
+            continue
+        found = read_as.get((line.raw, line.item))
+        line.where = found.where if found else line.where
+        if ask:
+            line.places = found.places if found else len(ask.words)
 
 
 def _repeats(ref: Reference, text: str) -> bool:
@@ -3173,6 +3244,12 @@ _LABEL_WORD = re.compile(rf"(?:{_ORDER_WORDS})[가-힣]{{1,2}}|(?:{_DELIVER_WORD
 _LABELLED = re.compile(r"(?P<label>[^:：]+)[:：](?P<value>.+)")
 # 「배송지」「납품장소」 — 배송 말로 시작하는 이름표의 값은 품목이 아니다(「배송품」은 품목이다)
 _DELIVERY_LABEL = re.compile(rf"(?:{_DELIVER_WORDS})\s?(?:(?![품목])[가-힣])*")
+# 「납품장소: 본관」의 이름표는 곳이 아니다
+_PLACE_LABEL = re.compile(
+    rf"^[^\S\n]*(?:[-*•·][^\S\n]*)?"
+    rf"(?:{_DELIVERY_LABEL.pattern}|[가-힣 ]*(?:장소|주소))(?=\s?[:：])",
+    re.MULTILINE,
+)
 
 
 def _label_word(word: str) -> bool:
@@ -3403,6 +3480,8 @@ def build_lines(ref: Reference, text: str, maybe: list[str] | None = None) -> li
             add(make_line(ref, raw, name, None, whole), lo + qs[-1].end)
     if (total := len(places(ref, text))) > 1:
         _count_places(ref, total, body, lines, at, counted)
+    if len(lines) > 1:
+        _mark_places(ref, body, lines, at, counted)
     if maybe is not None:  # 「호미작은걸로」
         for said in _ASIDE.finditer(body):
             if (name := _stuck(said["head"] or "")) and not find_aliases(ref, name):
@@ -3741,7 +3820,7 @@ def confirm(ref: Reference, draft: Draft, state: State, *, by: str = "한") -> C
                 unit=line.unit or "",
                 price=None if line.price is None else _n(line.price),
                 delivery_date=draft.delivery_date,
-                note=draft.note or "",
+                note=" / ".join(filter(None, [draft.note, line.where and f"곳: {line.where}"])),
                 original=draft.text,
             )
             ledger.append(row)

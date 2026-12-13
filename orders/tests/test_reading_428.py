@@ -394,7 +394,6 @@ def test_a_department_with_a_floor_or_room_is_one_place(text: str) -> None:
         "복사지 3박스 총무부, 영업부 창고",
         "총무부 복사지 3박스, 영업부 3층 회의실",
         "복사지 3박스 2층, 3층 회의실",
-        "영업팀 복사지 3박스 3층 회의실",
     ],
 )
 def test_two_departments_or_two_rooms_are_still_asked(text: str) -> None:
