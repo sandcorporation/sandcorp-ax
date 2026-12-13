@@ -17,6 +17,8 @@ from orders.models import Customer, OrderLine
 from orders.tests.test_customer_code import _hold, _order
 from orders.tests.test_customers import _load, _page, _paste
 
+pytestmark = pytest.mark.usefixtures("old_drafts")
+
 AT = datetime(2026, 4, 14, 0, 0, tzinfo=UTC)
 
 

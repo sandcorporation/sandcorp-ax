@@ -15,7 +15,7 @@ from accounts.testing import Seat
 from slack.tests.test_buttons import _cards_up, _fake, _press, _said, _unchanged, a
 from slack.tests.test_cards import _at, _paste, _posted, _work
 
-pytestmark = pytest.mark.usefixtures("_fake")
+pytestmark = pytest.mark.usefixtures("_fake", "old_drafts")
 
 __all__ = ["_fake", "a"]
 

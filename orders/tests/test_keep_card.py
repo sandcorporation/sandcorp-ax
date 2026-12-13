@@ -2,10 +2,14 @@
 
 import re
 
+import pytest
+
 from accounts.testing import Seat, seat
 from intake.models import Message
 from orders.tests.test_customers import PHONED, _card, _load, _page, _paste, _step
 from orders.tests.test_stale_card import _press
+
+pytestmark = pytest.mark.usefixtures("old_drafts")
 
 
 def _mark(page: str, name: str) -> str:

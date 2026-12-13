@@ -4,6 +4,7 @@ import re
 from datetime import timedelta
 from decimal import Decimal
 
+import pytest
 from sandcorp_kit.core.clock import FixedClock, use_clock
 from sandcorp_kit.core.context import with_tenant
 
@@ -11,6 +12,8 @@ from accounts.testing import Seat
 from intake.models import Message
 from orders.models import OrderLine
 from orders.tests.test_confirm_box import T0, _form, _load, _messages
+
+pytestmark = pytest.mark.usefixtures("old_drafts")
 
 DAY = "--------------- 2026년 4월 14일 화요일 ---------------\n"
 

@@ -312,3 +312,21 @@ class HeldScript:
 @pytest.fixture
 def slow_js(page: Page) -> HeldScript:
     return HeldScript(page)
+
+
+@pytest.fixture
+def old_drafts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """붙여넣기·메일이 옛 해석기의 초안을 남긴다 — 저장된 옛 초안의 화면·확인 길을 보는 시험만.
+
+    앱에는 이 길이 없다(글은 읽기 일감만 읽는다). 옛 해석기를 지울 때(#446) 함께 없앤다.
+    """
+    from intake.flows import Flow
+    from orders import parser, services
+    from orders.flow import OrderFlow
+
+    def drafts(self: OrderFlow, text: str, today: str) -> list[tuple[str, dict[str, Any]]]:
+        return [(d.original, parser.draft_to_dict(d)) for d in services.parse(text, today)]
+
+    monkeypatch.setattr(OrderFlow, "drafts", drafts)
+    monkeypatch.setattr(OrderFlow, "queue_read", Flow.queue_read)
+    monkeypatch.setattr(OrderFlow, "reading_state", "")

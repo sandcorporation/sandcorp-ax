@@ -16,6 +16,8 @@ from accounts.testing import Seat, seat
 from intake.models import LedgerEntry
 from orders.tests.test_ai import _answer, _ledger, _load, _paste
 
+pytestmark = pytest.mark.usefixtures("old_drafts")
+
 
 def _usd(s: Seat) -> int:
     with with_tenant(s.tenant):

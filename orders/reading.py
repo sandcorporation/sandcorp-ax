@@ -71,6 +71,22 @@ class Trail:
     purpose: str = ""  # 평가 전용 용도(비면 읽기의 용도)
     prompt_key: str = ""
     meter: Meter | None = None
+    # 앱의 읽기 일감: 같은 `input_ref` 로 끝난 호출이 있으면 그 답을 쓰고(다시 돌아도 과금하지
+    # 않는다) 원장 줄에 읽기 표시를 남긴다.
+    job: bool = False
+
+
+def answered(purpose: str, input_ref: str) -> AiRun | None:
+    """이 열쇠로 이미 답을 받은 호출."""
+    return (
+        AiRun.objects.filter(
+            purpose=purpose,
+            input_ref=input_ref,
+            status__in=(AiRun.Status.OK, AiRun.Status.REFUSED),
+        )
+        .order_by("-created_at")
+        .first()
+    )
 
 
 @dataclass(frozen=True)
@@ -379,15 +395,17 @@ def _call(
         _ceiling(purpose, trail.prompt_key or purpose, variables, thinking)
     ):
         return Reading(failure=CAPPED)
-    run = ai.run(
-        principal,
-        purpose,
-        variables=variables,
-        input_ref=trail.input_ref,
-        prompt_key=trail.prompt_key or None,
-        thinking=thinking,
-        effort=effort,
-    )
+    run = answered(purpose, trail.input_ref) if trail.job else None
+    if run is None:
+        run = ai.run(
+            principal,
+            purpose,
+            variables=variables,
+            input_ref=trail.input_ref,
+            prompt_key=trail.prompt_key or None,
+            thinking=thinking,
+            effort=effort,
+        )
     if trail.meter is not None:
         trail.meter.add(run)
     if run.status == AiRun.Status.BUDGET_EXCEEDED:
@@ -401,6 +419,13 @@ def _call(
         reading = Reading(failure=BAD_SHAPE, run=run)
     else:
         reading = Reading(answer, run=run)
+    if (
+        trail.job
+        and LedgerEntry.objects.filter(
+            action=LedgerEntry.Action.AI_SUGGESTED, data__run=run.pk
+        ).exists()
+    ):
+        return reading
     entry = LedgerEntry.objects.create(
         at=now(),
         action=LedgerEntry.Action.AI_SUGGESTED,
@@ -412,6 +437,7 @@ def _call(
             "status": run.status,
             "error_code": run.error_code,
             "cost_usd": str(run.cost_usd),
+            **({"read": True} if trail.job else {}),
         },
     )
     usage_recorded(entry.at)

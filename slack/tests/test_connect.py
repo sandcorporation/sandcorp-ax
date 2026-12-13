@@ -23,6 +23,8 @@ from slack.cards import CASE
 from slack.link import BACK_KEY
 from slack.models import SlackChannels
 
+pytestmark = pytest.mark.usefixtures("old_drafts")
+
 PAGE = "settings/flow/"
 TEAM = "T0HANBIT"
 SECRET = "test-only-slack-signing-secret"

@@ -22,6 +22,8 @@ from orders.tests import test_confirm_box as box
 from orders.tests.test_hints import SHEET_ROW, T0, _confirm, _paste, _sheet
 from orders.tests.test_prices import _load_orders
 
+pytestmark = pytest.mark.usefixtures("old_drafts")
+
 CUSTOMERS: list[dict[str, Any]] = [
     {"code": "A1", "name": "김영수", "phone": "010-0000-0001", "address": "가람면 1길"},
     {"code": "A2", "name": "김영수", "phone": "010-0000-0002", "address": "청계면 2길"},

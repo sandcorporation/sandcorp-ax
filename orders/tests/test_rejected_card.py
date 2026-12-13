@@ -25,6 +25,8 @@ from orders.tests.test_customers import (
 from orders.tests.test_ledger_writes import _ready
 from orders.tests.test_stale_card import STALE, _press
 
+pytestmark = pytest.mark.usefixtures("old_drafts")
+
 EDITS = {"qty-0": "77", "delivery_date": "2026-04-20", "note": "후문에 내려 주세요"}
 LATE = "이미 확인한 건이라 고친 값은 들어가지 않았습니다"
 

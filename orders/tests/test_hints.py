@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
 from sandcorp_kit.core.clock import FixedClock, use_clock
 from sandcorp_kit.core.context import with_tenant
 
@@ -14,6 +15,8 @@ from connector.testing import bind_all
 from intake.models import Message
 from orders import reference, services
 from orders.models import UnitMemory
+
+pytestmark = pytest.mark.usefixtures("old_drafts")
 
 DATA = Path(__file__).parent / "data" / "reference.json"
 T0 = datetime(2026, 4, 14, 0, 0, tzinfo=UTC)

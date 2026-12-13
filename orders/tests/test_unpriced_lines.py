@@ -5,6 +5,7 @@ import re
 from datetime import UTC, datetime
 from typing import cast
 
+import pytest
 from sandcorp_kit.ai.providers import AnthropicProvider
 from sandcorp_kit.ai.slots import llm_provider
 from sandcorp_kit.core import worker
@@ -18,6 +19,8 @@ from intake import shell
 from intake.models import Message
 from orders import parser as P
 from orders.tests.test_ai_recorded import Recorded
+
+pytestmark = pytest.mark.usefixtures("old_drafts")
 
 T0 = datetime(2026, 4, 14, 0, 0, tzinfo=UTC)
 TEXT = "김철수 사장님 모레 오전에 복합비료 20포 하고 상토 10포 보내주세요. 주소는 솔내읍 1번지예요."
@@ -67,13 +70,6 @@ def _assert_screen(message: Message, html: str) -> None:
     )
     # 단가표에 없는 품목은 코드가 비어 확인 전 상태로 남는다(사람이 고른다).
     assert [line["code"] for line in message.draft["lines"]] == [None, None]
-
-
-def test_단가표가_비어도_화면_품목_줄에_이름_수량_단위가_채워진다(
-    two_tenants: tuple[Seat, Seat],
-) -> None:
-    a, _ = two_tenants
-    _assert_screen(*_paste(a))
 
 
 def test_녹화한_AI_응답을_받은_뒤에도_품목_줄이_그대로다(two_tenants: tuple[Seat, Seat]) -> None:

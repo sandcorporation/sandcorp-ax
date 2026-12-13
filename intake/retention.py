@@ -21,7 +21,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 
 from django.db import transaction
-from django.db.models import Q, QuerySet
+from django.db.models import CharField, F, Func, Q, QuerySet, Value
 from django.db.models.functions import Coalesce
 from sandcorp_kit.ai.models import AiRun
 from sandcorp_kit.core.clock import now
@@ -46,7 +46,7 @@ DRAFT_KEEP = ("at", "kind")
 L = LedgerEntry.Action
 LEDGER_SCRUB = (L.CONFIRMED, L.AI_SUGGESTED, L.REPLY_RESENT)
 LEDGER_KEEP = frozenset(
-    {"kind", "writes", "done", "via", "run", "status", "cost_usd", "asked", "edition"}
+    {"kind", "writes", "done", "via", "run", "status", "cost_usd", "asked", "edition", "read"}
 )
 # 새 거래처 초안·거래처 쓰기 일감에서 지우는 칸.
 CONTACT = ("phone", "address")
@@ -127,7 +127,12 @@ def _pastes(cutoff: datetime) -> tuple[list[str], int]:
     )
     _ledger(old)
     ids = Message.objects.filter(paste__in=old).values_list("pk", flat=True)
-    runs = AiRun.objects.filter(input_ref__in=[f"message:{pk}" for pk in ids])
+    # 열쇠는 `message:<건>` 이고 읽기 호출은 뒤에 「/거래처」가 붙는다.
+    runs = AiRun.objects.annotate(
+        of=Func(
+            F("input_ref"), Value("/"), Value(1), function="SPLIT_PART", output_field=CharField()
+        )
+    ).filter(of__in=[f"message:{pk}" for pk in ids])
     runs.exclude(input_text="", output__isnull=True).update(input_text="", output=None)
     return scrubbed, old.exclude(text="").update(text="")
 

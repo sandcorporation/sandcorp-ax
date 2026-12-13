@@ -3,6 +3,7 @@
 from datetime import UTC, datetime
 from typing import Any
 
+import pytest
 from django.http import QueryDict
 from sandcorp_kit.core.clock import FixedClock, use_clock
 from sandcorp_kit.core.context import with_tenant
@@ -14,6 +15,8 @@ from orders import draft as drafting
 from orders import parser, reference, services
 from orders.models import OrderLine, Word
 from orders.tests.test_confirm_box import _load, _messages
+
+pytestmark = pytest.mark.usefixtures("old_drafts")
 
 T0 = datetime(2026, 4, 14, 0, 0, tzinfo=UTC)
 TEXT = "천기봉입니다\n복합 열포 내일 부탁해요\n늘 고맙습니다"

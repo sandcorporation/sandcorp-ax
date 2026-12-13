@@ -16,7 +16,11 @@ from intake.tests.test_ledger_copy import FARM_BOOK, FARM_MAP, T0
 from orders import prices
 from orders.tests.test_export import _filed, _order
 
-pytestmark = [pytest.mark.e2e, pytest.mark.timeout(3, func_only=True)]
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.timeout(3, func_only=True),
+    pytest.mark.usefixtures("old_drafts"),
+]
 
 
 @pytest.fixture

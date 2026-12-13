@@ -12,7 +12,11 @@ from orders.models import OrderLine
 from orders.tests.test_customers import PHONED, _card, _confirm, _fresh, _load, _paste, _step
 from orders.tests.test_e2e_stale_card import _open
 
-pytestmark = [pytest.mark.e2e, pytest.mark.timeout(3, func_only=True)]
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.timeout(3, func_only=True),
+    pytest.mark.usefixtures("old_drafts"),
+]
 
 
 def test_back_after_a_price_keeps_the_next_line_at_its_own_price(

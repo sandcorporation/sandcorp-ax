@@ -2,6 +2,7 @@
 
 from datetime import timedelta
 
+import pytest
 from django.contrib.auth.models import User
 from sandcorp_kit.core.clock import FixedClock, use_clock
 from sandcorp_kit.core.context import with_tenant
@@ -9,6 +10,8 @@ from sandcorp_kit.core.context import with_tenant
 from accounts.testing import Seat
 from intake.models import Handoff, Message
 from orders.tests.test_confirm_box import BATCH, T0, _form, _load, _messages
+
+pytestmark = pytest.mark.usefixtures("old_drafts")
 
 
 def test_held_message_goes_to_handoffs_and_can_be_marked_done(

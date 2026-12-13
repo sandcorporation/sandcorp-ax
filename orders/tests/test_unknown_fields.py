@@ -3,6 +3,7 @@
 from dataclasses import replace
 from typing import Any
 
+import pytest
 from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat
@@ -11,6 +12,8 @@ from orders import parser
 from orders.tests.test_customers import _confirm, _fresh, _page, _step
 from orders.tests.test_ledger_writes import NEW_ROW, _drafted, _report
 from slack.tests.test_cards import _fake, _paste, _posted, _work, a  # noqa: F401  (fixture)
+
+pytestmark = pytest.mark.usefixtures("old_drafts")
 
 ASK: dict[str, Any] = {
     "kind": "date",

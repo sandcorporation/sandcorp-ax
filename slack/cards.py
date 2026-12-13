@@ -271,6 +271,7 @@ def _waiting() -> QuerySet[Message]:
             state=Message.State.PENDING, paste__pasted_at__gte=now() - conf.stale_after()
         )
         .exclude(pk__in=carded)
+        .exclude(reading__in=Message.BUSY)  # 읽기가 끝나면 그때 넣는다
         .order_by("-paste__pasted_at", "-position")
     )
 

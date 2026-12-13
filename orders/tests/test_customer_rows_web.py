@@ -17,6 +17,8 @@ from orders.models import OrderLine
 from orders.tests.test_customers import _card, _fresh, _load, _page, _paste
 from slack import cards
 
+pytestmark = pytest.mark.usefixtures("old_drafts")
+
 NOON = datetime(2026, 12, 12, 12, 0, tzinfo=ZoneInfo("Asia/Seoul"))
 THREE = "김영수 상토 10포\n박말순 고토 5포\n편옥자 복합비료 3포"
 MIXED = "박말순 고토 5포, 편옥자 상토 3포"
@@ -34,12 +36,6 @@ def seat_a(two_tenants: tuple[Seat, Seat]):  # type: ignore[no-untyped-def]
 def _post(who: Seat, m: Message, action: str = "confirm", **fields: str):  # type: ignore[no-untyped-def]
     form = _card(who, _fresh(who, m)) | {"action": action} | fields
     return who.client.post(who.url(f"m/{m.pk}/"), form)
-
-
-def test_three_rows_pasted_make_three_cards(seat_a: Seat) -> None:
-    got = _paste(seat_a, THREE)
-    assert [[x["qty"] for x in m.draft["lines"]] for m in got] == [[10], [5], [3]]
-    assert "손님 확인" not in _page(seat_a, got[1])
 
 
 def test_mixed_customers_are_not_confirmed_until_one_is_chosen(seat_a: Seat) -> None:

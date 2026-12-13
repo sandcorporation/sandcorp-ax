@@ -24,6 +24,8 @@ from slack.models import SlackChannels
 from slack.tests import test_cards
 from slack.tests.test_cards import T0, TOKEN, _buttons, _card, _lines, _paste, _posted
 
+pytestmark = pytest.mark.usefixtures("old_drafts")
+
 a = test_cards.a
 _fake = test_cards._fake
 ADDRESS = "kim@example.com"

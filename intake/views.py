@@ -80,6 +80,8 @@ class Group:
     dropped: list[Dropped] = field(default_factory=list)
     opened: str = ""
     """주소(`?m=`)가 가리킨 버린 건 — 그 묶음의 「버림」을 펼치고 되살리기에 초점."""
+    loose: list[str] = field(default_factory=list)
+    """어느 건에도 들지 않은 원문 줄."""
 
     @property
     def done(self) -> int:
@@ -95,6 +97,19 @@ def _title(flow: flows.Flow, paste: Paste) -> str:
     return f"{flow.batch_prefix}-{day:%m%d}-{seq:02d}"
 
 
+def _reading_flags(message: Message) -> list[flows.Flag]:
+    if message.reading in Message.BUSY:
+        return [flows.Flag(message.get_reading_display(), "info")]
+    failed = message.reading == Message.Reading.FAILED or message.reading_why
+    return [flows.Flag("읽기 실패", "warning")] if failed else []
+
+
+def _reading_alerts(message: Message) -> list[flows.Alert]:
+    if message.reading == Message.Reading.FAILED:
+        return [flows.Alert("읽지 못했습니다.", message.reading_why)]
+    return [flows.Alert("확인하세요.", message.reading_why)] if message.reading_why else []
+
+
 def _ai_flags(status: ai.Status | None) -> list[flows.Flag]:
     if status is None:
         return []
@@ -104,8 +119,10 @@ def _ai_flags(status: ai.Status | None) -> list[flows.Flag]:
 
 
 def _summary(flow: flows.Flow, card: flows.Card) -> str:
-    """확인할 건 줄의 요약 — 메일로 받은 건은 메일 제목(보낸 이는 줄 제목에 있다)."""
-    return flows.mail_subject(card.message) or flow.summary(card)
+    """확인할 건 줄의 요약 — 메일로 받은 건은 메일 제목(보낸 이는 줄 제목에 있다). 아직 못 읽은
+    건은 원문."""
+    unread = card.message.reading in (*Message.BUSY, Message.Reading.FAILED)
+    return flows.mail_subject(card.message) or (card.message.text if unread else flow.summary(card))
 
 
 DROPPED_DAYS = 7
@@ -134,7 +151,11 @@ def _groups(
                 message.position + 1,
                 flow.title(card),
                 _summary(flow, card),
-                [*flow.flags(card), *_ai_flags(ai_status.get(message.pk))],
+                [
+                    *flow.flags(card),
+                    *_reading_flags(message),
+                    *_ai_flags(ai_status.get(message.pk)),
+                ],
                 shell.case_url(message, flow, from_list=True),
             )
         )
@@ -154,7 +175,17 @@ def _groups(
         )
         if message.pk == wanted:
             group.opened = message.pk
+    for group in groups.values():
+        group.loose = flow.loose(group.paste)
     return sorted(groups.values(), key=lambda g: g.paste.pasted_at, reverse=True)
+
+
+def _busy(flow: str) -> dict[str, str]:
+    """읽는 중인 건 → 읽기 상태. 화면이 바뀌었는지 보는 값."""
+    found = Message.objects.filter(
+        paste__flow=flow, state__in=Message.OPEN, reading__in=Message.BUSY
+    )
+    return dict(found.values_list("pk", "reading"))
 
 
 def _selected(groups: list[Group], wanted: str | None) -> Row | None:
@@ -219,6 +250,7 @@ def _page(
         ).count(),
         "notice": notice,
         "ai_working": any(s.working for s in ai_status.values()),
+        "reading": _busy(flow.key),
         **flow.page_context(),
     }
     if current:
@@ -231,7 +263,10 @@ def _page(
             "m": card.message,
             "d": card.draft,
             "version": flows.version(card.message),
-            "alerts": [a for a in alerts if not a.at_ok] + ai_alerts,
+            "alerts": [a for a in alerts if not a.at_ok]
+            + _reading_alerts(card.message)
+            + ai_alerts,
+            "busy": card.message.reading in Message.BUSY,
             "ok_notes": [a.body for a in alerts if a.at_ok],
             "raw": flow.evidence(card),
             "ok_label": flow.ok_label(card),
@@ -348,7 +383,9 @@ def inbox(request: HttpRequest, slug: str, flow: str = "") -> HttpResponse:
         with transaction.atomic():  # 건·AI 일감(없으면 카드 넣기)이 함께 남는다
             paste = services.receive_paste(form.cleaned_data["text"], request.user, chosen)
             ai.queue(paste, current_principal(request))
-        shell.notify(request, f"{paste.messages.count()}건으로 나눴습니다.", focus=True)
+        unread = chosen.reading_state  # 일감으로 읽는 업무는 아직 몇 건인지 모른다
+        said = "붙여넣었습니다." if unread else f"{paste.messages.count()}건으로 나눴습니다."
+        shell.notify(request, said, focus=True)
         return HttpResponseRedirect(request.path, status=303)
     return _page(request, form, status=400 if request.method == "POST" else 200)
 
@@ -359,6 +396,7 @@ STEPS = {
     "restore": services.restore,
     "resend": writes.resend,
     "manual": writes.manual,
+    "by_hand": services.by_hand,
 }
 DONE = {
     "skip": "버렸습니다.",
@@ -366,6 +404,7 @@ DONE = {
     "restore": "되살렸습니다.",
     "resend": "다시 보냈습니다.",
     "manual": "닫았습니다.",
+    "by_hand": "손으로 채웁니다.",
 }
 
 
@@ -492,7 +531,7 @@ def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
             else None
         ),
     )
-    if action == "restore":
+    if action in ("restore", "by_hand"):  # 그 건에 머문다
         return HttpResponseRedirect(f"{back}?m={message.pk}", status=303)
     return HttpResponseRedirect(back, status=303)
 
@@ -972,8 +1011,9 @@ def report_pdf(request: HttpRequest, slug: str) -> HttpResponse:
 
 @member_api("intake.read")
 def api_ai(request: HttpRequest, slug: str) -> HttpResponse:
-    """확인할 건 폴링: 아직 AI 후보를 묻는 묶음 수."""
-    return JsonResponse({"working": ai.working()})
+    """확인할 건 폴링: 아직 AI 후보를 묻는 묶음 수와 `?flow=` 업무의 읽는 중인 건."""
+    reading = _busy(request.GET.get("flow", ""))
+    return JsonResponse({"working": ai.working(), "reading": reading})
 
 
 @member_api("intake.read")

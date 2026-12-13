@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
 from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import with_tenant
 
@@ -14,6 +15,8 @@ from orders import reference
 from orders.models import Customer
 from orders.tests.test_confirm_box import _form
 from orders.tests.test_customers import HEAD, _confirm, _fresh, _load, _paste, _step
+
+pytestmark = pytest.mark.usefixtures("old_drafts")
 
 OTHER = {"kind": "other", "customer": "", "lines": "0", "delivery_date": "", "note": ""}
 

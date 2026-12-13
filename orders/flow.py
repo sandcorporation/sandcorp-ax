@@ -15,15 +15,17 @@ from django.contrib.auth.base_user import AbstractBaseUser
 from django.http import HttpRequest, QueryDict
 from django.utils import timezone
 from sandcorp_kit.core.clock import now
+from sandcorp_kit.core.principal import Principal
 
 from axhelper.loop import norm
 from connector import snapshots, writes
 from connector.cells import uncomma
 from connector.models import Job
 from intake import flows, shell
-from intake.models import Message
-from orders import ai, customers, dispatch, ledger_writes, parser, reference, services
+from intake.models import Message, Paste
+from orders import ai, customers, dispatch, intake_read, ledger_writes, parser, reference, services
 from orders import draft as drafting
+from orders.check import loose_lines
 from orders.models import Customer, OrderLine
 from proposals.models import CustomerProposal, ProposalMessage
 from proposals.services import WRITE_SCOPE
@@ -341,8 +343,23 @@ class OrderFlow(flows.Flow):
     write_label = "주문장부"
     exports = True
 
+    reading_state = Message.Reading.CASE
+
     def drafts(self, text: str, today: str) -> list[tuple[str, dict[str, Any]]]:
-        return [(d.original, parser.draft_to_dict(d)) for d in services.parse(text, today)]
+        """글은 여기서 읽지 않는다 — 원문 전체를 담은 빈 건 하나. 읽기는 일감이 한다."""
+        blank = drafting.Draft(original=text, text=text, date=today)
+        return [(text, drafting.draft_to_dict(blank))]
+
+    def queue_read(self, paste: Paste, principal: Principal) -> bool:
+        intake_read.queue(paste, principal)
+        return True
+
+    def loose(self, paste: Paste) -> list[str]:
+        messages = list(paste.messages.all())
+        if any(m.reading in Message.BUSY for m in messages):
+            return []
+        drafts = [drafting.draft_from_dict(m.draft) for m in messages if m.draft.get("span")]
+        return [u.text for u in loose_lines(paste.text, drafts)] if drafts else []
 
     def page_context(self) -> dict[str, Any]:
         return {"ref": reference.current()}

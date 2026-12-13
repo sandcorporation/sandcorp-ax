@@ -22,7 +22,7 @@ from orders.parser import LINK_MANUAL
 if TYPE_CHECKING:
     from django.test.client import _MonkeyPatchedWSGIResponse
 
-pytestmark = pytest.mark.django_db(transaction=True)
+pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.usefixtures("old_drafts")]
 
 # 탭 → (종류, 코드 열, {열 글자: 앱 칸})
 Choices = dict[str, tuple[str, str, dict[str, str]]]

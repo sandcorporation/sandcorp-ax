@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import pytest
 from django.http import QueryDict
 from sandcorp_kit.core.context import with_tenant
 
@@ -18,6 +19,8 @@ from orders import parser as P
 from orders.models import OrderLine
 from orders.tests.test_customers import HEAD, _card, _confirm, _fresh, _load, _page, _paste
 from orders.tests.test_parser_quantity import PRICE_LISTS
+
+pytestmark = pytest.mark.usefixtures("old_drafts")
 
 REF = P.reference_from_dict({"products": PRICE_LISTS["agri"], "customers": []})
 ASK = {"kind": "places", "words": ["2층", "3층"], "options": ["each", "total"], "answer": ""}

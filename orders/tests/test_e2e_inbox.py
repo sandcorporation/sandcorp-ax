@@ -16,7 +16,11 @@ from intake.models import Message
 from orders import reference
 from orders.tests.test_confirm_box import _form
 
-pytestmark = [pytest.mark.e2e, pytest.mark.timeout(3, func_only=True)]
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.timeout(3, func_only=True),
+    pytest.mark.usefixtures("old_drafts"),
+]
 
 DATA = Path(__file__).parent / "data" / "reference.json"
 BATCH = "[선우길] [오전 5:50] 상토 삼십포\n[반영순] [오전 7:02] 진딧물약 세병 오늘 꼭"

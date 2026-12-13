@@ -5,14 +5,12 @@ import re
 from datetime import UTC, datetime
 
 import pytest
-from sandcorp_kit.core.clock import FixedClock, use_clock
-from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat
-from intake import shell
-from intake.models import Message
 from orders import parser as P
 from orders.tests import test_confirm_box as box
+
+pytestmark = pytest.mark.usefixtures("old_drafts")
 
 T0 = datetime(2026, 12, 12, 0, 0, tzinfo=UTC)
 TEXT = (
@@ -40,20 +38,6 @@ def test_까지_꼴_기한_말은_품목_이름에서_빠진다(due: str) -> Non
     assert (line.item, line.raw) == ("품목 A", "품목 A 40개")
 
 
-def test_화면_품목_줄에도_기한_말이_없다(two_tenants: tuple[Seat, Seat]) -> None:
-    a, _ = two_tenants
-    with use_clock(FixedClock(T0)):
-        assert a.client.post(a.url(), {"text": TEXT}).status_code == 303
-    with with_tenant(a.tenant):
-        (message,) = Message.objects.all()
-        url = shell.case_url(message)
-    html = a.client.get(url).content.decode()
-    names = re.findall(r'name="code-\d+"[^>]*>\s*<option value="">([^<]*)</option>', html)
-    raws = re.findall(r"원문 「([^」]*)」", html)
-    assert names == ["품목 A · 단가표에 없음", "품목 B · 단가표에 없음"]
-    assert raws and all("금요일" not in x for x in names + raws)
-
-
 @pytest.mark.parametrize(
     ("due", "note"),
     [
@@ -75,21 +59,6 @@ def test_숫자_든_기한_말은_수량이_아니라_줄이_쪼개지지_않고
         "개",
     )
     assert note in draft.note
-
-
-def test_화면에서도_숫자_든_기한_말로_줄이_쪼개지지_않는다(two_tenants: tuple[Seat, Seat]) -> None:
-    a, _ = two_tenants
-    with use_clock(FixedClock(T0)):
-        text = "12월 20일까지 품목 A 40개, 오후 3시까지 품목 B 12개 부탁드립니다."
-        assert a.client.post(a.url(), {"text": text}).status_code == 303
-    with with_tenant(a.tenant):
-        (message,) = Message.objects.all()
-        url = shell.case_url(message)
-    html = a.client.get(url).content.decode()
-    names = re.findall(r'name="code-\d+"[^>]*>\s*<option value="">([^<]*)</option>', html)
-    qtys = re.findall(r'name="qty-\d+"[^>]*value="([^"]*)"', html)
-    assert names == ["품목 A · 단가표에 없음", "품목 B · 단가표에 없음"] and qtys == ["40", "12"]
-    assert all("까지" not in x for x in re.findall(r"원문 「([^」]*)」", html))
 
 
 def _fail(a: Seat, text: str, **extra: str) -> str:

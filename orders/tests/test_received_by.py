@@ -1,11 +1,14 @@
 """장부·엑셀의 「받은 사람」은 로그인 계정이 아니라 사람 이름이다(#405)."""
 
+import pytest
 from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat, seat
 from intake.models import Message
 from orders.models import OrderLine
 from orders.tests import test_confirm_box as box
+
+pytestmark = pytest.mark.usefixtures("old_drafts")
 
 ORDER = "[선우길] [오전 9:00] 상토 10포"
 

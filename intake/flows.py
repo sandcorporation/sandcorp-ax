@@ -27,6 +27,7 @@ from typing import Any
 
 from django.contrib.auth.base_user import AbstractBaseUser
 from django.http import HttpRequest, QueryDict
+from sandcorp_kit.core.principal import Principal
 
 from intake.models import FlowSettings, Message, Paste
 
@@ -209,8 +210,19 @@ class Flow:
         return []
 
     def drafts(self, text: str, today: str) -> list[tuple[str, dict[str, Any]]]:
-        """붙여넣은 글 → 건마다 (원문, 초안)."""
+        """붙여넣은 글 → 건마다 (원문, 초안). 일감으로 읽는 업무는 원문 전체를 담은 빈 건 하나."""
         raise NotImplementedError
+
+    reading_state: str = ""  # 접수 때 건의 읽기 상태(`Message.Reading`). 빈 값은 바로 읽는 업무
+
+    def queue_read(self, paste: Paste, principal: Principal) -> bool:
+        """접수한 묶음을 읽는 일감을 남긴다(부른 쪽 트랜잭션). 맡았으면 True — 읽기가 끝날 때
+        AI 후보·카드 자리(`intake.ai.ready`)는 흐름이 부른다."""
+        return False
+
+    def loose(self, paste: Paste) -> list[str]:
+        """묶음에서 어느 건에도 들지 않은 원문 줄."""
+        return []
 
     def page_context(self) -> dict[str, Any]:
         return {}

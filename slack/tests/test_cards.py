@@ -35,6 +35,8 @@ from slack import cards, expiry
 from slack.cards import CASE, WRITE
 from slack.models import SlackChannels
 
+pytestmark = pytest.mark.usefixtures("old_drafts")
+
 DATA = Path(__file__).parents[2] / "orders" / "tests" / "data" / "reference.json"
 T0 = datetime(2026, 4, 14, 0, 0, tzinfo=UTC)
 TOKEN = "xoxb-T0ALPHA"

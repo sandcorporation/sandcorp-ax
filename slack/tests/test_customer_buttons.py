@@ -22,6 +22,8 @@ from slack.models import SlackChannels
 from slack.tests.test_buttons import _press, _said, a  # noqa: F401
 from slack.tests.test_cards import TOKEN, WORK, _buttons, _card, _lines, _paste, _work
 
+pytestmark = pytest.mark.usefixtures("old_drafts")
+
 HEAD = "--------------- 2026년 4월 14일 화요일 ---------------\n"
 NEW = HEAD + "[들녘농원] [오전 9:00] 상토 10포"
 SAME = HEAD + "[들녘농원] [오전 9:00] 상토 10포 010-0000-1001"

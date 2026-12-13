@@ -11,7 +11,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Mapping
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 
 from django.contrib.auth.base_user import AbstractBaseUser
 from django.db import connection, transaction
@@ -62,9 +62,11 @@ def name_of(proposal: CustomerProposal) -> str:
 
 
 def _party(message: Message, draft: parser.Draft) -> tuple[judge.Party, list[str]]:
-    """AI 가 뽑은 칸이 먼저, 없으면 보낸 사람과 본문의 전화번호. AI 근거 문장도 돌려준다."""
+    """AI 가 뽑은 칸(새 초안은 읽은 주문처)이 먼저, 없으면 보낸 사람과 본문의 전화번호. AI 근거
+    문장도 돌려준다."""
     ai = message.ai if isinstance(message.ai, dict) else {}
-    found: Mapping[str, object] = ai.get("party") or {}
+    new = services.fresh(draft)
+    found: Mapping[str, object] = asdict(new.party) if new else ai.get("party") or {}
     sender = "" if judge.find_phone(draft.sender) else draft.sender
     evidence = found.get("evidence")
     return (
@@ -121,7 +123,7 @@ def consider(message: Message) -> CustomerProposal | None:
     """거래처를 모르는 주문이면 제안을 만들거나 같은 손님의 열린 제안에 묶는다."""
     if ProposalMessage.objects.filter(message=message).exists():
         return None
-    draft = parser.draft_from_dict(message.draft)
+    draft = services.load(message.draft)
     if draft.kind != "order" or draft.customer.code:
         return None
     party, said = _party(message, draft)

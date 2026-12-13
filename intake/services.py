@@ -16,7 +16,7 @@ from django.http import QueryDict
 from django.utils import timezone
 from sandcorp_kit.core.clock import now
 
-from intake import flows
+from intake import ai, flows
 from intake.card_hooks import card_changed
 from intake.models import Handoff, LedgerEntry, Message, Paste
 
@@ -93,6 +93,7 @@ def receive_paste(
     made = flow.drafts(text, timezone.localdate(paste.pasted_at).isoformat())
     for i, (original, draft) in enumerate(made):
         message = Message(paste=paste, position=i, text=original, draft={**draft, **(extra or {})})
+        message.reading = flow.reading_state
         flows.save_draft(message)
     LedgerEntry.objects.create(
         at=paste.pasted_at,
@@ -106,10 +107,12 @@ def receive_paste(
 
 def check_card(message: Message, post: QueryDict) -> None:
     """카드 폼이 초안을 바꾸기 전에 지나는 한 자리(건을 잠근 채 부른다). 정한 건이면
-    `AlreadyDecided`, 폼이 본 초안이 지금과 다르면 `flows.Stale`. 판을 싣지 않는 폼(Slack 확인은
-    지금 초안에서 만든다)은 견주지 않는다."""
+    `AlreadyDecided`, 읽는 중이라 잠겼거나 폼이 본 초안이 지금과 다르면 `flows.Stale`. 판을 싣지
+    않는 폼(Slack 확인은 지금 초안에서 만든다)은 견주지 않는다."""
     if message.state not in Message.OPEN:
         raise AlreadyDecided(message.state)
+    if message.reading in Message.BUSY:
+        raise flows.Stale
     seen = post.get("draft-version")
     if seen and seen != flows.version(message):
         raise flows.Stale
@@ -124,6 +127,19 @@ def rework(message_id: str, post: QueryDict, action: str) -> bool:
         return False
     card_changed(message)
     return True
+
+
+@transaction.atomic
+def by_hand(message_id: str, by: AbstractBaseUser) -> None:
+    """읽는 중인 건을 손으로 채운다 — 늦게 온 답은 버린다. 이미 읽기가 끝났으면 그대로."""
+    message = Message.objects.select_for_update().get(pk=message_id)
+    if message.state not in Message.OPEN:
+        raise AlreadyDecided(message.state)
+    if message.reading not in Message.BUSY:
+        return
+    message.reading, message.reading_why = Message.Reading.MANUAL, ""
+    message.save(update_fields=["reading", "reading_why"])
+    ai.ready(message.paste, [message.pk])
 
 
 @transaction.atomic
@@ -182,6 +198,8 @@ def _step(
     message = Message.objects.select_for_update().get(pk=message_id)
     if message.state not in from_:
         raise AlreadyDecided(message.state)
+    if message.reading in Message.BUSY:  # 읽는 중인 카드는 손으로 채우기 말고는 잠긴다
+        raise flows.Stale
     decided = to in (Message.State.CONFIRMED, Message.State.SKIPPED)
     message.state = to
     message.decided_at, message.decided_by_id = (now(), by.pk) if decided else (None, None)

@@ -25,6 +25,8 @@ from orders.tests.test_ledger_writes import NEW_ROW, _ready
 from orders.tests.test_rejected_card import EDITS, LATE, _ledger, _values
 from orders.tests.test_stale_card import STALE, _press
 
+pytestmark = pytest.mark.usefixtures("old_drafts")
+
 EDITED = ("77", "2026-04-20", "후문에 내려 주세요")
 
 

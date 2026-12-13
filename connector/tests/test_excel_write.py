@@ -27,6 +27,8 @@ from intake.models import LedgerEntry, Message
 from orders import reference
 from orders.models import OrderLine
 
+pytestmark = pytest.mark.usefixtures("old_drafts")
+
 DATA = Path(__file__).parents[2] / "orders" / "tests" / "data" / "reference.json"
 T0 = datetime(2026, 4, 14, 0, 0, tzinfo=UTC)
 

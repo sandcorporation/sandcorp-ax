@@ -15,6 +15,8 @@ from orders import reference
 from orders.models import OrderLine
 from orders.parser import Row
 
+pytestmark = pytest.mark.usefixtures("old_drafts")
+
 DATA = Path(__file__).parent / "data" / "reference.json"
 T0 = datetime(2026, 4, 14, 0, 0, tzinfo=UTC)
 BATCH = (
@@ -175,18 +177,6 @@ def test_tenant_a_messages_are_invisible_to_b(two_tenants: tuple[Seat, Seat]) ->
     with with_tenant(a.tenant):
         assert Message.objects.get().state == "pending"
     assert a.client.get(a.url("api/messages")).json()["items"][0]["state"] == "pending"
-
-
-def test_three_texts_pasted_at_once_become_three_drafts(two_tenants: tuple[Seat, Seat]) -> None:
-    from orders.tests.test_text_customer import THREE
-
-    a, _ = two_tenants
-    _load(a)
-    with use_clock(FixedClock(T0)):
-        assert a.client.post(a.url(), {"text": THREE}).status_code == 303
-    drafts = [m.draft for m in _messages(a)]
-    assert len(drafts) == 3
-    assert [d["customer"]["code"] is not None for d in drafts] == [True, True, True]
 
 
 def test_row_title_is_customer_then_candidate_then_sender(two_tenants: tuple[Seat, Seat]) -> None:

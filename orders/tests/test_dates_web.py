@@ -19,6 +19,8 @@ from orders.models import OrderLine
 from orders.tests.test_customers import _card, _fresh, _load, _page, _paste, _screen
 from slack import cards
 
+pytestmark = pytest.mark.usefixtures("old_drafts")
+
 SEOUL = ZoneInfo("Asia/Seoul")
 NOON = datetime(2026, 12, 12, 12, 0, tzinfo=SEOUL)
 ASKED = "박말순 상토 10포 "
@@ -76,23 +78,6 @@ def test_a_day_it_cannot_read_shows_the_words_until_a_date_is_typed(seat_a: Seat
         assert confirming.confirm_draft(m.pk, seat_a.user, via="slack") == 1
     assert _post(seat_a, m, delivery_date="2026-12-18").status_code == 303
     assert _delivered(seat_a, m) == ["2026-12-18"]
-
-
-@pytest.mark.parametrize(
-    ("clock", "day"),
-    [
-        (datetime(2026, 12, 12, 23, 59, tzinfo=SEOUL), "2026-12-12"),
-        (datetime(2026, 12, 13, 0, 1, tzinfo=SEOUL), "2027-01-12"),
-    ],
-)
-def test_received_day_turns_at_midnight_in_seoul(
-    two_tenants: tuple[Seat, Seat], clock: datetime, day: str
-) -> None:
-    a, _ = two_tenants
-    with use_clock(FixedClock(clock)):
-        _load(a)
-        (m,) = _paste(a, ASKED + "12일 배송")
-    assert m.draft["delivery_date"] == day
 
 
 def _old(who: Seat, m: Message, **changes: Any) -> P.Draft:

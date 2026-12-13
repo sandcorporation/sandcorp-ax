@@ -1,4 +1,4 @@
-"""읽기 → 거래처 → 품목 → 대조를 한 묶음에 돌린다. 앱과 평가 명령이 같이 쓴다.
+"""읽기 → 거래처 → 품목 → 대조. 앱의 읽기 일감(`orders.intake_read`)과 평가 명령이 같이 쓴다.
 
 DB 는 단어지도를 찾을 때만 읽고, 초안은 저장하지 않는다. 지난 주문(`rows`)은 부르는 쪽이 준다.
 """
@@ -82,6 +82,91 @@ def item_basis(text: str, code: str, sources: Sources) -> reading.ItemBasis:
     return reading.ItemBasis(sources.products, found, context)
 
 
+def read_first(
+    principal: Principal,
+    text: str,
+    *,
+    received: Received,
+    sources: Sources,
+    once: str,
+    trail: reading.Trail,
+) -> tuple[reading.Reading, reading.ItemBasis | None]:
+    """건 읽기. `once`(접수 때 정해진 거래처)가 있으면 그 맥락을 붙여 한 번에 읽는다."""
+    first = item_basis(text, once, sources) if once else None
+    answer = reading.read_case(
+        principal,
+        text,
+        received=received,
+        customers=sources.customers,
+        candidates=customer_candidates(text, sources.customers),
+        items=first,
+        trail=trail,
+    )
+    return answer, first
+
+
+def known_for(
+    case: Mapping[str, Any],
+    sources: Sources,
+    sender_codes: Sequence[str] = (),
+    skip: frozenset[str] = frozenset(),
+) -> Known:
+    return Known(
+        sources.customers,
+        sources.products,
+        customer_words=find_customers(case),
+        sender_codes=tuple(sender_codes),
+        skip=skip,
+    )
+
+
+def code_of(text: str, case: Mapping[str, Any], known: Known, received: Received) -> str:
+    """그 건의 거래처 코드. 정하지 못하면 빈 글."""
+    return customer_of(text, case, known, received)[0].code or ""
+
+
+def wants_items(case: Mapping[str, Any], skip: frozenset[str] = frozenset()) -> bool:
+    """품목을 읽을 건인가. 주문 아닌 건, 품목·수량이 모두 「하지 않는 일」이면 부르지 않는다."""
+    return case.get("kind") != "other" and not {"item", "qty"} <= skip
+
+
+def read_lines(
+    principal: Principal,
+    text: str,
+    case: Mapping[str, Any],
+    code: str,
+    *,
+    sources: Sources,
+    trail: reading.Trail,
+) -> tuple[reading.Reading, reading.ItemBasis]:
+    """품목 읽기: 그 건의 줄과 그 거래처의 맥락만 보낸다."""
+    start, end = span_of(case, lines_of(text))
+    basis = item_basis("\n".join(lines_of(text)[start - 1 : end]), code, sources)
+    answer = reading.read_items(principal, text, first=start, last=end, basis=basis, trail=trail)
+    return answer, basis
+
+
+def draft_of(
+    text: str,
+    case: Mapping[str, Any],
+    answer: Mapping[str, Any] | None,
+    known: Known,
+    basis: reading.ItemBasis | None,
+    received: Received,
+) -> Draft:
+    """건 읽기의 건 하나와 품목 답(없으면 None)을 대조해 초안을 낸다."""
+    if basis is not None:
+        known = replace(
+            known,
+            shown=basis.candidates.codes,
+            cut=basis.candidates.cut,
+            context=basis.context,
+        )
+    if answer is not None:
+        known = with_found(known, answer, code_of(text, case, known, received))
+    return check(text, case, answer, known, received)
+
+
 def read_bundle(
     principal: Principal,
     text: str,
@@ -93,63 +178,36 @@ def read_bundle(
 ) -> Bundle:
     """한 묶음을 읽고 건마다 초안을 낸다. `trail` 은 호출 이름(`reading.CASE` 등)마다 남길 것."""
     once = known_at_intake(text, sources.customers, sender_codes)
-    first = item_basis(text, once, sources) if once else None
-    cases = reading.read_case(
+    call = reading.ONCE if once else reading.CASE
+    cases, first = read_first(
         principal,
         text,
         received=received,
-        customers=sources.customers,
-        candidates=customer_candidates(text, sources.customers),
-        items=first,
-        trail=trail(reading.ONCE if first else reading.CASE),
+        sources=sources,
+        once=once,
+        trail=trail(call),
     )
     if cases.answer is None:
         return Bundle(failures=(cases.failure,))
     drafts: list[Draft] = []
     failures: list[str] = []
     for case in cases.answer["cases"]:
-        known = Known(
-            sources.customers,
-            sources.products,
-            customer_words=find_customers(case),
-            sender_codes=tuple(sender_codes),
-        )
-        code = customer_of(text, case, known, received)[0].code or ""
+        known = known_for(case, sources, sender_codes)
+        code = code_of(text, case, known, received)
         basis, answer = None, None
         if first and code == once:
             basis, answer = first, case
-        elif case.get("kind") != "other":
-            start, end = span_of(case, lines_of(text))
-            basis = item_basis("\n".join(lines_of(text)[start - 1 : end]), code, sources)
-            items = reading.read_items(
-                principal, text, first=start, last=end, basis=basis, trail=trail(reading.ITEMS)
+        elif wants_items(case):
+            items, basis = read_lines(
+                principal,
+                text,
+                case,
+                code,
+                sources=sources,
+                trail=trail(reading.ITEMS),
             )
             answer = items.answer
             if answer is None:
                 failures.append(items.failure)
-        drafts.append(_draft(text, case, answer, _with_basis(known, basis), code, received))
+        drafts.append(draft_of(text, case, answer, known, basis, received))
     return Bundle(tuple(drafts), tuple(failures))
-
-
-def _with_basis(known: Known, basis: reading.ItemBasis | None) -> Known:
-    if basis is None:
-        return known
-    return replace(
-        known,
-        shown=basis.candidates.codes,
-        cut=basis.candidates.cut,
-        context=basis.context,
-    )
-
-
-def _draft(
-    text: str,
-    case: Mapping[str, Any],
-    answer: Mapping[str, Any] | None,
-    known: Known,
-    code: str,
-    received: Received,
-) -> Draft:
-    if answer is not None:
-        known = with_found(known, answer, code)
-    return check(text, case, answer, known, received)

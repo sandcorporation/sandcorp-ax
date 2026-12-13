@@ -14,7 +14,7 @@ from intake.tests.test_ledger_copy import FARM_BOOK, FARM_MAP, OFFICE_BOOK, OFFI
 from orders import parser, services
 from orders.tests.test_export import _filed, _paste
 
-pytestmark = pytest.mark.django_db(transaction=True)
+pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.usefixtures("old_drafts")]
 
 
 def _with_who(

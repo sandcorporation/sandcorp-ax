@@ -19,6 +19,8 @@ from orders import reference
 from orders.models import OrderLine
 from proposals.models import CustomerProposal, ProposalMessage
 
+pytestmark = pytest.mark.usefixtures("old_drafts")
+
 DATA = Path(__file__).parent / "data" / "reference.json"
 HEAD = "--------------- 2026년 4월 14일 화요일 ---------------\n"
 NEW = HEAD + "[들녘농원] [오전 9:00] 상토 10포"

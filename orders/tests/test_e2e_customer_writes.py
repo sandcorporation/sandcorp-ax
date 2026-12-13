@@ -13,7 +13,11 @@ from accounts.testing import Seat, seat
 from orders.tests.test_customers import _step
 from orders.tests.test_ledger_writes import NEW_ROW, _drafted, _report
 
-pytestmark = [pytest.mark.e2e, pytest.mark.timeout(3, func_only=True)]
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.timeout(3, func_only=True),
+    pytest.mark.usefixtures("old_drafts"),
+]
 FAILED = {"error": "저장 실패: 디스크"}
 
 

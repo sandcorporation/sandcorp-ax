@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 from typing import Any, cast
 
+import pytest
 from sandcorp_kit.ai import service
 from sandcorp_kit.ai.models import AiRun
 from sandcorp_kit.ai.providers import AnthropicProvider
@@ -21,6 +22,8 @@ from sandcorp_kit.core.outbound.transport import Reply, Transmitter
 from accounts.testing import Seat
 from intake.models import LedgerEntry, Message
 from orders import ai
+
+pytestmark = pytest.mark.usefixtures("old_drafts")
 
 RECORDED = Path(__file__).parent / "data" / "recorded"
 TEXT = "김철수 사장님 내일 오전에 복합비료 20포 하고 상토 10포 보내주세요. 주소는 솔내읍 1번지예요."

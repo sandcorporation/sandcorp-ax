@@ -2,6 +2,7 @@
 
 from datetime import timedelta
 
+import pytest
 from sandcorp_kit.core.clock import FixedClock, use_clock
 from sandcorp_kit.core.context import with_tenant
 
@@ -12,6 +13,8 @@ from connector.fake_helper import LocalServer
 from connector.models import Write
 from orders import parser, services
 from orders.tests.test_hints import T0, _confirm, _load, _paste
+
+pytestmark = pytest.mark.usefixtures("old_drafts")
 
 FULL = {"received_at": "B", "customer_code": "C", "customer_name": "D", "code": "E", "qty": "F",
         "unit": "G", "at": "H", "by": "I", "source": "J"}  # fmt: skip

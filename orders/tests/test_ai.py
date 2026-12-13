@@ -25,6 +25,8 @@ from intake import ai as intake_ai
 from intake.models import FlowSettings, LedgerEntry, Message, Paste
 from orders import ai, parser, reference
 
+pytestmark = pytest.mark.usefixtures("old_drafts")
+
 DATA = Path(__file__).parent / "data" / "reference.json"
 # 1건: 거래처·수량이 빔. 2건: 품목이 빔. 3건: 다 채워짐.
 BATCH = (
@@ -244,11 +246,11 @@ def test_paste_answers_before_ai_and_worker_fills(two_tenants: tuple[Seat, Seat]
     assert fake.requests == []  # 응답은 AI 가 얼마나 느리든 부르기 전에 온다
     page = a.client.get(a.url()).content.decode()
     assert "AI 후보 찾는 중" in page and 'role="status"' in page
-    assert a.client.get(a.url("api/ai")).json() == {"working": 1}
+    assert a.client.get(a.url("api/ai")).json() == {"working": 1, "reading": {}}
     _work(fake)
     assert len(fake.requests) == 2
     assert _messages(a)[0].ai == {"customer": ["C001"], "lines": {"0": {"qty": 5}}}
-    assert a.client.get(a.url("api/ai")).json() == {"working": 0}
+    assert a.client.get(a.url("api/ai")).json() == {"working": 0, "reading": {}}
     page = a.client.get(a.url()).content.decode()
     assert "AI 후보 찾는 중" not in page and 'label="AI 후보"' in page
 
@@ -330,13 +332,16 @@ def test_job_that_gives_up_shows_reason(
     first = _messages(a)[0]
     page = a.client.get(a.url(f"?m={first.pk}")).content.decode()
     assert intake_ai.JOB_FAILED in page and first.state == Message.State.PENDING
-    assert a.client.get(a.url("api/ai")).json() == {"working": 0}
+    assert a.client.get(a.url("api/ai")).json() == {"working": 0, "reading": {}}
 
 
 def test_other_tenant_cannot_poll_ai(two_tenants: tuple[Seat, Seat]) -> None:
     a, b = two_tenants
     _load(a)
     _post(a, FakeProvider())
-    assert a.client.get(a.url("api/ai")).json() == {"working": 1}
+    assert a.client.get(a.url("api/ai")).json() == {"working": 1, "reading": {}}
     assert_closed(b, a, ["api/ai"])
-    assert b.client.get(b.url("api/ai")).json() == {"working": 0}  # A 의 묶음은 B 에 안 셈
+    assert b.client.get(b.url("api/ai")).json() == {
+        "working": 0,
+        "reading": {},
+    }  # A 의 묶음은 B 에 안 셈

@@ -11,7 +11,11 @@ from accounts.testing import seat
 from orders.models import OrderLine
 from orders.tests.test_customers import _load
 
-pytestmark = [pytest.mark.e2e, pytest.mark.timeout(3, func_only=True)]
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.timeout(3, func_only=True),
+    pytest.mark.usefixtures("old_drafts"),
+]
 
 
 @pytest.mark.parametrize("width", [1280, 390])

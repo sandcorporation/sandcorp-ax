@@ -102,6 +102,17 @@ class Message(TenantScoped):
 
     OPEN = (State.PENDING, State.HELD)  # 확인할 건에 남는 단계
 
+    class Reading(models.TextChoices):
+        """접수 때 일감으로 읽는 업무의 읽기 상태. 빈 값은 접수하면서 초안을 낸 건."""
+
+        CASE = "case", "읽는 중"
+        ITEMS = "items", "품목 읽는 중"
+        DONE = "read", "읽음"
+        FAILED = "failed", "실패"
+        MANUAL = "manual", "손으로"
+
+    BUSY = (Reading.CASE, Reading.ITEMS)  # 카드를 잠근다. 늦게 온 답은 이 상태일 때만 반영한다
+
     id = models.CharField(primary_key=True, max_length=26, default=new_ulid, editable=False)
     paste = models.ForeignKey(Paste, on_delete=models.PROTECT, related_name="messages")
     position = models.PositiveIntegerField()
@@ -116,6 +127,10 @@ class Message(TenantScoped):
     decided_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
     )
+    reading = models.CharField(max_length=8, choices=Reading.choices, blank=True, db_default="")
+    reading_why = models.CharField(max_length=200, blank=True, db_default="")  # 화면에 그대로
+    # 이 건을 낸 건 읽기: {"run": AI 실행, "index": 몇 번째 건}. 원문은 담지 않는다.
+    read_from = models.JSONField(null=True, blank=True)
 
     class Meta:
         ordering = ("paste__pasted_at", "position")

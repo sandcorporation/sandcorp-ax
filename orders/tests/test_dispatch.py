@@ -16,6 +16,8 @@ from intake.models import LedgerEntry, Message, PrintMark, Printout
 from orders import dispatch, parser, reference
 from orders.models import OrderLine
 
+pytestmark = pytest.mark.usefixtures("old_drafts")
+
 DATA = Path(__file__).parent / "data" / "reference.json"
 T0 = datetime(2026, 4, 14, 0, 0, tzinfo=UTC)
 DAY = "--------------- 2026년 4월 14일 화요일 ---------------\n"

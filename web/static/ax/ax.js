@@ -194,6 +194,35 @@ document.addEventListener("DOMContentLoaded", () => {
   setTimeout(poll, 3000);
 });
 
+// 읽는 중(data-read-poll): 열어 둔 잠긴 건이 다음 단계로 가면 다시 그린다. 다른 건을 고치는 중이면
+// 상태 줄만 바꾼다.
+document.addEventListener("DOMContentLoaded", () => {
+  const box = document.querySelector("[data-read-poll]");
+  if (!box) return;
+  const before = JSON.parse(document.getElementById("reading-now").textContent);
+  const open = box.dataset.openCase;
+  const poll = async () => {
+    try {
+      const response = await fetch(box.dataset.readPoll, { headers: { Accept: "application/json" } });
+      if (response.ok) {
+        const now = (await response.json()).reading;
+        if (open && now[open] !== before[open]) {
+          location.replace(`${location.pathname}?m=${open}`);
+          return;
+        }
+        if (!Object.keys(now).length) {
+          box.querySelector("[data-read-text]").textContent = "다 읽었습니다";
+          return;
+        }
+      }
+    } catch {
+      // 연결이 잠깐 끊겨도 다음 차례에 다시 묻는다.
+    }
+    setTimeout(poll, 2000);
+  };
+  setTimeout(poll, 2000);
+});
+
 // 좁은 화면 메뉴(data-open): 이름·남은 수가 보이는 서랍을 연다.
 document.addEventListener("click", (event) => {
   const opener = event.target instanceof Element && event.target.closest("[data-open]");
