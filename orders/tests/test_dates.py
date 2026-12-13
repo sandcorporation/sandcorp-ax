@@ -245,7 +245,7 @@ def test_the_day_said_is_not_copied_into_the_note() -> None:
 )
 def test_a_day_that_is_not_the_delivery_day_is_asked(words: str) -> None:
     draft = _draft(words)
-    assert (draft.delivery_date, [a.kind for a in draft.asks]) == ("", ["date"])
+    assert (draft.delivery_date, [a.kind for a in draft.asks or []]) == ("", ["date"])
     assert _lines(draft) == [("S1", 10)]
 
 
@@ -283,4 +283,4 @@ def test_a_day_mentioned_about_a_call_already_made_is_not_the_delivery_day() -> 
 
 def test_a_day_of_an_earlier_order_before_the_item_is_asked() -> None:
     draft = P.parse(REF, "박말순 5일 전에 시킨거랑 같은걸로 상토 10포", today=TODAY)
-    assert (draft.delivery_date, [a.kind for a in draft.asks]) == ("", ["date"])
+    assert (draft.delivery_date, [a.kind for a in draft.asks or []]) == ("", ["date"])
