@@ -32,6 +32,7 @@ FORM = re.compile(r'<form [^>]*action="/logout/"[^>]*>.*?</form>', re.S)
 TOKEN = re.compile(r'name="csrfmiddlewaretoken" value="([^"]+)"')
 AUTH_HOME = 'href="https://idp.example.test/"'
 LOGIN_NEEDED = 'data-blocked="unauthenticated"'
+NOT_SAVED = "저장하지 않았습니다"
 
 
 def _forms(body: str) -> list[str]:
@@ -159,7 +160,8 @@ def test_confirm_on_a_tab_left_open_after_logout_saves_nothing(db: None) -> None
     refused = _confirm(who, message)
 
     body = refused.content.decode()
-    assert refused.status_code in {401, 403} and LOGIN_NEEDED in body
+    assert refused.status_code in {401, 403} and LOGIN_NEEDED in body and NOT_SAVED in body
+    assert NOT_SAVED not in _page(who.client, who.url())  # 열기만 한 화면에는 없는 말
     assert "next=%2F&" in body or 'next=%2F"' in body  # 보낸 주소로 되돌아오면 405 다
     assert _fresh(who, message).state == message.state
 
@@ -230,11 +232,13 @@ def test_a_tab_of_the_previous_person_cannot_save_as_the_next(
         "/t/alpha/", {"csrfmiddlewaretoken": old_token, "text": PHONED}, headers=PAGE
     )
     body = saved.content.decode()
-    assert saved.status_code == 403
+    assert saved.status_code == 403 and NOT_SAVED in body
     assert 'href="/">첫 화면으로</a>' in body and len(_forms(body)) == 1  # 막다른 화면이 아니다
     stale = client.post("/logout/", {"csrfmiddlewaretoken": old_token}, headers=PAGE)
-    assert stale.status_code == 403 and len(_forms(stale.content.decode())) == 1
-    fresh = TOKEN.search(stale.content.decode())
+    said = stale.content.decode()
+    assert stale.status_code == 403 and len(_forms(said)) == 1 and _signed_in(client)
+    assert "로그아웃하지 않았습니다" in said and NOT_SAVED not in said
+    fresh = TOKEN.search(said)
     assert fresh
     done = client.post("/logout/", {"csrfmiddlewaretoken": fresh.group(1)})
     assert done.status_code == 303 and not _signed_in(client)
@@ -242,10 +246,14 @@ def test_a_tab_of_the_previous_person_cannot_save_as_the_next(
         assert not Message.objects.exists()
 
 
-def test_stale_csrf_without_a_login_asks_to_log_in(db: None) -> None:
+def test_stale_csrf_without_a_login(db: None) -> None:
     client = Client(enforce_csrf_checks=True)
-    response = client.post("/logout/", {"csrfmiddlewaretoken": "x" * 64}, headers=PAGE)
-    assert response.status_code == 403 and LOGIN_NEEDED in response.content.decode()
+    stale = {"csrfmiddlewaretoken": "x" * 64}
+    saved = client.post("/invites/1/accept/", stale, headers=PAGE)
+    body = saved.content.decode()
+    assert saved.status_code == 403 and LOGIN_NEEDED in body and NOT_SAVED in body
+    left = client.post("/logout/", stale, headers=PAGE)  # 이미 나간 사람
+    assert left.status_code == 303 and left["Location"] == "/"
 
 
 # ── 뒤로 가기: no-store ─────────────────────────────────────────────────────────────

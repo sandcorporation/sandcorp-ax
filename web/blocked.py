@@ -55,9 +55,10 @@ def _render(request: HttpRequest, code: str, status: int) -> HttpResponse:
         href = f"{settings.LOGIN_URL}?{urlencode({'next': back})}"
     else:
         href = "/"
-    return render(
-        request, "web/blocked.html", {"blocked": block, "href": href, "code": code}, status=status
-    )
+    # 보낸 폼이 로그인에 막혔으면 저장되지 않았다고 말한다.
+    unsaved = code == "unauthenticated" and request.method not in ("GET", "HEAD")
+    context = {"blocked": block, "href": href, "code": code, "unsaved": unsaved}
+    return render(request, "web/blocked.html", context, status=status)
 
 
 def login_required_page(request: HttpRequest, status: int) -> HttpResponse:
