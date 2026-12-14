@@ -17,9 +17,26 @@ from sandcorp_kit.ai.models import AiRun
 from sandcorp_kit.core.principal import Principal
 
 from orders import pipeline, reading
-from orders.check import MANY_SPEAKERS, Customer, Product, Received, loose_lines
-from orders.context import master
-from orders.draft import MARK_AI, MARK_PAST, MARK_SENDER, MARK_USUAL, Draft, Line, key_of
+from orders.check import (
+    MANY_SPEAKERS,
+    Customer,
+    Known,
+    Product,
+    Received,
+    loose_lines,
+    missed_lines,
+)
+from orders.context import customer_nicknames, master
+from orders.draft import (
+    MARK_AI,
+    MARK_PAST,
+    MARK_SENDER,
+    MARK_USUAL,
+    MISSED_LABEL,
+    Draft,
+    Line,
+    key_of,
+)
 from orders.models import Word
 
 DATA = Path(__file__).parent / "evals"
@@ -349,14 +366,20 @@ def judge(
     case: Case,
     drafts: Sequence[Draft],
     answers: Sequence[tuple[Mapping[str, Any], Mapping[str, Any] | None]] = (),
+    known: Known | None = None,
 ) -> None:
     """예문 하나의 초안을 기대 값과 견준다. 건은 차례로 맞춘다. `answers` 는 초안과 짝인
-    (건 읽기의 건, 품목 답)이고, 있으면 틀린 칸에 그 칸의 AI 답을 붙인다."""
+    (건 읽기의 건, 품목 답)이고, 있으면 틀린 칸에 그 칸의 AI 답을 붙인다. `known` 은 앱이 빠진 건을
+    볼 때 쓰는 거래처·품목이다."""
     expect = case.expect
     # 여러 사람이 섞였다고 막은 건은 모자란 건·줄을 직원이 보고 나눈다 — 말없이 틀림이 아니다.
     blocked = [d for d in drafts if d.customer.reason == MANY_SPEAKERS]
-    if blocked and len(drafts) < len(expect):
-        score.ask("건", case.id, len(expect), MANY_SPEAKERS, None)
+    # 빠진 건일 수 있다고 묶음을 세운 글(#458)의 모자란 건도 그렇다.
+    why = MANY_SPEAKERS if blocked else ""
+    if not why and missed_lines(case.text, drafts, known or Known()):
+        why = MISSED_LABEL
+    if why and len(drafts) < len(expect):
+        score.ask("건", case.id, len(expect), why, None)
     else:
         score.put("건", case.id, len(expect), len(drafts))
     loose = [u.text for u in loose_lines(case.text, drafts)]
@@ -469,6 +492,7 @@ def run(
     meter = CostMeter(cap)
     report = Report(model, len(cases))
     customers, products = master()
+    nicknames = customer_nicknames()
     for case in cases:
         spent, ms = meter.spent, meter.ms
         sources = pipeline.Sources(
@@ -496,7 +520,8 @@ def run(
         report.failures += [f"[{case.id}] {why}" for why in bundle.failures]
         report.details += bundle.details
         if bundle.drafts:  # 건 읽기가 실패하면 판정하지 않는다
-            judge(report.score, case, bundle.drafts, bundle.answers)
+            known = Known(sources.customers, sources.products, nicknames=nicknames)
+            judge(report.score, case, bundle.drafts, bundle.answers, known)
     return report
 
 

@@ -156,6 +156,7 @@ def confirm(
     """
     message = Message.objects.select_for_update().select_related("paste").get(pk=message_id)
     check_card(message, post)
+    _check_missed(message, post)
     result = flows.of(message).confirm(message, post, by)
     message.state, message.decided_at, message.decided_by_id = (
         Message.State.CONFIRMED,
@@ -187,6 +188,19 @@ def confirm(
     return result
 
 
+def _check_missed(message: Message, post: QueryDict | None) -> None:
+    """이 건으로 묶음이 끝나는데 빠진 건일 수 있는 줄이 남았으면, 화면이 보인 그 줄들을 봤다는
+    값이 있어야 한다(#458). 줄이 달라졌으면 다시 보인다."""
+    Paste.objects.select_for_update().get(pk=message.paste_id)  # 마지막 두 건을 함께 끝내지 않게
+    others = Message.objects.filter(paste_id=message.paste_id, state__in=Message.OPEN)
+    if others.exclude(pk=message.pk).exists():
+        return
+    lines = flows.of(message).missed(message.paste)
+    seen = post.get(flows.SEEN_MISSED) if post is not None else None
+    if lines and seen != flows.digest(lines):
+        raise flows.Missing([{"field": flows.SEEN_MISSED, "msg": "남은 줄 확인"}])
+
+
 def _step(
     message_id: str,
     by: AbstractBaseUser,
@@ -195,6 +209,7 @@ def _step(
     to: str,
     action: str,
     post: QueryDict | None = None,
+    closing: bool = False,  # 직원이 건을 끝낸다 — `_check_missed` 를 지난다
 ) -> None:
     if to == Message.State.SKIPPED:  # 버리기도 확인과 같은 차례(흐름의 제안 → 건)로 잠근다
         peek = Message.objects.select_related("paste").get(pk=message_id)
@@ -204,6 +219,8 @@ def _step(
         raise AlreadyDecided(message.state)
     if message.reading in Message.BUSY:  # 읽는 중인 카드는 손으로 채우기 말고는 잠긴다
         raise flows.Stale
+    if closing:
+        _check_missed(message, post)
     decided = to in (Message.State.CONFIRMED, Message.State.SKIPPED)
     message.state = to
     message.decided_at, message.decided_by_id = (now(), by.pk) if decided else (None, None)
@@ -240,6 +257,7 @@ def skip(message_id: str, by: AbstractBaseUser, post: QueryDict | None = None) -
         to=Message.State.SKIPPED,
         action=LedgerEntry.Action.SKIPPED,
         post=post,
+        closing=True,
     )
 
 

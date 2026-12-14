@@ -304,14 +304,8 @@ def _phone(value: str) -> str:
     return "".join(c for c in value if c.isdigit())
 
 
-def _mixed(
-    rows: Sequence[str],
-    span: tuple[int, int],
-    case: Mapping[str, Any],
-    items: Mapping[str, Any] | None,
-    known: Known,
-) -> set[str] | None:
-    """건 하나에 말한 사람이나 거래처가 둘 이상인가(`speakers.mixed`)."""
+def _directory(known: Known) -> tuple[dict[str, set[str]], dict[str, set[str]], list[str]]:
+    """(거래처를 부르는 말 → 거래처, 전화번호 → 거래처, 품목 이름) — 말은 모두 `key_of`."""
     names: dict[str, set[str]] = {}
     phones: dict[str, set[str]] = {}
     for c in known.customers:
@@ -324,6 +318,18 @@ def _mixed(
     for key, code in known.nicknames:
         if len(key) > 1 and code in master:
             names.setdefault(key, set()).add(code)
+    return names, phones, [key for p in known.products if (key := key_of(p.name))]
+
+
+def _mixed(
+    rows: Sequence[str],
+    span: tuple[int, int],
+    case: Mapping[str, Any],
+    items: Mapping[str, Any] | None,
+    known: Known,
+) -> set[str] | None:
+    """건 하나에 말한 사람이나 거래처가 둘 이상인가(`speakers.mixed`)."""
+    names, phones, goods_names = _directory(known)
 
     def cited(data: object, within: tuple[int, int] | None = span) -> speakers.At | None:
         quote = _quote(data, rows, within)
@@ -341,7 +347,7 @@ def _mixed(
     evidence = speakers.Evidence(
         names,
         phones,
-        [key for p in known.products if (key := key_of(p.name))],
+        goods_names,
         cites([party.get("address"), *(case.get("notes") or []), *(case.get("handoffs") or [])]),
         cited(case.get("sender"), None),
         cited(case.get("customer")),
@@ -883,7 +889,7 @@ def _base_lost(draft: Draft, case: Mapping[str, Any]) -> bool:
     return value not in (None, "", draft.date)
 
 
-def _masked(draft: Draft, case: Mapping[str, Any], rows: Sequence[str], known: Known) -> list[str]:
+def _masked(draft: Draft, rows: Sequence[str], known: Known) -> list[str]:
     """날짜 말을 찾을 줄. 대화 머리줄과 거래처·품목·주소로 쓰인 말 안의 글자는 비운다."""
     cells: set[tuple[int, int]] = set()
 
@@ -894,7 +900,7 @@ def _masked(draft: Draft, case: Mapping[str, Any], rows: Sequence[str], known: K
     sources = [s for name in header for s in draft.evidence.get(name, [])]
     for line in draft.lines:  # 첫 근거가 적힌 말
         sources += [*line.evidence.get("code", [])[:1], *line.evidence.get("spec", [])]
-    sources += [q.source() for x in case.get("speakers") or [] if (q := _quote(x, rows))]
+    sources += draft.speakers
     for source in sources:
         if source.quote:
             for start, end in _Quote(source.line, source.quote).spans(rows):
@@ -994,7 +1000,7 @@ def _delivery(
             found.setdefault(day.isoformat(), (quote, literal))
             cited.add(quote.line)
     said = [f"「{q.quote}」" for q in failed]
-    masked = _masked(draft, case, rows, known)
+    masked = _masked(draft, rows, known)
     if not (failed or lost) and len(found) == 1:  # 같은 줄에 고른 날과 어긋나는 말이 있는가
         ((day_text, (quote, _)),) = found.items()
         undone = _covered(
@@ -1035,6 +1041,7 @@ def _delivery(
 
 def _header(draft: Draft, case: Mapping[str, Any], rows: Sequence[str], received: Received) -> None:
     """보낸 사람·받은 날·시각 — 대화의 머리줄, 없으면 접수한 것."""
+    draft.speakers = [q.source() for x in case.get("speakers") or [] if (q := _quote(x, rows))]
     if sender := _quote(case.get("sender"), rows):
         draft.sender = sender.quote.strip()
         draft.evidence["sender"] = [sender.source()]
@@ -1169,6 +1176,44 @@ def loose_lines(text: str, drafts: Sequence[Draft]) -> list[Unused]:
         for number, line in enumerate(rows, 1)
         if number not in inside and any(_leftover(number, line, covered))
     ]
+
+
+def missed_lines(text: str, drafts: Sequence[Draft], known: Known) -> list[Unused]:
+    """어느 건에도 들지 않은 줄 가운데 빠진 건일 수 있는 것 — 나온 건의 것이 아닌 거래처의
+    이름·전화나 보낸 사람 표시가 남았다."""
+    rows = lines_of(text)
+    loose = loose_lines(text, drafts)
+    names, phones, goods = _directory(known)
+    taken: set[str] = set()
+    people: list[tuple[speakers.At, bool]] = []
+    for d in drafts:
+        if not d.span:
+            continue
+        aside = [  # 배송지·비고 속의 가게 이름은 나온 건의 거래처가 아니다
+            (s.line, s.quote)
+            for name in ("party.address", "note", "handoff")
+            for s in d.evidence.get(name, [])
+        ]
+        here = speakers.Evidence(names, phones, goods, aside)
+        taken = taken.union(*speakers.mentions(rows, (d.span[0], d.span[1]), here))
+        taken |= {d.customer.code} if d.customer.code else set()
+        people += [((s.line, s.quote), False) for s in d.evidence.get("sender", [])]
+        people += [((s.line, s.quote), False) for s in d.speakers]
+        people += [((s.line, s.quote), True) for s in d.evidence.get("customer", [])]
+
+    def called(word: str) -> set[str]:
+        said = _names(word)
+        return _called(word, known) | {code for key, code in known.nicknames if key in said}
+
+    found = speakers.strangers(
+        rows,
+        {u.line for u in loose},
+        speakers.Evidence(names, phones, goods),
+        taken,
+        people,
+        called,
+    )
+    return [u for u in loose if u.line in found]
 
 
 def _said_again(

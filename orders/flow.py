@@ -25,6 +25,7 @@ from intake import flows, shell
 from intake.models import Message, Paste
 from orders import (
     confirming,
+    context,
     customers,
     dispatch,
     intake_read,
@@ -35,7 +36,7 @@ from orders import (
 )
 from orders import draft as drafting
 from orders.catalog import Reference, customer_label, md, short_customer_label
-from orders.check import loose_lines
+from orders.check import Known, loose_lines, missed_lines
 from orders.draft import KIND_LABEL, MAYBE_ITEM, CustomerPick, Draft, Link, Number, number
 from orders.ledger import LINK_MANUAL, Row, needs_price, refresh_links, suspect_duplicates
 from orders.models import Customer, OrderLine
@@ -373,6 +374,17 @@ class OrderFlow(flows.Flow):
         drafts = [drafting.draft_from_dict(m.draft) for m in messages if m.draft.get("span")]
         return [u.text for u in loose_lines(paste.text, drafts)] if drafts else []
 
+    def missed(self, paste: Paste) -> list[str]:
+        messages = list(paste.messages.all())
+        if any(m.reading in Message.BUSY for m in messages):
+            return []
+        drafts = [drafting.draft_from_dict(m.draft) for m in messages if m.draft.get("span")]
+        if not drafts:
+            return []
+        customers_, products = context.master()
+        known = Known(customers_, products, nicknames=context.customer_nicknames())
+        return [u.text for u in missed_lines(paste.text, drafts, known)]
+
     def page_context(self) -> dict[str, Any]:
         return {"ref": reference.current()}
 
@@ -442,6 +454,8 @@ class OrderFlow(flows.Flow):
             dups=[m["msg"] for m in error.missing if m["field"].endswith(".dup")],
             missing={m["field"] for m in error.missing},
         )
+        if flows.SEEN_MISSED in card.missing:
+            why = "남은 줄을 확인해 주세요."
         card.extra.update(why=why, picks=panel_picks(post), gone_note=gone_note)
         if change.lines_posted:
             card.extra["at"] = {i: line.at for i, line in enumerate(change.lines)}
@@ -528,7 +542,10 @@ class OrderFlow(flows.Flow):
 
     def screen_marks(self, message: Message) -> list[str]:
         new = services.fresh(drafting.draft_from_dict(message.draft))
-        return drafting.screen_marks(new) if new else []
+        marks = drafting.screen_marks(new) if new else []
+        if self.missed(message.paste):
+            marks.append(drafting.MISSED_LABEL)
+        return marks
 
     def headline(self, message: Message) -> str:
         """「보낸 사람 · 본문」 — 원문의 날짜 줄·[이름] [시각] 머리는 뺀다."""

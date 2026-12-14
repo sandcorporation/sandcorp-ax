@@ -82,6 +82,8 @@ class Group:
     """주소(`?m=`)가 가리킨 버린 건 — 그 묶음의 「버림」을 펼치고 되살리기에 초점."""
     loose: list[str] = field(default_factory=list)
     """어느 건에도 들지 않은 원문 줄."""
+    missed: list[str] = field(default_factory=list)
+    """`loose` 가운데 빠진 건일 수 있는 줄(#458)."""
 
     @property
     def done(self) -> int:
@@ -177,6 +179,7 @@ def _groups(
             group.opened = message.pk
     for group in groups.values():
         group.loose = flow.loose(group.paste)
+        group.missed = flow.missed(group.paste) if group.loose else []
     return sorted(groups.values(), key=lambda g: g.paste.pasted_at, reverse=True)
 
 
@@ -254,6 +257,10 @@ def _page(
         **flow.page_context(),
     }
     if current:
+        # 이 건으로 묶음이 끝난다 — 빠진 건일 수 있는 줄을 봤다고 해야 끝난다
+        unseen = next((g.missed for g in groups if g.rows == [current]), [])
+        if unseen:
+            context |= {"missed": unseen, "missed_seen": flows.digest(unseen)}
         card = current.card
         state = ai_status.get(card.message.pk)
         ai_alerts = [flows.Alert("AI 후보 없음.", state.reason)] if state and state.reason else []

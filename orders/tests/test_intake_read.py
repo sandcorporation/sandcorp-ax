@@ -150,7 +150,8 @@ def test_a_mail_from_a_known_sender_is_read_once(two_tenants: tuple[Seat, Seat])
     _work(fake)
     _work(fake)
     url = a.url(f"m/{first.pk}/")
-    assert a.client.post(url, form(_fresh(a, first), a)).status_code == 303
+    day = {"delivery_date": "2026-12-15"}  # 「내일」을 AI 가 배송일로 안 내면 직원이 넣는다
+    assert a.client.post(url, form(_fresh(a, first), a, **day)).status_code == 303
     second = _post(a, fake, "선우길 석회 두포")
     mail(second)
     _work(fake)  # 같은 보낸 사람의 확인한 건이 한 곳 — 한 번에 읽는다
@@ -372,6 +373,8 @@ def test_a_date_in_the_note_is_written_beside_the_words_and_printed(
     _work(fake)
     m = _fresh(a, m)
     assert m.draft["note"] == "내일 오전(12/15) / 20일엔 경비실"
-    assert a.client.post(a.url(f"m/{m.pk}/"), form(m, a)).status_code == 303
+    assert m.draft["delivery_date"] == ""  # 비고에 둔 날짜 말도 배송일을 묻는다
+    sent = form(m, a, delivery_date="2026-12-15")
+    assert a.client.post(a.url(f"m/{m.pk}/"), sent).status_code == 303
     page = a.client.get(a.url("dispatch/?day=2026-12-15")).content.decode()
     assert "내일 오전(12/15) / 20일엔 경비실" in page

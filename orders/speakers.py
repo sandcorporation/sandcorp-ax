@@ -47,7 +47,7 @@ def occurrences(text: str, keys: Collection[str]) -> Iterator[tuple[int, int, st
             at = joined.find(key, at + 1)
 
 
-def _mentions(rows: Sequence[str], span: tuple[int, int], e: Evidence) -> list[set[str]]:
+def mentions(rows: Sequence[str], span: tuple[int, int], e: Evidence) -> list[set[str]]:
     """건의 줄에 적힌 거래처의 이름·전화마다 그것이 가리키는 거래처."""
     out: list[set[str]] = []
     for n in range(span[0], span[1] + 1):
@@ -150,6 +150,38 @@ def _speakers(
     return out
 
 
+def _same(a: str, b: str, called: Callable[[str], set[str]]) -> bool:
+    x, y = key_of(a), key_of(b)
+    return x in y or y in x or bool(called(a) & called(b))
+
+
+def strangers(
+    rows: Sequence[str],
+    numbers: Collection[int],
+    e: Evidence,
+    taken: Collection[str],
+    people: Sequence[tuple[At, bool]],
+    called: Callable[[str], set[str]],
+) -> set[int]:
+    """`numbers` 의 줄 가운데 이미 나온 건의 것이 아닌 거래처나 보낸 사람이 적힌 줄.
+
+    `taken` 은 나온 건의 거래처, `people` 은 나온 건의 보낸 사람·말한 사람 인용과 그것을 괄호
+    자리로만 볼지."""
+    out = {
+        n for n in numbers if any(codes.isdisjoint(taken) for codes in mentions(rows, (n, n), e))
+    }
+    for anchor, bracketed in people:
+        for n, word in _same_slot(rows, (1, len(rows)), anchor, bracketed=bracketed):
+            if (
+                n in numbers
+                and key_of(word) not in e.products
+                and not called(word) & set(taken)
+                and not any(_same(word, who, called) for (_, who), _ in people)
+            ):
+                out.add(n)
+    return out
+
+
 def mixed(
     rows: Sequence[str],
     span: tuple[int, int],
@@ -161,12 +193,11 @@ def mixed(
     `called` 는 그 말이 가리키는 거래처다."""
 
     def same(a: str, b: str) -> bool:
-        x, y = key_of(a), key_of(b)
-        return x in y or y in x or bool(called(a) & called(b))
+        return _same(a, b, called)
 
-    mentions = _mentions(rows, span, e)
+    named = mentions(rows, span, e)
     speakers = _speakers(rows, span, e, same)
-    two = any(a.isdisjoint(b) for a, b in combinations(mentions, 2))
+    two = any(a.isdisjoint(b) for a, b in combinations(named, 2))
     if not two and all(same(a, b) for a, b in combinations(speakers, 2)):
         return None
-    return set().union(*mentions, *(called(w) for w in speakers))
+    return set().union(*named, *(called(w) for w in speakers))

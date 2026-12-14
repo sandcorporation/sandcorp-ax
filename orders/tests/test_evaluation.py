@@ -21,7 +21,7 @@ from accounts.testing import Seat
 from intake.models import Paste
 from orders import evaluation, reading
 from orders.check import MANY_SPEAKERS
-from orders.draft import MARK_PAST, MARK_SENDER, CustomerPick, Draft, Line, Unused
+from orders.draft import MARK_PAST, MARK_SENDER, CustomerPick, Draft, Line, Source, Unused
 from orders.models import Word
 
 MODEL = "claude-haiku-5-5"
@@ -209,6 +209,27 @@ def test_judge_counts_a_held_merged_case_as_asked() -> None:
             silent,
             int(bool(reason)),
         )
+
+
+def test_judge_counts_a_case_the_app_would_stop_as_asked() -> None:
+    """빠진 건일 수 있다고 앱이 세우는 글의 모자란 건은 물음, 아니면 말없이 틀림이다."""
+    expect: tuple[dict[str, object], ...] = tuple(
+        {"kind": "order", "customer": c, "delivery": "2026-12-15", "lines": []}
+        for c in ("C01", "C02")
+    )
+    for second, stopped in (("[박사장] 설탕 1포", 1), ("설탕 1포", 0)):
+        case = evaluation.Case("x", f"[김사장] 쌀 2포\n{second}", expect)
+        draft = Draft(
+            original=case.text,
+            customer=CustomerPick("C01"),
+            date="2026-12-14",
+            delivery_date="2026-12-15",
+            span=[1, 1],
+            evidence={"sender": [Source(1, "김사장")]},
+        )
+        score = evaluation.Score()
+        evaluation.judge(score, case, [draft])
+        assert (score.asked["건"], score.silent["건"]) == (stopped, 1 - stopped)
 
 
 def _answer(data: object) -> LlmResponse:

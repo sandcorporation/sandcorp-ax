@@ -25,6 +25,7 @@ from orders.check import (
     SaidWord,
     check,
     loose_lines,
+    missed_lines,
 )
 from orders.draft import DATE_GUESSED, draft_from_dict, draft_to_dict
 from orders.wordmap import Found, Hit
@@ -968,7 +969,7 @@ def _dated(
 ) -> Row:
     """「찰보리 2포」 주문. `delivery`·`day` 는 AI 가 낸 배송일 인용과 푼 날."""
     if delivery:
-        case["delivery"] = [at(delivery, **{"from": "2026-12-14", "date": day})]
+        case["delivery"] = [{**at(delivery), "from": "2026-12-14", "date": day}]
     return Row(name, order(body), want, [item("찰보리", qty=q(2, "2포"))], {**ME, **case})
 
 
@@ -1129,6 +1130,49 @@ def test_lines_outside_every_case_and_cancel_of_reading_other() -> None:
     )
     assert draft.lines == []
     assert [(u.line, u.text) for u in loose_lines(text, [draft])] == [(3, "늘 감사합니다")]
+
+
+_FIRST = "[김지어] [오전 9:00] 찰보리 2포"  # 이 줄만 건이 된다
+_PAST = {**ME, "sender": at("김지어", 1)}
+
+
+@pytest.mark.parametrize(
+    ("rest", "want"),
+    [
+        # 빠진 건일 수 있다
+        ("[박사장] [오전 9:10] 흑미 1박스", [2]),  # 다른 보낸 사람 표시
+        ("바다분식은 흑미 1박스", [2]),  # 다른 거래처의 이름
+        ("흑미 1박스 010-0000-1002", [2]),  # 전화
+        ("바다집 흑미 1박스", [2]),  # 별명
+        ("[박사장] [오전 9:10] 바다분식이에요 취소요\n수고하세요", [2]),
+        # 아니다
+        ("늘 수고하세요", []),
+        ("[김지어] [오전 9:05] 고마워요", []),  # 같은 보낸 사람
+        ("[행복식당] [오전 9:05] 고마워요", []),  # 같은 거래처의 다른 표시
+        ("연락은 010-0000-1001 로 주세요", []),
+        ("김지어 드림", []),
+    ],
+)
+def test_missed_lines(rest: str, want: list[int]) -> None:
+    text = f"{_FIRST}\n{rest}"
+    known = Known(customers=CUSTOMERS, products=PRODUCTS, nicknames=(("바다집", "C2"),))
+    case = {"first": 1, "last": 1, "kind": "order", **_PAST}
+    draft = check(text, case, {"lines": [item("찰보리", line=1)]}, known, RECEIVED)
+    assert [
+        u.line for u in missed_lines(text, [draft_from_dict(draft_to_dict(draft))], known)
+    ] == want
+
+
+def test_another_shop_written_as_the_address() -> None:
+    known = Known(customers=CUSTOMERS, products=PRODUCTS)
+    case = {"first": 1, "last": 2, "kind": "order", **ME, "party": {"address": at("바다분식 앞")}}
+    text = "행복식당\n찰보리 2포 바다분식 앞"
+    draft = check(text, case, {"lines": [item("찰보리")]}, known, RECEIVED)
+    assert missed_lines(text, [draft], known) == []
+    # 배송지로 읽힌 가게가 따로 낸 주문은 나온 건의 거래처가 아니다
+    more = f"{text}\n바다분식은 흑미 1박스"
+    draft = check(more, case, {"lines": [item("찰보리")]}, known, RECEIVED)
+    assert [u.line for u in missed_lines(more, [draft], known)] == [3]
 
 
 def test_old_and_new_drafts_open() -> None:

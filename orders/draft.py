@@ -230,6 +230,7 @@ class Draft:
     asks: list[Ask] | None = None
     party: Party = field(default_factory=Party)
     span: list[int] = field(default_factory=list)  # 건의 첫 줄·끝 줄(1부터)
+    speakers: list[Source] = field(default_factory=list)  # AI 가 낸 말한 사람
     marks: dict[str, str] = field(default_factory=dict)
     evidence: dict[str, list[Source]] = field(default_factory=dict)
     questions: list[Question] = field(default_factory=list)
@@ -269,6 +270,9 @@ class Draft:
     def date_guessed(self) -> bool:
         """글에 날짜 말이 없어 저절로 채운 배송일. 새 주문에만 쓴다(#372)."""
         return self.date_flag == DATE_GUESSED
+
+
+MISSED_LABEL = "빠진 건이 있을 수 있음"
 
 
 def screen_marks(draft: Draft) -> list[str]:
@@ -332,6 +336,7 @@ def draft_from_dict(data: Mapping[str, Any]) -> Draft:
     d["customer"] = _known(CustomerPick, d.get("customer") or {})
     d["lines"] = [_line(x) for x in d.get("lines") or []]
     d["removed"] = _each(Source, d.get("removed"))
+    d["speakers"] = _each(Source, d.get("speakers"))
     for name, cls in (
         ("past_orders", PastOrder),
         ("links", Link),

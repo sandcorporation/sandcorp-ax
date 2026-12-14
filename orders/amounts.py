@@ -264,7 +264,7 @@ def _starts_word(text: str, i: int) -> bool:
 
 
 def _after(day: date | None, base: date | None, days: int) -> bool:
-    return bool(day and base) and day == base + timedelta(days=days)
+    return day is not None and base is not None and day == base + timedelta(days=days)
 
 
 def _named_days(text: str, day: date | None, base: date | None) -> Iterator[tuple[int, int, bool]]:
@@ -283,9 +283,9 @@ def _named_day(text: str, i: int, day: date | None, base: date | None) -> tuple[
     if head in WEEKDAYS:
         for tail in ("요일", "욜"):
             if text.startswith(tail, i + 1):
-                return i + 1 + len(tail), bool(day) and day.weekday() == WEEKDAYS.index(head)
+                return i + 1 + len(tail), day is not None and day.weekday() == WEEKDAYS.index(head)
     if head == "(" and text[i + 2 : i + 3] == ")" and (inner := text[i + 1]) in WEEKDAYS:
-        return i + 3, bool(day) and day.weekday() == WEEKDAYS.index(inner)
+        return i + 3, day is not None and day.weekday() == WEEKDAYS.index(inner)
     for word, ahead, first in _FROM_BASE:
         if not text.startswith(word, i) or (first and not _starts_word(text, i)):
             continue
@@ -302,7 +302,6 @@ def _named_day(text: str, i: int, day: date | None, base: date | None) -> tuple[
 
 def _named_span(text: str, i: int, day: date | None, base: date | None) -> tuple[int, bool]:
     """「다음 주」「이번 달」「주말」 — 그 주·달 안의 날이면 맞는다."""
-    known = day is not None and base is not None
     weekend = day is not None and day.weekday() >= 5
     for word, ahead, first in _WEEKS:
         if not text.startswith(word, i) or (first and not _starts_word(text, i)):
@@ -312,14 +311,21 @@ def _named_span(text: str, i: int, day: date | None, base: date | None) -> tuple
             at += 1
         unit, tail = text[at : at + 1], text[at + 1 : at + 2]
         if unit == "주" and tail not in ("문", "소", "세"):  # 「이번 주문」「다음 주소」「주세요」
-            weeks = known and (
-                (day - timedelta(days=day.weekday())) - (base - timedelta(days=base.weekday()))
-            ) == timedelta(weeks=ahead)
+            weeks = (
+                day is not None
+                and base is not None
+                and (day - timedelta(days=day.weekday())) - (base - timedelta(days=base.weekday()))
+                == timedelta(weeks=ahead)
+            )
             if tail == "말":
                 return at + 2, weeks and weekend
             return at + 1, weeks
         if unit == "달" and tail != "라":  # 「다음 달라」
-            months = known and (day.year - base.year) * 12 + day.month - base.month == ahead
+            months = (
+                day is not None
+                and base is not None
+                and (day.year - base.year) * 12 + day.month - base.month == ahead
+            )
             return at + 1, months
     if text.startswith("주말", i):
         return i + 2, weekend
@@ -360,8 +366,8 @@ def _numbered_days(
                 or (sep == "." and rest[:1].isascii() and rest[:1].isalpha())
             ):
                 continue
-            agrees = bool(day) and (day.month, day.day) == (m, d)
-            yield start, end, agrees and (not year or day.year == values[0])
+            agrees = day is not None and (day.month, day.day) == (m, d)
+            yield start, end, agrees and (not year or (day is not None and day.year == values[0]))
             continue
         value = values[0]
         rest = text[end:].lstrip(" ")
@@ -369,10 +375,10 @@ def _numbered_days(
         joined = opened and not text[opened[1] : start].strip() and not rest.startswith(counted)
         if opened and joined:  # 「12월 18」「12월 18일」
             stop = at + 1 if rest.startswith("일") else end
-            yield opened[0], stop, bool(day) and (day.month, day.day) == (opened[2], value)
+            yield opened[0], stop, day is not None and (day.month, day.day) == (opened[2], value)
             continue
         if opened:
-            yield opened[0], opened[1], bool(day) and day.month == opened[2]
+            yield opened[0], opened[1], day is not None and day.month == opened[2]
         if rest.startswith("월") and 1 <= value <= 12:
             month = (start, at + 1, value)
         elif rest.startswith(("일", "주")):
@@ -388,9 +394,9 @@ def _numbered_days(
                 and not after.startswith(_NOT_A_DAY)
                 and not later.startswith("동안")
             ):
-                yield start, at + 1, bool(day) and day.day == value
+                yield start, at + 1, day is not None and day.day == value
     if month:
-        yield month[0], month[1], bool(day) and day.month == month[2]
+        yield month[0], month[1], day is not None and day.month == month[2]
 
 
 def _digit_runs(text: str) -> Iterator[tuple[int, int]]:
