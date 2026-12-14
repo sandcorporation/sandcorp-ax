@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 import pytest
 from sandcorp_kit.ai.providers import JSON, FakeProvider, LlmResponse, Usage
 from sandcorp_kit.ai.slots import llm_provider
-from sandcorp_kit.core import worker
+from sandcorp_kit.core import shutdown, worker
 from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.core.errors import InvalidArgs
@@ -770,3 +770,22 @@ def test_a_cleared_suggestion_stays_cleared_when_another_answer_arrives() -> Non
     refresh(admin, waiting, col_0_C="")
     arrive(answer_sheets(sheet("메모장", "products", "A", ("B", "name"))))
     assert picked(screen(admin)) == ("customers", "A", {"B": "name"})
+
+
+def test_cut_between_proposals_and_ledger_keeps_neither(monkeypatch: pytest.MonkeyPatch) -> None:
+    """제안이 담긴 탭은 다시 묻지 않는다 — 원장 줄(비용) 없이 제안만 남지 않는다."""
+
+    def cut(**_: object) -> None:
+        raise shutdown.Interrupted
+
+    who = seat("alpha", role="admin")
+    read(who)
+    with monkeypatch.context() as patch, pytest.raises(shutdown.Interrupted):
+        patch.setattr(LedgerEntry.objects, "create", cut)
+        suggest(who, answer(("B", "name")))
+    shutdown.reset()
+    with llm_provider.override({"fake": answer(("B", "name"))}):
+        worker.run_once("test")
+    with with_tenant(who.tenant):
+        assert LedgerEntry.objects.filter(action=LedgerEntry.Action.AI_SUGGESTED).count() == 1
+        assert ColumnMap.objects.filter(column="B", model_field="name").count() == 1

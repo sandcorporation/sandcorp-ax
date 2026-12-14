@@ -37,6 +37,7 @@ from intake.money import LIMIT_STOPS, monthly_limit
 
 ADMIN_ROLES = ("owner", "admin")
 TOPIC = "intake.ai.suggest"
+LIMIT_MAIL_TOPIC = "intake.ai.limit_mail"
 ATTEMPTS = 3  # 1분·5분 뒤 다시 — 그래도 안 되면 확인할 건에 「후보 없음」으로 남는다
 NEAR = Decimal("0.8")  # 한도 근접 알림
 
@@ -58,38 +59,47 @@ def limited(
 ) -> None:
     """한도에 걸림 — 원장에 남기고, 그달 아직 메일이 닿지 않았으면 관리자에게 메일.
 
-    메일이 실패하면 원장 줄에 `mail_failed` 를 남기고, 다음에 한도에 걸릴 때 다시 보낸다.
+    원장 줄의 `mailed` 표시·메일 일감·채널 카드는 함께 남거나 함께 안 남는다. 메일이 실패하면
+    원장 줄에 `mail_failed` 를 남기고(`limit_mail_undelivered`), 다음에 한도에 걸릴 때 다시 보낸다.
     """
     month = run.month
     first = not LedgerEntry.objects.filter(
         Q(action=LedgerEntry.Action.AI_LIMITED) & Q(data__month=month) & Q(data__mailed=True)
     ).exists()
-    entry = LedgerEntry.objects.create(
-        action=LedgerEntry.Action.AI_LIMITED,
-        actor_id=paste.pasted_by_id,
-        paste=paste,
-        message=message,
-        data={
-            "run": run.pk,
-            "month": month,
-            "mailed": first,
-            "messages": [message.pk, *rest],
-            **({"read": True} if reading else {}),  # 읽기의 까닭은 건에 있다(`statuses`)
-        },
-    )
-    if first:
-        tenant = current_tenant()
-        sent = mailing.send(
-            "월 AI 한도를 넘었습니다",
-            f"{tenant.name}: {month} 월 AI 한도를 넘었습니다. {LIMIT_STOPS}",
-            admin_emails(),
-            target_type="intake.ledgerentry",
-            target_id=entry.pk,
+    with transaction.atomic():
+        entry = LedgerEntry.objects.create(
+            action=LedgerEntry.Action.AI_LIMITED,
+            actor_id=paste.pasted_by_id,
+            paste=paste,
+            message=message,
+            data={
+                "run": run.pk,
+                "month": month,
+                "mailed": first,
+                "messages": [message.pk, *rest],
+                **({"read": True} if reading else {}),  # 읽기의 까닭은 건에 있다(`statuses`)
+            },
         )
-        if not sent:
-            entry.data = {**entry.data, "mailed": False, "mail_failed": True}
-            entry.save(update_fields=["data"])
-        ai_limit(100, month)  # 관리자 채널이 있으면 메일과 함께 — 달마다 한 번은 받는 쪽이 지킨다
+        if first:
+            mailing.queue(
+                LIMIT_MAIL_TOPIC,
+                "월 AI 한도를 넘었습니다",
+                f"{current_tenant().name}: {month} 월 AI 한도를 넘었습니다. {LIMIT_STOPS}",
+                admin_emails(),
+                target_type="intake.ledgerentry",
+                target_id=entry.pk,
+                key=str(entry.pk),
+            )
+            # 관리자 채널이 있으면 메일과 함께 — 달마다 한 번은 받는 쪽이 지킨다
+            ai_limit(100, month)
+
+
+def limit_mail_undelivered(row: Outbox) -> None:
+    """한도 메일이 가지 못했다 — 그달 「보냈음」 표시를 거둔다."""
+    entry = LedgerEntry.objects.filter(pk=row.payload["target_id"]).first()
+    if entry is not None:
+        entry.data = {**entry.data, "mailed": False, "mail_failed": True}
+        entry.save(update_fields=["data"])
 
 
 def usage_recorded(at: datetime) -> None:
@@ -161,26 +171,27 @@ def suggest(paste: Paste, principal: Principal) -> int:
             limited(paste, message, run, [m.pk for m, _ in asks[i + 1 :]])
             return done
         found = flow.ai_found(ask, (run.output or {}).get("json"))
-        entry = LedgerEntry.objects.create(
-            at=now(),
-            action=LedgerEntry.Action.AI_SUGGESTED,
-            actor_id=paste.pasted_by_id,
-            paste=paste,
-            message=message,
-            data={
-                "run": run.pk,
-                "status": run.status,
-                "error_code": run.error_code,
-                "cost_usd": str(run.cost_usd),
-                "asked": ask.wanted,
-                "found": found,
-            },
-        )
-        usage_recorded(entry.at)
-        if found:
-            message.ai = found
-            message.save(update_fields=["ai"])
-            done += 1
+        with transaction.atomic():  # 원장 줄이 있는 건은 다시 묻지 않는다 — 후보와 함께 남긴다
+            entry = LedgerEntry.objects.create(
+                at=now(),
+                action=LedgerEntry.Action.AI_SUGGESTED,
+                actor_id=paste.pasted_by_id,
+                paste=paste,
+                message=message,
+                data={
+                    "run": run.pk,
+                    "status": run.status,
+                    "error_code": run.error_code,
+                    "cost_usd": str(run.cost_usd),
+                    "asked": ask.wanted,
+                    "found": found,
+                },
+            )
+            if found:
+                message.ai = found
+                message.save(update_fields=["ai"])
+                done += 1
+        usage_recorded(entry.at)  # 저장 뒤 — 알림이 실패하거나 끊겨도 후보는 남는다
     return done
 
 
