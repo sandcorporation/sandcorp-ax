@@ -211,6 +211,32 @@ def test_judge_counts_a_held_merged_case_as_asked() -> None:
         )
 
 
+def test_judge_takes_two_orders_or_one_that_asks_the_quantity() -> None:
+    """두 사람이 더 달라는 말인지 고치는 말인지 모르는 글: 두 건이거나, 한 건이면 수량을 묻는다."""
+    [case] = evaluation.load().pick(["people-tags-add"])
+
+    def judged(*found: list[float | None]) -> evaluation.Score:
+        drafts = [
+            Draft(
+                original=case.text,
+                customer=CustomerPick("C01"),
+                date="2026-12-14",
+                delivery_date="2026-12-15",
+                lines=[Line(raw="하얀거", code="W01", qty=qty, unit="박스") for qty in qtys],
+            )
+            for qtys in found
+        ]
+        score = evaluation.Score()
+        evaluation.judge(score, case, drafts)
+        return score
+
+    for right in (judged([5], [3]), judged([None])):
+        assert not right.silent
+        assert not right.asks
+    for filled in (5, 3):
+        assert dict(judged([filled]).silent) == {"수량": 1}
+
+
 def test_judge_counts_a_case_the_app_would_stop_as_asked() -> None:
     """빠진 건일 수 있다고 앱이 세우는 글의 모자란 건은 물음, 아니면 말없이 틀림이다."""
     expect: tuple[dict[str, object], ...] = tuple(

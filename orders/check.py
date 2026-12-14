@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -285,14 +286,81 @@ def _names(word: str) -> set[str]:
     return {k for k in (key, bare) if k}
 
 
-def _called(word: str, known: Known) -> set[str]:
-    """그 말이 가리키는 거래처: 이름·담당자 이름, 단어지도."""
+def _store_names(known: Known) -> dict[str, set[str]]:
+    """상호(`key_of`) → 거래처."""
+    names: dict[str, set[str]] = {}
+    for c in known.customers:
+        for word in (c.name, c.name.split("(")[0]):
+            if len(key := key_of(word)) > 1:
+                names.setdefault(key, set()).add(c.code)
+    return names
+
+
+def _within(span: tuple[int, int], found: Sequence[tuple[int, int, str]]) -> bool:
+    """그 자리가 더 긴 상호 안에 있는가 — 붙여 쓴 꼴(「푸른마트 2호점장」)도 본다."""
+    start, end = span
+    return any(a <= start and end <= b and b - a > end - start for a, b, _ in found)
+
+
+def _held(tag: str, known: Known) -> set[str]:
+    """이름표에 낱말 단위로 든 상호의 거래처. 겹치면 긴 상호 — 긴 것이 붙여 쓴 꼴이면 없다."""
+    names = _store_names(known)
+    found = list(speakers.occurrences(tag, names))
+    return {
+        code
+        for start, end, key in found
+        if not (start and tag[start - 1].isalnum()) and not tag[end : end + 1].isalnum()
+        if not _within((start, end), found)
+        for code in names[key]
+    }
+
+
+def _tagged(case: Mapping[str, Any], rows: Sequence[str], known: Known) -> dict[str, Any]:
+    """보낸 사람·말한 사람 인용이 상호가 든 이름표의 일부면 이름표 전체로 넓힌 건.
+
+    AI 가 「푸른마트 박사장」을 「박사장」으로만 낼 수 있다. 본문과 섞지 않게, 줄 머리의 괄호로
+    앞뒤 끝이 갈리고 안에 글자·숫자·띄어쓰기만 있는 이름표만 넓힌다."""
+
+    def wide(data: object) -> object:
+        if not (quote := _quote(data, rows)):
+            return data
+        row = rows[quote.line - 1]
+        start = row.find(quote.quote)
+        brackets = [i for i, c in enumerate(row) if unicodedata.mirrored(c)]
+        left = max((i for i in brackets if i < start), default=None)
+        right = min((i for i in brackets if i >= start + len(quote.quote)), default=None)
+        if left is None or right is None or any(c.isalnum() for c in row[:left]):
+            return data
+        tag = row[left + 1 : right]
+        if not all(c.isalnum() or c.isspace() for c in tag) or not _held(tag, known):
+            return data
+        return {"line": quote.line, "quote": tag.strip()}
+
+    return {
+        **case,
+        "sender": wide(case.get("sender")),
+        "speakers": [wide(x) for x in case.get("speakers") or []],
+    }
+
+
+def _cut_short(quote: _Quote, rows: Sequence[str], known: Known) -> bool:
+    """인용이 그 줄의 더 긴 상호에서 잘라낸 말인가(「푸른마트 2호점장」의 「푸른마트」)."""
+    found = list(speakers.occurrences(rows[quote.line - 1], _store_names(known)))
+    spans = quote.spans(rows)
+    return bool(spans) and all(_within(span, found) for span in spans)
+
+
+def _called(word: str, known: Known, *, tag: bool = False) -> set[str]:
+    """그 말이 가리키는 거래처: 이름·담당자 이름, 단어지도. `tag` 는 말한 사람의 이름표다 —
+    「푸른마트 박사장」처럼 상호가 든 이름은 그 거래처다. 글 속의 말은 잘라 맞추지 않는다."""
     said = _names(word)
     codes = {
         c.code
         for c in known.customers
         if said & {key_of(c.name), key_of(c.name.split("(")[0]), key_of(c.contact)}
     }
+    if not codes and tag:
+        codes = _held(word, known)
     found = known.customer_words.get(key_of(word))
     if found:
         master = {c.code for c in known.customers}
@@ -329,7 +397,65 @@ def _mixed(
     known: Known,
 ) -> set[str] | None:
     """건 하나에 말한 사람이나 거래처가 둘 이상인가(`speakers.mixed`)."""
+    evidence = _evidence(rows, span, case, items, known)
+    marks = speakers.turns(rows, span, evidence)
+    lines = list((items if items is not None else case).get("lines") or [])
+
+    def changed(earlier: str, later: str) -> bool:
+        return _changed(rows, span, lines, marks, earlier, later)
+
+    return speakers.mixed(
+        rows, span, evidence, lambda word: _called(word, known, tag=True), changed
+    )
+
+
+def _changed(
+    rows: Sequence[str],
+    span: tuple[int, int],
+    lines: Sequence[Mapping[str, Any]],
+    marks: Sequence[speakers.At],
+    earlier: str,
+    later: str,
+) -> bool:
+    """뒷사람의 품목 줄이 모두 앞사람이 시킨 같은 품목의 수량을 고친 것인가."""
+
+    def who(quote: _Quote | None) -> str | None:
+        return speakers.speaker_at(marks, quote.line) if quote else None
+
+    goods = [_quote(row.get("said"), rows, span) for row in lines]
+    cited = {q.line for q in goods if q}
+    theirs = []
+    for row, said in zip(lines, goods, strict=True):
+        qty = _quote(row.get("qty"), rows, span)
+        if later not in (who(said), who(qty)):
+            continue
+        before = _quote(row.get("before_qty"), rows, span)
+        theirs.append(
+            who(qty) == later
+            and said is not None
+            and (
+                earlier in (who(said), who(before))
+                or any(
+                    n not in cited
+                    and speakers.speaker_at(marks, n) == earlier
+                    and any(_Quote(n, said.quote).spans(rows))
+                    for n in range(span[0], span[1] + 1)
+                )
+            )
+        )
+    return bool(theirs) and all(theirs)
+
+
+def _evidence(
+    rows: Sequence[str],
+    span: tuple[int, int],
+    case: Mapping[str, Any],
+    items: Mapping[str, Any] | None,
+    known: Known,
+) -> speakers.Evidence:
+    """말한 사람을 가리는 근거."""
     names, phones, goods_names = _directory(known)
+    case = _tagged(case, rows, known)
 
     def cited(data: object, within: tuple[int, int] | None = span) -> speakers.At | None:
         quote = _quote(data, rows, within)
@@ -344,7 +470,7 @@ def _mixed(
     if lines is not None:
         goods = cites([row.get("said") for row in lines])
     party = case.get("party") or {}
-    evidence = speakers.Evidence(
+    return speakers.Evidence(
         names,
         phones,
         goods_names,
@@ -354,7 +480,12 @@ def _mixed(
         cites(case.get("speakers") or []),
         goods,
     )
-    return speakers.mixed(rows, span, evidence, lambda word: _called(word, known))
+
+
+def named_stores(text: str, case: Mapping[str, Any], known: Known) -> set[str]:
+    """말한 사람이 여럿인 건에서 글에 밝혀진 거래처들."""
+    rows = lines_of(text)
+    return _mixed(rows, span_of(case, rows), case, None, known) or set()
 
 
 def customer_of(
@@ -374,17 +505,30 @@ def customer_of(
     party = case.get("party") or {}
     name = _quote(party.get("name"), rows, span)
     phone = _quote(party.get("phone"), rows, span)
-    words = [q.quote for q in (said, name) if q]
-    signals = [_called(w, known) for w in words]
+    quoted = [q for q in (said, name) if q]
+    words = [q.quote for q in quoted]
+    tagged = _tagged(case, rows, known)
+    tags = [
+        _quote(x, rows)
+        for found in (case, tagged)
+        for x in (found.get("sender"), *(found.get("speakers") or []))
+    ]
+    named = {key_of(q.quote) for q in tags if q}
+    signals = [
+        set()
+        if _cut_short(q, rows, known)
+        else _called(q.quote, known, tag=key_of(q.quote) in named)
+        for q in quoted
+    ]
     if phone and (number := _phone(phone.quote)):
         signals.append({c.code for c in known.customers if _phone(c.phone) == number})
     # 거래처를 가리키는 말을 읽어 왔는데 원문에서 못 찾았으면 보낸 사람·이력으로 채우지 않는다
     claims = (case.get("customer"), party.get("name"), party.get("phone"))
     lost = not words and not phone and any(_half_backed(x) or _cites(x) for x in claims)
     if not words and not phone and not lost:
-        sender = _quote(case.get("sender"), rows)
+        sender = _quote(tagged["sender"], rows)
         if header := sender.quote if sender else received.sender:
-            signals.append(_called(header, known))
+            signals.append(_called(header, known, tag=True))
     signals = [s for s in signals if s]
     master = [c.code for c in known.customers]
     history = [c for c in dict.fromkeys(known.sender_codes) if c in master]
@@ -1238,6 +1382,236 @@ def _said_again(
     return False
 
 
+def _shown(number: Number, unit: str, p: Product | None, known: Known) -> str:
+    """고를 수량 — 단가표 단위로 바꿀 수 있으면 바꾸고, 못 바꾸면 적힌 그대로."""
+    amount = _convert(number, unit, p, known) if p else None
+    if amount is None or amount.issue:
+        return f"{number}{unit}"
+    return f"{amount.qty}{amount.unit}"
+
+
+def _values(line: Line) -> list[Source]:
+    """수량의 근거."""
+    return line.evidence.get("qty") or line.evidence.get("places") or []
+
+
+def _attached(
+    rows: Sequence[str], fix: _Quote, quotes: Sequence[Sequence[_Quote]], at: int
+) -> bool:
+    """고치는 말이 `at` 번째 품목의 것인가 — 그 품목·수량과 같은 줄이고 다른 품목보다 가깝다."""
+
+    def gap(found: Sequence[_Quote]) -> int | None:
+        return min(
+            (
+                max(s2 - e, s - e2, 0)
+                for q in found
+                if q.line == fix.line
+                for s, e in fix.spans(rows)
+                for s2, e2 in q.spans(rows)
+            ),
+            default=None,
+        )
+
+    near = gap(quotes[at])
+    others = [g for i, found in enumerate(quotes) if i != at and (g := gap(found)) is not None]
+    return near is not None and all(near <= g for g in others)
+
+
+def _cited(data: object) -> Iterator[Mapping[str, Any]]:
+    """AI 답의 모든 칸에 든 인용."""
+    if isinstance(data, Mapping):
+        if "quote" in data:
+            yield data
+        data = list(data.values())
+    if isinstance(data, list):
+        for value in data:
+            yield from _cited(value)
+
+
+def _earlier_qty(
+    rows: Sequence[str],
+    span: tuple[int, int],
+    said: _Quote,
+    mentioned: Collection[int],
+    answer: object,
+    others: Sequence[_Quote],
+    goods: Collection[str],
+    units: Collection[str],
+    unit_said: str,
+) -> tuple[Number, str] | None:
+    """AI 가 `before_qty` 밖의 칸에 낸, 앞사람이 그 품목에 말한 수량 (수, 단위). 하나가 아니면 None.
+
+    본문에서 수를 찾지 않는다 — 답의 인용만 본다. 그 품목 말 바로 뒤(사이에 다른 수·품목·쉼표가
+    없는 자리)의 것만 그 품목의 수량이다. `others` 는 다른 품목 줄의 인용, `goods` 는 품목 말."""
+    units = {*units, unit_said} - {""}
+    own = key_of(said.quote)
+    found: set[tuple[Number, str]] = set()
+    for data in _cited(answer):
+        quote = _quote(data, rows, span)
+        if (
+            quote is None
+            or quote.line not in mentioned
+            or not quote.whole_number(rows)
+            or any(_overlaps(rows, quote, other) for other in others)
+            or len(numbers := amounts.numbers_in(quote.quote, units)) != 1
+        ):
+            continue
+        value, tail = numbers[0]
+        row = rows[quote.line - 1]
+        for _, start in _Quote(quote.line, said.quote).spans(rows):
+            for _, end in quote.spans(rows):
+                between = row[start:end]
+                if (
+                    end <= start
+                    or "," in between
+                    or [n for n, _ in amounts.numbers_in(between, units)] != [value]
+                    or any(key not in own for _, _, key in speakers.occurrences(between, goods))
+                ):
+                    continue
+                unit = _unit_after(tail, units) or _unit_after(row[end:].lstrip(), units)
+                if unit or not unit_said:
+                    found.add((value, unit))
+    return found.pop() if len(found) == 1 else None
+
+
+CHANGED_BY_OTHER = "가게를 밝히지 않은 다른 사람이 수량을 고침"
+SAID_BY_TWO = "두 사람이 수량을 따로 말함"
+
+
+def _other_people(
+    draft: Draft,
+    rows: Sequence[str],
+    span: tuple[int, int],
+    case: Mapping[str, Any],
+    items: Mapping[str, Any] | None,
+    known: Known,
+    reasons: Sequence[Mapping[str, Any]],
+) -> None:
+    """한 품목의 수량을 두 사람이 말했으면 묻는다(#472).
+
+    AI 가 낸 값의 인용이 놓인 줄을 누가 말했는지만 본다 — 본문에서 수량을 뽑지 않는다.
+    마지막 수량을 말한 사람이 거래처를 밝히지 않았으면 묻는다. 밝혔으면 앞사람도 밝힌 사람이고
+    고치는 말이 없을 때만 묻는다. 앞 수량을 모르면 고를 값 없이 앞사람의 줄을 보인다."""
+    if (
+        items is None
+        or draft.kind not in ("order", "change")
+        or "qty" in known.skip
+        or draft.customer.reason == MANY_SPEAKERS
+    ):
+        return
+
+    def called(word: str) -> set[str]:
+        return _called(word, known, tag=True)
+
+    e = _evidence(rows, span, case, items, known)
+    marks = speakers.turns(rows, span, e)
+    own = speakers.stores(rows, span, e, marks, called)
+    ours = {draft.customer.code} if draft.customer.code else set(draft.customer.candidates)
+    units = {u for p in known.products for u in (p.unit, p.pack_piece)}
+    lines = list(zip(draft.lines, items.get("lines") or [], strict=True))
+    goods = [_quote(row.get("said"), rows, span) for _, row in lines]
+    cited = {q.line for q in goods if q}
+    names = {key_of(p.name) for p in known.products} | set(known.words)
+    names |= {key_of(q.quote) for q in goods if q}
+    names.discard("")
+    # 줄마다 품목과 수량의 인용 — 고치는 말이 어느 줄의 것인지 가른다
+    values_of = [
+        [_Quote(s.line, s.quote) for s in _values(line) if s.line and s.quote] for line, _ in lines
+    ]
+    mine = [[*([g] if g else []), *found] for g, found in zip(goods, values_of, strict=True)]
+    before = [_quote(row.get("before_qty"), rows, span) for _, row in lines]
+    taken = [q for found in mine for q in found] + [q for q in before if q]
+    fixes = [
+        q
+        for x in reasons
+        if x.get("why") in _DATE_UNDONE and (q := _quote(x, rows, span))
+        if not any(_overlaps(rows, q, other) for other in taken)
+    ]
+
+    def told(who: str | None) -> bool:
+        return who is not None and bool(own[who] & ours)
+
+    def other(a: str | None, b: str | None) -> bool:
+        if a is None or b is None:
+            return False
+        x, y = key_of(a), key_of(b)
+        return x not in y and y not in x
+
+    for at, ((line, row), said) in enumerate(zip(lines, goods, strict=True)):
+        values = _values(line)
+        final = line.qty_raw if line.qty_raw is not None else line.qty
+        if not values or not said or final is None:
+            continue
+        who = speakers.speaker_at(marks, values[-1].line)
+        first = speakers.speaker_at(marks, said.line)
+        p = next((x for x in known.products if x.code == line.code), None)
+        corrected = any(
+            speakers.speaker_at(marks, c.line) == who and _attached(rows, c, mine, at)
+            for c in fixes
+        )
+
+        unit = line.unit_raw or ""
+        now = (
+            f"{line.qty}{line.unit or ''}"
+            if line.qty is not None
+            else _shown(final, unit, p, known)
+        )
+        number, quote, tail, _ = _said_number(row.get("before_qty"), rows, span, units)
+        was, earlier = "", None
+        if number is not None and quote:
+            earlier = speakers.speaker_at(marks, quote.line)
+            was = _shown(number, _unit_after(tail, units) or unit, p, known)
+
+        if was and was != now and other(earlier, who):
+            if told(who) and (not told(earlier) or corrected):
+                continue
+            reason = SAID_BY_TWO if told(who) else CHANGED_BY_OTHER
+            first = earlier
+        else:
+            # 앞 수량이 없으면 품목을 부른 사람과 수량을 말한 사람을 본다
+            again = [
+                n
+                for n in range(span[0], span[1] + 1)
+                if n not in cited and any(_Quote(n, said.quote).spans(rows))
+            ]
+            named = [first, *(speakers.speaker_at(marks, n) for n in again)]
+            twice = [x for x in named if told(x) and other(x, who)]
+            if told(who) and twice and not corrected:
+                reason, first = SAID_BY_TWO, twice[0]
+            elif not told(who) and other(first, who):
+                reason = CHANGED_BY_OTHER
+            else:
+                continue
+            mentioned = [
+                n for n in sorted({said.line, *again}) if speakers.speaker_at(marks, n) == first
+            ]
+            others = [q for i, found in enumerate(mine) if i != at for q in found]
+            others += [q for i, q in enumerate(before) if q and i != at]
+            elsewhere = _earlier_qty(
+                rows, span, said, mentioned, [case, items], others, names, units, unit
+            )
+            was = _shown(elsewhere[0], elsewhere[1] or unit, p, known) if elsewhere else ""
+            if was == now:
+                was = ""
+        if was:
+            text = f"{first} {was} → {who} {now}. 어느 수량인가요?"
+            options = [was, now]
+            reply = f"{was}, {now} 가운데 어느 수량인가요?"
+        else:
+            shown = " ".join(f"「{rows[n - 1].strip()}」" for n in mentioned)
+            name = "" if first is None or first in shown else f"{first} "
+            text = f"{name}{shown} → {who} {now}. 수량이 몇인가요?"
+            options, reply = [], "몇 개 필요하세요?"
+        # 어느 쪽 수인지 모른다 — 남기면 직원이 고른 수와 견줘 틀린 단위를 배운다
+        line.qty_raw = None
+        line.qty, line.qty_reason = None, reason
+        line.marks.pop("qty", None)
+        line.questions = [
+            *(q for q in line.questions if q.name != "qty"),
+            Question("qty", text, options, reply),
+        ]
+
+
 def check(
     text: str,
     case: Mapping[str, Any],
@@ -1290,6 +1664,7 @@ def check(
             _unpick(line, MANY_SPEAKERS)
         if line.code and _said_again(line, rows, span, used):
             _unpick(line, "뒤에서 같은 품목을 다시 말함")
+    _other_people(draft, rows, span, case, items, known, reasons)
     draft.ref_past = any(line.evidence.get("as_before") for line in draft.lines)
     draft.mentioned_codes = list(dict.fromkeys(x.code for x in draft.lines if x.code))
     draft.mentioned_qtys = [str(x.qty) for x in draft.lines if x.qty is not None]

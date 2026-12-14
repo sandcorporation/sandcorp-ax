@@ -6,6 +6,7 @@ AI 가 여러 사람의 주문을 한 건으로 낼 수 있어 답만 믿지 않
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -116,14 +117,16 @@ def _same_slot(
             and all(c.isalnum() or c.isspace() for c in word)
             and len(word.split()) <= len(quote.split()) + 1
         ):
-            out.append((n, word))
+            # 자리는 접은 글로 맞추되 이름은 적힌 숫자 그대로 — 「2호점」이 「0호점」이 되지 않게
+            written = re.search(
+                re.escape(word).replace("0", r"\d+"), unicodedata.normalize("NFKC", rows[n - 1])
+            )
+            out.append((n, written[0] if written else word))
     return out
 
 
-def _speakers(
-    rows: Sequence[str], span: tuple[int, int], e: Evidence, same: Callable[[str, str], bool]
-) -> list[str]:
-    """품목을 말한 사람들. 품목 줄을 아직 모르면 말한 사람 모두."""
+def turns(rows: Sequence[str], span: tuple[int, int], e: Evidence) -> list[At]:
+    """누가 말하기 시작한 자리 (줄 번호, 이름) — 줄 차례."""
 
     def thing(line: int, word: str) -> bool:  # 「쌀: 2포」 꼴의 쌀은 사람이 아니라 품목이다
         key = key_of(word)
@@ -141,10 +144,36 @@ def _speakers(
             marks |= {anchor, *others}
     if e.sender:
         marks.add(e.sender)
-    ordered = sorted(marks)
+    return sorted(marks)
+
+
+def speaker_at(marks: Sequence[At], line: int) -> str | None:
+    """그 줄을 말한 사람. 앞에 이름이 없으면 None."""
+    return next((who for n, who in reversed(marks) if n <= line), None)
+
+
+def stores(
+    rows: Sequence[str],
+    span: tuple[int, int],
+    e: Evidence,
+    marks: Sequence[At],
+    called: Callable[[str], set[str]],
+) -> dict[str, set[str]]:
+    """말한 사람마다 밝힌 거래처 — 이름에 든 것과 자기 말에 적은 것."""
+    out = {who: set(called(who)) for _, who in marks}
+    for n in range(span[0], span[1] + 1):
+        if (who := speaker_at(marks, n)) is not None:
+            out[who] = out[who].union(*mentions(rows, (n, n), e))
+    return out
+
+
+def _speakers(
+    marks: Sequence[At], span: tuple[int, int], e: Evidence, same: Callable[[str, str], bool]
+) -> list[str]:
+    """품목을 말한 사람들. 품목 줄을 아직 모르면 말한 사람 모두."""
     out = []
-    for i, (line, who) in enumerate(ordered):
-        end = next((n - 1 for n, w in ordered[i + 1 :] if not same(who, w)), span[1])
+    for i, (line, who) in enumerate(marks):
+        end = next((n - 1 for n, w in marks[i + 1 :] if not same(who, w)), span[1])
         if e.goods is None or any(line <= n <= end for n, _ in e.goods):
             out.append(who)
     return out
@@ -187,17 +216,25 @@ def mixed(
     span: tuple[int, int],
     e: Evidence,
     called: Callable[[str], set[str]],
+    changed: Callable[[str, str], bool],
 ) -> set[str] | None:
     """말한 사람이나 거래처가 둘 이상이면 거론된 거래처(모르면 빈 집합), 하나면 None.
 
-    `called` 는 그 말이 가리키는 거래처다."""
+    `called` 는 그 말이 가리키는 거래처, `changed(앞사람, 뒷사람)` 은 뒷사람이 앞사람의
+    수량만 고쳤는가다."""
 
     def same(a: str, b: str) -> bool:
         return _same(a, b, called)
 
     named = mentions(rows, span, e)
-    speakers = _speakers(rows, span, e, same)
+    marks = turns(rows, span, e)
+    speakers = _speakers(marks, span, e, same)
+    own = stores(rows, span, e, marks, called)
     two = any(a.isdisjoint(b) for a, b in combinations(named, 2))
-    if not two and all(same(a, b) for a, b in combinations(speakers, 2)):
+    # 본문에서만 같은 거래처를 밝힌 사람은 앞사람의 수량을 고친 때만 그 거래처의 말이다(#472)
+    people = list(dict.fromkeys(speakers))
+    if not two and all(
+        same(a, b) or (own[a] & own[b] and changed(a, b)) for a, b in combinations(people, 2)
+    ):
         return None
     return set().union(*named, *(called(w) for w in speakers))
