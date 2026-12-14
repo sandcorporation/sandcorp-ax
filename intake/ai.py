@@ -1,8 +1,8 @@
 """AI 단계: 흐름이 물을 칸을 정하면 후보를 묻고, 월 한도·비용을 원장에 남긴다.
 
 후보는 확인할 건에 「AI 후보」로만 보이고 칸을 채우지 않는다. 테넌트 설정의 「AI가 하지 않는 일」
-칸은 묻지 않는다. 월 한도는 키트 규칙 `ai.monthly.cost`(테넌트별 값) — 넘으면 후보 없이 흐름
-초안만 남고, 그달 처음 넘었을 때 테넌트 관리자에게 메일을 보낸다.
+칸은 묻지 않는다. 월 한도는 키트 규칙 `ai.monthly.cost`(테넌트별 값) — 넘으면 AI 를 부르지 않아
+받은 글만 남고(사람이 채운다), 그달 처음 넘었을 때 테넌트 관리자에게 메일을 보낸다.
 
 붙여넣기 요청은 묶음마다 키트 Outbox 일감 하나(`queue`)만 남기고 바로 돌아간다. `kit_worker` 가
 그 일감으로 `suggest` 를 부른다 — 키트 사용량 예약이 자기 트랜잭션으로 커밋해야 하므로 바깥
@@ -33,7 +33,7 @@ from accounts import mailing
 from intake import flows, report
 from intake.card_hooks import ai_limit, cases_ready
 from intake.models import FlowSettings, LedgerEntry, Message, Paste
-from intake.money import monthly_limit
+from intake.money import LIMIT_STOPS, monthly_limit
 
 ADMIN_ROLES = ("owner", "admin")
 TOPIC = "intake.ai.suggest"
@@ -81,7 +81,7 @@ def limited(
         tenant = current_tenant()
         sent = mailing.send(
             "월 AI 한도를 넘었습니다",
-            f"{tenant.name}: {month} 월 AI 한도를 넘어 이번 달은 AI 후보 없이 초안만 나옵니다.",
+            f"{tenant.name}: {month} 월 AI 한도를 넘었습니다. {LIMIT_STOPS}",
             admin_emails(),
             target_type="intake.ledgerentry",
             target_id=entry.pk,

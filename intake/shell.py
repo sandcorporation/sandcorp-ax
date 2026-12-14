@@ -25,7 +25,7 @@ from connector import replies, snapshots, writes
 from connector.models import Helper, Write
 from intake import flows, report, slack_link
 from intake.models import FlowSettings, LedgerEntry, Message
-from intake.money import monthly_limit
+from intake.money import LIMIT_STOPS, monthly_limit
 
 HELPER_STALE = timedelta(minutes=2)  # 도우미는 5초마다 온다 — 2분 안 오면 꺼짐
 NOTICE_KEY = "ax_notice"
@@ -347,6 +347,7 @@ def context(request: HttpRequest, tab: str, title: str = "") -> dict[str, Any]:
         "me_role": "관리자" if can(request, "member.manage") else "직원",
         "helper": helper_state(),
         "ai_limited": ai_limited(),
+        "ai_limit_stops": LIMIT_STOPS,
         "slack_stopped": stopped,
         "slack_fix_url": (
             reverse("intake:flow_settings", kwargs={"slug": current_tenant().slug}) + "#sl-h"

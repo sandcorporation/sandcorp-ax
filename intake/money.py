@@ -11,6 +11,8 @@ from sandcorp_kit.ai.usage import MONTHLY_COST_RULE
 from sandcorp_kit.usage.limits import effective
 
 NO_LIMIT = "한도 없음"
+# 월 한도를 넘었을 때 메일·Slack 카드·화면 위 경고가 함께 쓰는 말
+LIMIT_STOPS = "이번 달은 AI가 글을 읽지 않습니다. 받은 글은 그대로 남으니 직접 채워 확인하세요."
 _CENT = Decimal("0.01")
 
 
