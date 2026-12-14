@@ -664,7 +664,10 @@ class OrderFlow(flows.Flow):
         if panel is None:
             return link
         form: customers.Form = getattr(request, "ax_customer", None) or customers.Form()
+        lost = customers.missed_by_discard(panel.proposal) if panel.drafting else []
         return link | {
+            "discard_missed": lost,
+            "discard_seen": flows.digest(lost),
             "can_write": shell.can(request, WRITE_SCOPE),
             "has_helper": customers.has_helper(),
             "unmapped": customers.unmapped_fields(),

@@ -156,7 +156,14 @@ def _customer_step(request: HttpRequest, message_id: str) -> HttpResponse:
             return rejected(result, {})
         return succeeded()
     if step == "discard":
-        if result := customers.discard(proposal.pk, by=by, scopes=scopes, keep=accepted):
+        try:
+            result = customers.discard(
+                proposal.pk, by=by, scopes=scopes, keep=accepted, post=request.POST
+            )
+        except flows.Missing:
+            unseen = {flows.SEEN_MISSED: "남은 줄을 확인해 주세요."}
+            return turned_down(customers.Form(unseen), 400)
+        if result:
             return rejected(result, {})
         return succeeded()
     if step not in ("write", "later"):

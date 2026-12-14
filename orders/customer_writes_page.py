@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 from django.contrib.auth.base_user import AbstractBaseUser
 from django.db.models import Q
-from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
+from django.http import HttpRequest, HttpResponse, HttpResponseRedirect, QueryDict
 from django.shortcuts import get_object_or_404, render
 from django.utils import timezone
 from sandcorp_kit.core.clock import now
@@ -295,6 +295,14 @@ def _count(found: Sequence[Row], state: State) -> int:
     return sum(1 for r in found if r.state is state)
 
 
+def _missed(opened: Opened, found: Sequence[Row]) -> dict[str, object]:
+    """버리기 확인 상자에 보일, 이 버리기로 끝나는 묶음의 남은 줄(#460)."""
+    if opened.act != "discard" or opened.proposal not in {r.id for r in found}:
+        return {}
+    lines = customers.missed_by_discard(CustomerProposal.objects.get(pk=opened.proposal))
+    return {"missed": lines, "missed_seen": flows.digest(lines)}
+
+
 def _page(request: HttpRequest, opened: Opened, status: int = 200) -> HttpResponse:
     found = rows()
     if opened.form and not opened.error and not opened.code and opened.act in ("write", "later"):
@@ -312,13 +320,20 @@ def _page(request: HttpRequest, opened: Opened, status: int = 200) -> HttpRespon
         "back": request.GET.get("back", ""),
         "sheet": mapped["tab"] if mapped else "거래처",
         "writes_tabs": shell.writes_tabs(request, shell.flow_of(request), extra=True),
+        **_missed(opened, found),
     }
     return render(request, "orders/customer_writes.html", context, status=status)
 
 
 def _run(
-    act: str, proposal_id: str, code: str, *, by: AbstractBaseUser, scopes: Collection[str]
+    act: str,
+    proposal_id: str,
+    post: QueryDict,
+    *,
+    by: AbstractBaseUser,
+    scopes: Collection[str],
 ) -> Rejected | None:
+    code = post.get("code", "").strip()[:64]
     if act == "resend":
         return ledger_writes.resend(proposal_id, by=by, scopes=scopes)
     if act == "write":
@@ -329,7 +344,7 @@ def _run(
         return ledger_writes.manual(proposal_id, code, by=by, scopes=scopes)
     if act == "fix":
         return ledger_writes.fix_code(proposal_id, code, by=by, scopes=scopes)
-    return customers.discard(proposal_id, by=by, scopes=scopes)
+    return customers.discard(proposal_id, by=by, scopes=scopes, post=post)
 
 
 @member_page(WRITE_SCOPE)
@@ -348,7 +363,11 @@ def customer_writes(request: HttpRequest, slug: str) -> HttpResponse:
     dropped = len(_bound([proposal])[proposal.pk]) if act == "discard" else 0
     if act == "write" and not customers.has_helper():
         return _page(request, Opened(head="도우미 없음"), 409)
-    result = _run(act, proposal.pk, code, by=request.user, scopes=[WRITE_SCOPE])
+    try:
+        result = _run(act, proposal.pk, request.POST, by=request.user, scopes=[WRITE_SCOPE])
+    except flows.Missing:
+        unseen = Opened(act, proposal.pk, error="남은 줄을 확인해 주세요.")
+        return _page(request, unseen, 400)
     if result and result.refusal in (Refusal.CODE_REQUIRED, Refusal.DUPLICATE_CODE):
         status = 400 if result.refusal == Refusal.CODE_REQUIRED else 409
         return _page(request, Opened(act, proposal.pk, code, error=result.reason), status)

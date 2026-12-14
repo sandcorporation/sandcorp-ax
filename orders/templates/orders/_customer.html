@@ -1,4 +1,4 @@
-{% load orders_tags %}{% with c=card.extra.customer picks=card.extra.picks %}
+{% load intake_tags orders_tags %}{% with c=card.extra.customer picks=card.extra.picks %}
 <form method="post" autocomplete="off" class="ax-box ax-cust" action="{% url 'orders:customer' slug=tenant.slug message_id=m.id %}" aria-labelledby="cust-h" novalidate>
 {% csrf_token %}
 <div class="ax-pane-h">
@@ -64,10 +64,11 @@
 <button type="submit" name="step" value="sameas" class="sc-btn sc-btn--sm">같음으로 맞추기</button>
 </div>
 </details>
-{% if can_write %}<details class="ax-push">
+{% if can_write %}<details class="ax-push"{% if cf.focus == "seen-missed" %} open{% endif %}>
 <summary class="sc-btn sc-btn--secondary sc-btn--sm">버리기</summary>
 <div>
 <p>버리면 묶인 주문 {{ c.bundled }}건도 버립니다. 되돌릴 수 없습니다.</p>
+{% if discard_missed %}{% include "intake/_missed.html" with missed=discard_missed missed_seen=discard_seen missed_refused=cf.errors|get:"seen-missed" %}{% endif %}
 <button type="submit" name="step" value="discard" class="sc-btn sc-btn--danger sc-btn--sm">묶인 주문까지 버리기</button>
 </div>
 </details>{% endif %}

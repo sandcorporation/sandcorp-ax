@@ -1,0 +1,2 @@
+<div class="ax-unused ax-missed" role="group" aria-label="빠진 건일 수 있는 줄"><p class="sc-tone-warning">빠진 건이 있을 수 있음</p><ul>{% for line in missed %}<li>「{{ line }}」</li>{% endfor %}</ul></div>
+<label class="ax-check"><input type="checkbox" name="seen-missed" value="{{ missed_seen }}" required{% if missed_refused %} aria-invalid="true" autofocus data-focus{% endif %}><span>남은 줄 확인함 — 따로 처리했거나 주문이 아님</span></label>

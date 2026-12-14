@@ -36,6 +36,11 @@ document.addEventListener("change", (event) => {
   }
 });
 
+// 버리기의 「남은 줄 확인함」에서 Enter 는 보내지 않는다 — 이 폼의 첫 단추는 「장부에 쓰기」다(이슈 460)
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && event.target.matches?.('form.ax-cust [name="seen-missed"]')) event.preventDefault();
+});
+
 // 거래처 단추는 옆의 주문 칸 값도 함께 보낸다 — 고친 것이 되돌아가지 않게(이슈 378)
 document.addEventListener("formdata", (event) => {
   const form = event.target;
