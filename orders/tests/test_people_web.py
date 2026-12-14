@@ -1,0 +1,57 @@
+"""다른 사람이 고친 수량은 직원이 고른 값으로 확인된다(#472). AI 는 부르지 않는다."""
+
+from __future__ import annotations
+
+import pytest
+from sandcorp_kit.ai.providers import FakeProvider
+
+from accounts.testing import Seat
+from intake.models import Message
+from orders.tests.test_card_draft import form, lines_of
+from orders.tests.test_confirm_box import _load
+from orders.tests.test_intake_read import _answer, _case, _fresh, _page, _post, _quote, _work
+
+TEXT = (
+    "[박민수] [오후 2:10] 선우길입니다 석회 5포 주문할게요\n"
+    "[이영희] [오후 2:15] 아니다 10포로 해주세요"
+)
+
+
+@pytest.mark.parametrize("picked", [5, 10])
+def test_the_picked_quantity_is_the_confirmed_one(
+    two_tenants: tuple[Seat, Seat], picked: int
+) -> None:
+    a, _ = two_tenants
+    _load(a)
+    case = _case(
+        1,
+        2,
+        customer=_quote(1, "선우길", code="C007"),
+        sender=_quote(1, "박민수"),
+        speakers=[_quote(1, "박민수"), _quote(2, "이영희")],
+    )
+    line = {
+        "said": _quote(1, "석회"),
+        "code": "F04",
+        "matches": ["F04"],
+        "qty": _quote(2, "10포", value=10),
+        "before_qty": _quote(1, "5포", value=5),
+    }
+    items = {"lines": [line], "unused": [_quote(2, "아니다", why="정정됨")]}
+    fake = FakeProvider().script(_answer({"cases": [case]}), _answer(items))
+    m = _post(a, fake, TEXT)
+    _work(fake)
+    _work(fake)
+    m = _fresh(a, m)
+    page = _page(a, m)
+    assert "박민수 5포 → 이영희 10포" in page
+    assert 'data-qty="5포"' in page or ">5포<" in page
+    url = a.url(f"m/{m.pk}/")
+    day = {"delivery_date": "2026-12-15"}
+    assert a.client.post(url, form(m, a, **day)).status_code == 400  # 고르기 전에는 막힌다
+    assert _fresh(a, m).state == Message.State.PENDING
+    chosen = {"qty-0": str(picked), "unit-0": "포", **day}
+    assert a.client.post(url, form(_fresh(a, m), a, **chosen)).status_code == 303
+    [order] = lines_of(a)
+    assert order.code == "F04"
+    assert order.qty == picked

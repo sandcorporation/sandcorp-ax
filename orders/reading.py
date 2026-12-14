@@ -33,7 +33,7 @@ CASE = "orders.read_case"
 ITEMS = "orders.read_items"
 ONCE = "orders.read_once"
 # 프롬프트 판은 첫 실행 때 DB 에 저장되고 테넌트가 함께 쓴다 — 고치면 새 키를 쓴다.
-PROMPT_KEYS = {call: f"{call}.v4" for call in (CASE, ITEMS, ONCE)}
+PROMPT_KEYS = {call: f"{call}.v5" for call in (CASE, ITEMS, ONCE)}
 
 MAX_CHARS = 8000
 MAX_TOKENS = 8192
@@ -310,8 +310,9 @@ _COMMON = (
 )
 _CASE_RULES = (
     "건은 한 거래처의 주문·변경·취소·문의 하나다. 글을 건으로 나누고 건마다 첫 줄(first)과 끝 "
-    "줄(last)을 준다. 보낸 사람이나 거래처가 다르면 다른 건이다. 배송지로 적힌 곳은 거래처가 "
-    "아니다.\n"
+    "줄(last)을 준다. 보낸 사람이나 거래처가 다르면 다른 건이다. 다만 이 글에서 시킨 것을 "
+    "고치거나 빼는 말은, 다른 사람이 했어도 다른 거래처라고 밝히지 않았으면 그 주문과 같은 "
+    "건이다. 배송지로 적힌 곳은 거래처가 아니다.\n"
     "- speakers: 이 건의 줄에서 말한 사람마다 하나. quote 는 대화 머리줄의 이름이나 줄 머리에 "
     "적은 주문한 사람·가게 이름만 담는다. 그런 이름이 없으면 빈 목록.\n"
     "- sender·date·time: 대화 머리줄의 보낸 사람, 받은 날(YYYY-MM-DD), 시각(HH:MM). 없으면 null.\n"
@@ -340,7 +341,9 @@ _ITEM_RULES = (
     "있는 것 모두.\n"
     "- word·past: 근거로 쓴 「이 거래처가 쓰는 말」·「지난 주문」 줄의 id. 안 썼으면 null.\n"
     "- qty: 적힌 수량(value 는 수, quote 는 수와 단위). 합치거나 환산하지 않는다. "
-    "unit: 적힌 단위 그대로. before_qty: 바꾸기 전 수량.\n"
+    "unit: 적힌 단위 그대로. before_qty: 바꾸기 전 수량. 이 글에서 먼저 말한 수량을 뒤에서 "
+    "고쳤으면 고치기 전 수량의 인용을 qty 와 함께 반드시 주고, 고친다는 말은 unused 에 "
+    "정정됨으로 준다.\n"
     "- places: 곳별 수량. 「곳마다」면 each 가 true 이고 qty 에는 한 곳의 수량, 곳별로 다르면 "
     "rows 에 곳마다의 qty.\n"
     "- as_before: 「지난번처럼」 같은 말.\n"

@@ -13,6 +13,7 @@ from sandcorp_kit.core.principal import Principal
 
 from orders import reading
 from orders.check import (
+    MANY_SPEAKERS,
     Customer,
     Known,
     Product,
@@ -20,6 +21,7 @@ from orders.check import (
     check,
     customer_of,
     lines_of,
+    named_stores,
     span_of,
 )
 from orders.context import (
@@ -126,8 +128,13 @@ def known_for(
 
 
 def code_of(text: str, case: Mapping[str, Any], known: Known, received: Received) -> str:
-    """그 건의 거래처 코드. 정하지 못하면 빈 글."""
-    return customer_of(text, case, known, received)[0].code or ""
+    """품목을 읽을 때 맥락을 보일 거래처. 정하지 못하면 빈 글."""
+    pick = customer_of(text, case, known, received)[0]
+    if pick.code or pick.reason != MANY_SPEAKERS or "customer" in known.skip:
+        return pick.code or ""
+    # 사람이 여럿이어도 글에 밝혀진 거래처가 하나면 그 맥락으로 읽는다 — 거래처는 대조가 정한다
+    found = named_stores(text, case, known)
+    return found.pop() if len(found) == 1 else ""
 
 
 def wants_items(case: Mapping[str, Any], skip: frozenset[str] = frozenset()) -> bool:

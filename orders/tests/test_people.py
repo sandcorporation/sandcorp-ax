@@ -1,0 +1,334 @@
+"""한 거래처에 사람이 여럿인 대화(#472). AI 답을 정해 두고 대조만 본다.
+
+DB·AI 를 쓰지 않는다.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from orders.check import (
+    MANY_SPEAKERS,
+    Customer,
+    Known,
+    Product,
+    Received,
+    check,
+    customer_of,
+)
+from orders.draft import Draft
+from orders.pipeline import code_of
+from orders.wordmap import Found, Hit
+
+CUSTOMERS = (
+    Customer("C01", "푸른마트", "김하늘", "010-0000-2001"),
+    Customer("C02", "새벽상회", "이도윤", "010-0000-2002"),
+    Customer("C03", "푸른마트 2호점", "", "010-0000-2003"),
+)
+PRODUCTS = (
+    Product("W01", "흰색 비닐봉투 대", "500매", "박스"),
+    Product("P05", "설탕", "15kg", "포"),
+)
+KNOWN = Known(
+    customers=CUSTOMERS,
+    products=PRODUCTS,
+    words={"하얀거": Found((), (Hit("w-W01", "W01", "staff", None),), ())},
+)
+RECEIVED = Received(date="2026-12-14", at="2026-12-14 14:20")
+
+CHANGED = "가게를 밝히지 않은 다른 사람이 수량을 고침"
+TWICE = "두 사람이 수량을 따로 말함"
+
+
+def at(quote: str, line: int, **extra: Any) -> dict[str, Any]:
+    return {"line": line, "quote": quote, **extra}
+
+
+def q(value: int, quote: str, line: int) -> dict[str, Any]:
+    return {"value": value, "line": line, "quote": quote}
+
+
+def row(code: str, said: str, line: int, **extra: Any) -> dict[str, Any]:
+    return {"said": at(said, line), "code": code, "matches": [code], **extra}
+
+
+def white(line: int, qty: tuple[int, str, int] | None, **extra: Any) -> dict[str, Any]:
+    return row("W01", "하얀거", line, **({"qty": q(*qty)} if qty else {}), **extra)
+
+
+def draft(text: str, case: dict[str, Any], *lines: dict[str, Any], **items: Any) -> Draft:
+    full = {"first": 1, "last": text.count("\n") + 1, "kind": "order", **case}
+    return check(text, full, {"lines": list(lines), **items}, KNOWN, RECEIVED)
+
+
+def got(d: Draft) -> list[tuple[str | None, float | None]]:
+    return [(x.code, x.qty) for x in d.lines]
+
+
+def asked(d: Draft) -> list[str]:
+    return [x.name for x in d.questions] + [a.name for x in d.lines for a in x.questions]
+
+
+def header(*people: tuple[str, int]) -> list[dict[str, Any]]:
+    return [at(name, line) for name, line in people]
+
+
+# ── 1. 이름표에 상호가 든 사람 ──
+
+BOSS = (
+    "[푸른마트 박사장] [오후 2:10] 하얀거 5박스 주문할게요\n"
+    "[푸른마트 이실장] [오후 2:15] 설탕도 2포 보내주세요"
+)
+BOSS_PEOPLE = header(("푸른마트 박사장", 1), ("푸른마트 이실장", 2))
+
+
+@pytest.mark.parametrize("customer", ["푸른마트", "푸른마트 박사장"])
+def test_name_tags_holding_the_store_name_are_one_store(customer: str) -> None:
+    d = draft(
+        BOSS,
+        {"customer": at(customer, 1), "speakers": BOSS_PEOPLE, "sender": at("푸른마트 박사장", 1)},
+        white(1, (5, "5박스", 1)),
+        row("P05", "설탕", 2, qty=q(2, "2포", 2)),
+    )
+    assert (d.customer.code, d.customer.reason) == ("C01", "")
+    assert got(d) == [("W01", 5), ("P05", 2)]
+    assert asked(d) == []
+
+
+def test_a_glued_name_tag_still_asks() -> None:
+    d = draft(
+        "[푸른마트박사장] 하얀거 5박스\n[이실장] 설탕 2포",
+        {"speakers": header(("푸른마트박사장", 1), ("이실장", 2))},
+        white(1, (5, "5박스", 1)),
+        row("P05", "설탕", 2, qty=q(2, "2포", 2)),
+    )
+    assert (d.customer.code, d.customer.reason) == (None, MANY_SPEAKERS)
+
+
+@pytest.mark.parametrize(
+    ("tag", "code"),
+    [("푸른마트 2호점 김점장", "C03"), ("푸른마트 김점장", "C01"), ("푸른마트 2호점", "C03")],
+)
+def test_the_longer_of_two_overlapping_names_wins(tag: str, code: str) -> None:
+    case = {"first": 1, "last": 1, "kind": "order", "sender": at(tag, 1)}
+    pick, _ = customer_of(f"[{tag}] 하얀거 5박스", case, KNOWN, RECEIVED)
+    assert pick.code == code
+
+
+def test_a_number_in_the_tag_is_kept() -> None:
+    d = draft(
+        "[푸른마트 2호점] 하얀거 5박스\n[푸른마트 2호점 이실장] 설탕 2포",
+        {"sender": at("푸른마트 2호점", 1)},
+        white(1, (5, "5박스", 1)),
+        row("P05", "설탕", 2, qty=q(2, "2포", 2)),
+    )
+    assert (d.customer.code, d.customer.reason) == ("C03", "")
+
+
+def test_two_store_names_in_one_tag_ask() -> None:
+    case = {"first": 1, "last": 1, "kind": "order", "sender": at("새벽상회 푸른마트 김점장", 1)}
+    pick, _ = customer_of("[새벽상회 푸른마트 김점장] 하얀거 5박스", case, KNOWN, RECEIVED)
+    assert pick.code is None
+
+
+def test_a_name_in_the_body_is_not_cut_down_to_a_shorter_store() -> None:
+    case = {"first": 1, "last": 1, "kind": "order", "customer": at("푸른마트 3호점", 1)}
+    pick, _ = customer_of("푸른마트 3호점입니다 하얀거 5박스", case, KNOWN, RECEIVED)
+    assert pick.code is None
+
+
+# ── 2. 같은 가게의 다른 사람이 고침 ──
+
+SAME_STORE = (
+    "[박민수] [오후 2:10] 푸른마트입니다 하얀거 50개 주문할게요\n"
+    "[이영희] [오후 2:15] 저도 푸른마트인데요 하얀거 100개로 바꿔주세요"
+)
+TWO = header(("박민수", 1), ("이영희", 2))
+SAME_STORE_CASE = {"customer": at("푸른마트", 1), "speakers": TWO, "sender": at("박민수", 1)}
+FIXED = [at("바꿔주세요", 2, why="정정됨")]
+
+
+def test_another_person_of_the_same_store_changes_the_order() -> None:
+    d = draft(
+        SAME_STORE,
+        SAME_STORE_CASE,
+        white(2, (100, "100개", 2), unit=at("개", 2, value="개"), before_qty=q(50, "50개", 1)),
+        unused=FIXED,
+    )
+    assert (d.customer.code, d.customer.reason) == ("C01", "")
+    assert [(x.code, x.qty_raw) for x in d.lines] == [("W01", 100)]
+    assert [a.text for x in d.lines for a in x.questions if "사람" in a.text] == []
+
+
+@pytest.mark.parametrize("text", [SAME_STORE, BOSS], ids=["본문에서 밝힘", "이름표"])
+def test_the_item_read_gets_the_store_context(text: str) -> None:
+    case = {"first": 1, "last": 2, "kind": "order", "customer": at("푸른마트", 1)}
+    case["speakers"] = TWO if text == SAME_STORE else BOSS_PEOPLE
+    assert code_of(text, case, KNOWN, RECEIVED) == "C01"
+
+
+# ── 3. 가게를 밝히지 않은 다른 사람이 고침 ──
+
+STRANGER = (
+    "[박민수] [오후 2:10] 푸른마트입니다 하얀거 5박스 주문할게요\n"
+    "[이영희] [오후 2:15] 아니다 10박스로 해주세요"
+)
+STRANGER_CASE = {"customer": at("푸른마트", 1), "speakers": TWO, "sender": at("박민수", 1)}
+
+
+def test_a_stranger_changing_the_quantity_is_asked() -> None:
+    d = draft(
+        STRANGER,
+        STRANGER_CASE,
+        white(1, (10, "10박스", 2), before_qty=q(5, "5박스", 1)),
+        unused=[at("아니다", 2, why="정정됨")],
+    )
+    assert d.customer.code == "C01"
+    [line] = d.lines
+    assert (line.qty, line.qty_reason) == (None, CHANGED)
+    [question] = [a for a in line.questions if a.name == "qty"]
+    assert question.options == ["5박스", "10박스"]
+    assert "박민수 5박스" in question.text and "이영희 10박스" in question.text
+
+
+def test_a_stranger_change_without_the_earlier_quantity_is_still_asked() -> None:
+    d = draft(STRANGER, STRANGER_CASE, white(1, (10, "10박스", 2)))
+    [line] = d.lines
+    assert (line.qty, line.qty_reason) == (None, CHANGED)
+    assert [a.options for a in line.questions if a.name == "qty"] == [["10박스"]]
+
+
+def test_the_item_read_keeps_the_only_named_store() -> None:
+    case = {"first": 1, "last": 2, "kind": "order", **STRANGER_CASE}
+    assert code_of(STRANGER, case, KNOWN, RECEIVED) == "C01"
+
+
+# ── 그대로여야 하는 것 ──
+
+TALK = (
+    "> {hello}그거 있잖아요 몇박스 있어요?\n"
+    "< 네 지금 20박스 있습니다\n"
+    "> 그거 5박스 좀 주문할게요\n"
+    "< 네 5박스 준비할게요\n"
+    "> 아니다 10박스로 할게요"
+)
+
+
+@pytest.mark.parametrize("hello", ["푸른마트인데요 하얀거 ", "하얀거 "], ids=["상호", "상호 없음"])
+def test_our_replies_in_between_are_no_change_by_another(hello: str) -> None:
+    text = TALK.format(hello=hello)
+    case = {"customer": at("푸른마트", 1)} if "푸른" in text else {}
+    d = draft(text, case, white(1, (10, "10박스", 5), before_qty=q(5, "5박스", 3)))
+    assert d.customer.code == ("C01" if case else None)
+    assert got(d) == [("W01", 10)]
+
+
+NAMED = (
+    "[푸른마트] 하얀거 그거 있잖아요 몇박스 있어요?\n"
+    "[김대리] 네 지금 20박스 있습니다\n"
+    "[푸른마트] 그거 5박스 좀 주문할게요\n"
+    "[김대리] 네 5박스 준비할게요\n"
+    "[푸른마트] 아니다 10박스로 할게요"
+)
+NAMED_CASE = {
+    "customer": at("푸른마트", 1),
+    "sender": at("푸른마트", 1),
+    "speakers": header(("푸른마트", 1), ("김대리", 2), ("푸른마트", 3), ("김대리", 4)),
+}
+
+
+def test_a_staff_member_in_the_middle_is_not_asked() -> None:
+    d = draft(NAMED, NAMED_CASE, white(1, (10, "10박스", 5), before_qty=q(5, "5박스", 3)))
+    assert (d.customer.code, got(d)) == ("C01", [("W01", 10)])
+    assert asked(d) == []
+
+
+def test_a_staff_member_saying_another_quantity_last_is_asked() -> None:
+    d = draft(
+        NAMED + "\n[김대리] 8박스만 가능합니다",
+        NAMED_CASE,
+        white(1, (8, "8박스", 6), before_qty=q(10, "10박스", 5)),
+    )
+    [line] = d.lines
+    assert (line.qty, line.qty_reason) == (None, CHANGED)
+    assert [a.options for a in line.questions if a.name == "qty"] == [["10박스", "8박스"]]
+
+
+def test_two_named_people_of_one_store_changing_is_not_asked() -> None:
+    text = "[푸른마트 박사장] 하얀거 50개\n[푸른마트 이실장] 아니다 하얀거 100개로 할게요"
+    d = draft(
+        text,
+        {
+            "customer": at("푸른마트", 1),
+            "speakers": header(("푸른마트 박사장", 1), ("푸른마트 이실장", 2)),
+        },
+        white(2, (100, "100개", 2), before_qty=q(50, "50개", 1)),
+        unused=[at("아니다", 2, why="정정됨")],
+    )
+    assert (d.customer.code, [x.qty_raw for x in d.lines]) == ("C01", [100])
+    assert [a.text for x in d.lines for a in x.questions if "사람" in a.text] == []
+
+
+ADDED = "[푸른마트 박사장] 하얀거 5박스\n[푸른마트 이실장] 하얀거 3박스 보내주세요"
+ADDED_CASE = {
+    "customer": at("푸른마트", 1),
+    "speakers": header(("푸른마트 박사장", 1), ("푸른마트 이실장", 2)),
+}
+
+
+@pytest.mark.parametrize(
+    ("line", "options"),
+    [
+        (white(2, (3, "3박스", 2), before_qty=q(5, "5박스", 1)), ["5박스", "3박스"]),
+        (white(1, (3, "3박스", 2)), ["3박스"]),
+        (white(2, (3, "3박스", 2)), ["3박스"]),
+    ],
+    ids=["앞 수량을 냄", "품목은 앞 줄", "뒤 줄만 냄"],
+)
+def test_two_orders_merged_into_one_are_asked(line: dict[str, Any], options: list[str]) -> None:
+    d = draft(ADDED, ADDED_CASE, line)
+    [asked_line] = d.lines
+    assert (asked_line.qty, asked_line.qty_reason) == (None, TWICE)
+    assert [a.options for a in asked_line.questions if a.name == "qty"] == [options]
+
+
+def test_two_orders_read_as_two_lines_are_not_asked() -> None:
+    d = draft(ADDED, ADDED_CASE, white(1, (5, "5박스", 1)), white(2, (3, "3박스", 2)))
+    assert got(d) == [("W01", 5), ("W01", 3)]
+    assert asked(d) == []
+
+
+def test_another_items_quantity_is_not_compared() -> None:
+    d = draft(
+        "[박민수] 푸른마트입니다 하얀거 5박스\n[이영희] 설탕 2포 보내주세요",
+        {"customer": at("푸른마트", 1), "speakers": TWO},
+        white(1, (5, "5박스", 1)),
+    )
+    assert got(d) == [("W01", 5)]
+    assert [a.text for x in d.lines for a in x.questions] == []
+
+
+def test_two_stores_in_one_case_still_ask() -> None:
+    d = draft(
+        "[푸른마트 박사장] 하얀거 5박스\n[새벽상회 이실장] 설탕 2포",
+        {"speakers": header(("푸른마트 박사장", 1), ("새벽상회 이실장", 2))},
+        white(1, (5, "5박스", 1)),
+        row("P05", "설탕", 2, qty=q(2, "2포", 2)),
+    )
+    assert (d.customer.code, d.customer.reason) == (None, MANY_SPEAKERS)
+    assert d.customer.candidates == ["C01", "C02"]
+    assert (
+        code_of(
+            "[푸른마트 박사장] 하얀거 5박스\n[새벽상회 이실장] 설탕 2포",
+            {
+                "first": 1,
+                "last": 2,
+                "speakers": header(("푸른마트 박사장", 1), ("새벽상회 이실장", 2)),
+            },
+            KNOWN,
+            RECEIVED,
+        )
+        == ""
+    )
