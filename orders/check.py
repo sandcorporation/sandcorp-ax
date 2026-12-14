@@ -190,6 +190,11 @@ def _half_backed(data: object) -> bool:
     return isinstance(data, Mapping) and (data.get("line") is None) != (data.get("quote") is None)
 
 
+def _cites(data: object) -> bool:
+    """인용을 적어 온 근거."""
+    return isinstance(data, Mapping) and bool(str(data.get("quote") or "").strip())
+
+
 def span_of(case: Mapping[str, Any], rows: Sequence[str]) -> tuple[int, int]:
     """건의 첫 줄·끝 줄(1부터) — 글의 줄 안으로 맞춘다."""
     first = min(max(int(case.get("first") or 1), 1), len(rows))
@@ -311,9 +316,9 @@ def customer_of(
     signals = [_called(w, known) for w in words]
     if phone and (number := _phone(phone.quote)):
         signals.append({c.code for c in known.customers if _phone(c.phone) == number})
-    # 글에서 거래처를 읽어 왔는데 근거가 반쪽이면 보낸 사람·이력으로 채우지 않는다
+    # 거래처를 가리키는 말을 읽어 왔는데 원문에서 못 찾았으면 보낸 사람·이력으로 채우지 않는다
     claims = (case.get("customer"), party.get("name"), party.get("phone"))
-    lost = not words and not phone and any(_half_backed(x) for x in claims)
+    lost = not words and not phone and any(_half_backed(x) or _cites(x) for x in claims)
     if not words and not phone and not lost:
         sender = _quote(case.get("sender"), rows)
         if header := sender.quote if sender else received.sender:
@@ -339,9 +344,8 @@ def customer_of(
         return ask(history, "글에 적힌 거래처가 목록에 없음")
     if len(history) == 1 and not lost:
         return CustomerPick(history[0]), MARK_SENDER
-    cited = any(isinstance(x, Mapping) and x.get("quote") for x in claims)
     return ask(
-        history, "거래처 근거를 원문에서 찾지 못함" if cited else "거래처를 알 수 있는 말이 없음"
+        history, "거래처 근거를 원문에서 찾지 못함" if lost else "거래처를 알 수 있는 말이 없음"
     )
 
 
@@ -823,11 +827,11 @@ def _delivery(
     doubted = _base_lost(draft, case)
     found: dict[str, tuple[_Quote, bool]] = {}
     failed: list[_Quote] = []
-    lost = False  # 배송일을 읽어 왔는데 근거를 비웠다 — 기본값으로 덮지 않는다
+    lost = False  # 배송일을 읽어 왔는데 근거를 원문에서 못 찾았다 — 기본값으로 덮지 않는다
     for data in case.get("delivery") or []:
         quote = _quote(data, rows, span)
         if quote is None:
-            lost = lost or _unbacked(data)
+            lost = lost or data.get("value", data.get("date")) not in (None, "")
             continue
         draft.evidence.setdefault("delivery", []).append(quote.source())
         day, literal = _day(data, quote, rows, base, moved=draft.date != received.date)

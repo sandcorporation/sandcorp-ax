@@ -848,6 +848,42 @@ TABLE += [
     ),
 ]
 
+# ── 원문에 없는 인용 ──
+_NOT_THERE = {**_TOMORROW, "quote": "모레"}
+TABLE += [
+    _unbacked_row(
+        "원문에 없는 인용의 배송일은 기본값으로 덮지 않고 묻는다",
+        {"day": "", "asks": ["delivery"], "flag": "배송일 근거를 원문에서 찾지 못함"},
+        delivery=[_NOT_THERE],
+    ),
+    _unbacked_row(
+        "담은 것이 없는 배송일 칸은 날짜 말이 없는 것이다",
+        {"day": "2026-12-15", "asks": [], "flag": DATE_GUESSED},
+        delivery=[{"line": None, "quote": None, "date": None}],
+    ),
+    Row(
+        "원문에 없는 인용의 거래처는 이력이 하나여도 묻는다",
+        "찰보리",
+        {"customer": None, "copts": ["C2"], "asks": ["customer"]},
+        case={"customer": at("별빛식당", 1)},
+        known=_HISTORY,
+    ),
+    Row(
+        "원문에 없는 인용의 전화는 이력으로 채우지 않는다",
+        "찰보리",
+        {"customer": None, "asks": ["customer"]},
+        case={"party": {"phone": at("010-9999-0000", 1)}},
+        known=_HISTORY,
+    ),
+    Row(
+        "거래처 인용이 원문에 없어도 원문의 전화가 맞으면 채운다",
+        "010-0000-1001",
+        {"customer": "C1", "asks": []},
+        case={"customer": at("별빛식당", 1), "party": {"phone": at("010-0000-1001", 1)}},
+        known=_HISTORY,
+    ),
+]
+
 # 실제 AI 가 낸 세 꼴: 품목을 못 정한 줄의 「개」
 _THREE = q(3, "3개")
 TABLE += [
