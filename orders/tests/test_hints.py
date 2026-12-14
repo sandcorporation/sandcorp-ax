@@ -14,8 +14,7 @@ from connector import snapshots
 from connector.testing import bind_all
 from intake import flows
 from intake.models import Message
-from orders import reference, services
-from orders.models import UnitMemory
+from orders import reference, services, wordmap
 
 pytestmark = pytest.mark.usefixtures("recorded_drafts")
 
@@ -101,19 +100,36 @@ def test_ledger_is_sheet_plus_unwritten_confirmed(two_tenants: tuple[Seat, Seat]
         assert services.ledger_rows() == []
 
 
-def test_unit_memory_is_kept_per_tenant(two_tenants: tuple[Seat, Seat]) -> None:
+def _old(seat: Seat, m: Message, **parts: object) -> Message:
+    """옛 읽기가 저장한 초안 꼴(`questions` 칸 없음)."""
+    with with_tenant(seat.tenant):
+        m.draft = {k: v for k, v in m.draft.items() if k != "questions"} | parts
+        m.save(update_fields=["draft"])
+    return m
+
+
+def test_old_draft_units_are_learned_and_recalled_per_tenant(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
     a, b = two_tenants
     _load(a)
     _load(b)
-    m = _paste(a, "[박말순] [오전 7:00] 석회고토 두박스")
-    assert m.draft["lines"][0]["unit_raw"] == "박스"
+    m = _old(a, _paste(a, "[박말순] [오전 7:00] 석회고토 두박스"))
+    customer, line = m.draft["customer"], m.draft["lines"][0]
+    said = (customer["code"], line["code"], line["unit_raw"])
     assert _confirm(a, m, timedelta(seconds=30), **{"qty-0": "20", "unit-0": "포"}) == 303
     with with_tenant(a.tenant):
-        assert UnitMemory.objects.get().ratio == 10
+        assert wordmap.own_unit(*said) == ("포", 10)
+    with with_tenant(b.tenant):
+        assert wordmap.own_unit(*said) is None
+    # 거래처를 못 정한 옛 초안에서 거래처를 고르면 정한 환산이 걸린다
     again = _paste(a, "[박말순] [오전 9:00] 석회고토 세박스", timedelta(minutes=1))
-    assert (again.draft["lines"][0]["qty"], again.draft["lines"][0]["unit"]) == (30, "포")
-    other = _paste(b, "[박말순] [오전 9:00] 석회고토 세박스", timedelta(minutes=1))
-    assert other.draft["lines"][0]["unit"] != "포" or other.draft["lines"][0]["qty"] != 30
+    again = _old(a, again, customer=customer | {"code": None})
+    picked = {"customer": customer["code"], "qty-0": "30", "unit-0": "포"}
+    assert _confirm(a, again, timedelta(minutes=2), **picked) == 303
+    with with_tenant(a.tenant):
+        again.refresh_from_db()
+    assert again.draft["lines"][0]["conversion"] == "3박스 → 30포 (이전에 정함)"
 
 
 def test_handoffs_prices_and_inquiry_answers(two_tenants: tuple[Seat, Seat]) -> None:

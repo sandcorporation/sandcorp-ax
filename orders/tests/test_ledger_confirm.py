@@ -420,18 +420,19 @@ def test_단위를_한번_정하면_다음엔_안_물음() -> None:
     d.lines[0].code = "P01"
     units.apply_unit(ref(), d.lines[0], d)
     d.lines[0].unit = "봉"
-    st = confirm(separate(d, st.ledger), st).state
-    assert st.unit_memory["C006|P01|병"] == drafting.UnitMemo("봉", 1)
-    again = parse(
-        "말끔탄 세병", "편옥자", "2026-04-25 09:00", st.ledger, unit_memory=st.unit_memory
-    )
-    assert (again.lines[0].qty, again.lines[0].unit) == (3, "봉")
-    assert validate(again, st.ledger) == []
-    other = parse(
-        "말끔탄 세병", "반영순", "2026-04-25 09:00", st.ledger, unit_memory=st.unit_memory
-    )
+    got = confirm(separate(d, st.ledger), st)
+    st = got.state
+    assert got.units == {("C006", "P01", "병"): ("봉", 1)}
+
+    def recall(customer: str, item: str, said: str) -> tuple[str, float] | None:
+        return got.units.get((customer, item, said))
+
+    other = parse("말끔탄 세병", "반영순", "2026-04-25 09:00", st.ledger)
+    confirming.set_customer(ref(), other, other.customer.code, st.ledger, recall)
     assert len(unit_miss(other, st.ledger)) == 1
-    assert fresh().unit_memory == {}
+    confirming.set_customer(ref(), other, "C006", st.ledger, recall)
+    assert (other.lines[0].qty, other.lines[0].unit) == (3, "봉")
+    assert validate(other, st.ledger) == []
 
 
 @pytest.mark.parametrize(

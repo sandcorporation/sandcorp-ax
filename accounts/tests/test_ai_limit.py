@@ -14,6 +14,7 @@ from sandcorp_kit.usage.signals import limit_changed
 from accounts.models import Invite
 from accounts.testing import Seat, seat
 from intake.models import LedgerEntry
+from intake.money import LIMIT_STOPS
 from orders.tests.test_confirm_box import _load
 from orders.tests.test_intake_read import SUN, _post, _sun_case, _two_lines, _work
 
@@ -125,7 +126,8 @@ def test_limit_banner_follows_current_limit(two_tenants: tuple[Seat, Seat]) -> N
     _change(admin, "0", 0)
     _load(a)
     _paste(a, FakeProvider())
-    assert banner in a.client.get(a.url()).content.decode()
+    page = a.client.get(a.url()).content.decode()
+    assert banner in page and LIMIT_STOPS in page
 
     # 올리면 바로 사라지고, 다음 붙여넣기는 AI 를 부른다.
     _change(admin, "30", 1, "다시 올림")

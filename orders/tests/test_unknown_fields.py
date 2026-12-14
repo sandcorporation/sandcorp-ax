@@ -32,7 +32,7 @@ def _later(draft: dict[str, Any]) -> dict[str, Any]:
     for key in ("lines", "past_orders", "links", "handoffs"):
         out[key] = [more(x) for x in draft[key]]
     out["consult"] = more(draft["consult"])
-    out["unit_memory"] = {k: more(v) for k, v in draft["unit_memory"].items()}
+    out["unit_memory"] = {"P1": {"unit": "포", "ratio": 1}}  # 옛 초안이 저장해 둔 칸
     return out
 
 
@@ -58,7 +58,6 @@ def test_unknown_fields_are_dropped_and_known_values_kept() -> None:
         links=[drafting.Link("o1", "상토 5포", "P1", "선우길")],
         consult=drafting.Consult(True, "상담"),
         handoffs=[drafting.Handoff("담당", "사유")],
-        unit_memory={"P1": drafting.UnitMemo("포", 1)},
     )
     stored = drafting.draft_to_dict(draft)
     assert drafting.draft_from_dict(stored) == draft

@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 
@@ -78,6 +78,13 @@ def find(text: str, customer: str = "", *, kind: str = Word.Kind.ITEM, item: str
         first = min((h.source for h in common), key=Word.Source.values.index)
         common = [h for h in common if h.source == first]
     return Found(tuple(own), tuple(common), tuple(others), tuple(inside))
+
+
+def own_unit(customer: str, item: str, said: str) -> tuple[str, float] | None:
+    """그 거래처가 정해 둔 환산 (단위, 배수). 다르게 정한 것이 둘이면 모른다."""
+    hits = find(said, customer, kind=Word.Kind.UNIT, item=item).own
+    found = {(h.code, h.ratio) for h in hits if h.ratio}
+    return found.pop() if len(found) == 1 else None
 
 
 # ── 배우기 ───────────────────────────────────────────────────────────────────────────────
@@ -168,6 +175,15 @@ def learn(checked: Checked) -> None:
         _unit(line, p, checked.customer)
 
 
+@transaction.atomic
+def learn_units(units: Mapping[tuple[str, str, str], tuple[str, float]]) -> None:
+    """사람이 정한 환산 (거래처, 품목, 말 단위) → (단위, 배수)만 그 거래처 층에 쌓는다."""
+    customers = set(Customer.objects.values_list("code", flat=True))
+    for (customer, item, unit_said), (unit, ratio) in units.items():
+        if customer in customers and (said := _short(unit_said)):
+            _remember(Word.Kind.UNIT, said, unit, customer, item=item, ratio=round(ratio, 6))
+
+
 # ── 전체 층에 넣고 지우기 ─────────────────────────────────────────────────────────────────
 
 
@@ -175,7 +191,7 @@ def _common(kind: str, word: str, code: str, source: str) -> Word | None:
     said = word.strip()
     key = key_of(said)
     if not key or max(len(said), len(key)) > 200 or not 0 < len(code) <= 32:
-        return None  # 칸에 담기지 않는 말은 옛 열에만 남는다
+        return None  # 칸에 담기지 않는 말은 넣지 않는다
     return Word(kind=kind, word=said, key=key, code=code, source=source)
 
 

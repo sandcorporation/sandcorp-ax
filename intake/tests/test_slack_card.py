@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 import pytest
 
 from intake import slack_card as sc
+from intake.money import LIMIT_STOPS
 from intake.slack_card import Button, Case, Shape
 
 RECEIVED = datetime(2026, 4, 13, 20, 50, tzinfo=UTC)  # 서울 04-14 05:50
@@ -158,7 +159,7 @@ def test_ai_limit_cards() -> None:
     )
     assert near.status == "월 AI 사용 80% · 2026-04"
     over = sc.limit_card(100, "2026-04", cost="$30.10", limit="$30.00")
-    assert over.lines == ("월 AI 한도를 넘었습니다 · 2026-04", "AI 후보 없이 초안만 올라옵니다.")
+    assert over.lines == ("월 AI 한도를 넘었습니다 · 2026-04", LIMIT_STOPS)
     assert near.buttons == over.buttons == ("open",)
     blocks = sc.blocks(over, case_id="", web_url="https://example.test/t/a/members/")
     (button,) = blocks[1]["elements"]

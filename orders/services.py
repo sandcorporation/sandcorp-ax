@@ -17,9 +17,9 @@ from intake.models import Message
 from orders import confirming, reference, wordmap
 from orders import draft as drafting
 from orders.catalog import Customer, Reference
-from orders.draft import CustomerPick, Draft, Kind, Line, Number, Source, UnitMemo, number
+from orders.draft import CustomerPick, Draft, Kind, Line, Number, Source, number
 from orders.ledger import CANCELLED, Row, past_orders, refresh_links
-from orders.models import OrderLine, UnitMemory
+from orders.models import OrderLine
 from orders.units import apply_unit
 
 SHEET = "orders"  # 엑셀 주문장부 — 어댑터 시트 키
@@ -159,10 +159,6 @@ def ledger_rows() -> list[Row]:
     return ledger()[0]
 
 
-def unit_memory() -> dict[str, UnitMemo]:
-    return {m.key: UnitMemo(m.unit, m.ratio) for m in UnitMemory.objects.all()}
-
-
 # ── 확인 ─────────────────────────────────────────────────────────────────────────────────
 
 
@@ -235,12 +231,13 @@ def apply_edits(draft: Draft, edits: Edits) -> Draft:
     known = {r.id for r in rows}  # 폼이 보낸 줄 id 는 이 테넌트 장부에 있는 것만
     linkable = {r.id for r in rows if not r.anon and r.status != CANCELLED}
     new = fresh(draft)
+    recall = None if new else wordmap.own_unit
     if edits.kind != draft.kind:
         confirming.set_kind(ref, draft, edits.kind, rows)
     # 거래처를 바꾸면 값이 따라 바뀌므로, 직원이 고쳤는지는 바꾸기 전 값과 견준다
     before = [(x.code, x.qty, x.unit) for x in draft.lines]
     if edits.customer != draft.customer.code:
-        confirming.set_customer(ref, draft, edits.customer, rows)
+        confirming.set_customer(ref, draft, edits.customer, rows, recall)
         if new:
             drafting.unmark(new, "customer")
     kept: list[Line] = []
@@ -251,7 +248,7 @@ def apply_edits(draft: Draft, edits: Edits) -> Draft:
         if edit.code != line.code:
             line.code = edit.code
             if line.qty_raw is not None:
-                apply_unit(ref, line, draft)
+                apply_unit(ref, line, draft, recall)
             if new:
                 line.item_reason = ""
                 drafting.unmark(line, "code")
@@ -363,7 +360,7 @@ def confirm(
         raise confirming.MissingFields(issue)
     message.draft = drafting.draft_to_dict(draft)
     ref, draft = with_pending(ref, draft, pending)
-    state = confirming.State(ledger=rows, unit_memory=unit_memory())
+    state = confirming.State(ledger=rows)
     result = confirming.confirm(ref, draft, state, by=_who(by))
     added: list[str] = []
     for row in result.added:
@@ -376,13 +373,10 @@ def confirm(
     for row in [*result.added, *result.changed]:
         if row.alert:
             printing.mark_changed(row.id, row.alert)
-    for key, memo in result.state.unit_memory.items():
-        if state.unit_memory.get(key) != memo and PENDING_CODE not in key:
-            UnitMemory.objects.update_or_create(
-                key=key, defaults={"unit": memo.unit, "ratio": float(memo.ratio)}
-            )
     changed = [r.id for r in result.changed]
-    if not draft.legacy and draft.kind in ("order", "change"):
+    if draft.legacy:  # 옛 초안은 적힌 말의 인용이 없어 환산만 배운다
+        wordmap.learn_units(result.units)
+    elif draft.kind in ("order", "change"):
         wordmap.learn(_checked(before, draft, edits))
     return flows.Confirmed(
         data={"kind": draft.kind, "added": added, "changed": changed},

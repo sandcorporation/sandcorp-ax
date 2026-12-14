@@ -27,7 +27,7 @@ from intake import flows, korean
 from intake import services as intake_services
 from intake.card_hooks import card_changed
 from intake.models import Handoff, Message
-from orders import confirming, intake_read, judge, reference, reread, services
+from orders import confirming, intake_read, judge, reference, reread, services, wordmap
 from orders import draft as drafting
 from orders.draft import Draft
 from orders.models import Customer, OrderLine
@@ -254,7 +254,7 @@ def release(
             if open_ and principal and before != code:
                 again = intake_read.queue_again(message, new, principal)
         else:
-            confirming.set_customer(ref, draft, code, rows)
+            confirming.set_customer(ref, draft, code, rows, wordmap.own_unit)
         message.draft = drafting.draft_to_dict(draft)
         flows.save_draft(message, again)
         # 거래처를 기다리던 건의 넘길 일은 코드 없이 만들어졌다.

@@ -34,18 +34,10 @@ PRICE_LISTS = {
 VAGUE = [{"pattern": "약", "candidates": [], "why": "약 이름 없음"}]
 
 
-def key(
-    ref: Reference,
-    text: str,
-    sender: str,
-    at: str,
-    today: str,
-    source: str,
-    unit_memory: dict[str, drafting.UnitMemo],
-) -> str:
-    """같은 글도 단가표·보낸 사람·시각·기억한 단위에 따라 초안이 다르다."""
+def key(ref: Reference, text: str, sender: str, at: str, today: str, source: str) -> str:
+    """같은 글도 단가표·보낸 사람·시각에 따라 초안이 다르다."""
     products = ",".join(p.code for p in ref.products)
-    return " | ".join([products, sender, at, today, source, ",".join(sorted(unit_memory)), text])
+    return " | ".join([products, sender, at, today, source, text])
 
 
 def draft(
@@ -57,12 +49,9 @@ def draft(
     *,
     today: str = "",
     source: str = "카톡",
-    unit_memory: dict[str, drafting.UnitMemo] | None = None,
 ) -> drafting.Draft:
-    memory = unit_memory or {}
-    data = _DATA["drafts"][key(ref, text, sender, at, today, source, memory)]
+    data = _DATA["drafts"][key(ref, text, sender, at, today, source)]
     found = drafting.draft_from_dict(data)
-    found.unit_memory = dict(memory)
     if found.ref_past:
         found.past_orders = books.past_orders(ref, found, ledger)
     return books.refresh_links(ref, found, ledger)

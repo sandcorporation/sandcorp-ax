@@ -13,7 +13,7 @@ from connector.models import ColumnMap
 from orders import catalog, suggest, wordmap
 from orders.catalog import Reference, reference_from_dict
 from orders.draft import key_of
-from orders.models import Customer, Product, VagueWord, Word
+from orders.models import Customer, Product, Word
 
 
 def current() -> Reference:
@@ -40,19 +40,15 @@ def current() -> Reference:
                 spec=p.spec,
                 unit=p.unit,
                 price=p.price,
-                aliases=tuple(p.aliases),
                 pack=catalog.Pack(p.pack_per, p.pack_piece) if p.pack_per else None,
             )
             for p in Product.objects.all()
-        ),
-        vague=tuple(
-            catalog.Vague(v.pattern, tuple(v.candidates), v.why) for v in VagueWord.objects.all()
         ),
     )
 
 
 def _sheet_words(ref: Reference) -> list[tuple[str, str]]:
-    """올린 단가표의 다른 이름 → 단어지도 전체 층(옛 열에도 그대로 쓴다)."""
+    """올린 단가표의 다른 이름 → 단어지도 전체 층."""
     return [(word, p.code) for p in ref.products for word in p.aliases]
 
 
@@ -91,20 +87,14 @@ def replace(data: dict[str, Any]) -> Reference:
     ref = reference_from_dict(data)
     Customer.objects.all().delete()
     Product.objects.all().delete()
-    VagueWord.objects.all().delete()
     for c in ref.customers:
         _create_customer(c)
     for p in ref.products:
         Product.objects.create(
             code=p.code, name=p.name, spec=p.spec, unit=p.unit, price=p.price,
-            aliases=list(p.aliases),
             pack_per=p.pack.per if p.pack else None,
             pack_piece=p.pack.piece if p.pack else "",
         )  # fmt: skip
-    for i, v in enumerate(ref.vague):
-        VagueWord.objects.create(
-            position=i, pattern=v.pattern, candidates=list(v.candidates), why=v.why
-        )
     if "words" in data:
         Word.objects.all().delete()
         for row in data["words"]:
@@ -121,7 +111,7 @@ def row_problem(part: str, key: str, values: Mapping[str, Any]) -> str:
     labels = {f.name: f.label for f in FIELDS[part]} | {"code": "코드"}
     for name, value in {**values, "code": key}.items():
         if name not in labels or name in ("address", "aliases", "price") or value is None:
-            continue  # 주소는 잘라 담고, 다른 이름은 길이 한도가 없다
+            continue  # 주소는 잘라 담고, 다른 이름은 품목 칸이 아니다
         limit = model._meta.get_field(name).max_length or 0  # type: ignore[union-attr]
         if len(str(value)) > limit:
             return f"{labels[name]}: {limit}자를 넘는 값"
@@ -149,7 +139,6 @@ def replace_part(part: str, rows: list[dict[str, Any]]) -> None:
         for p in ref.products:
             Product.objects.create(
                 code=p.code, name=p.name, spec=p.spec, unit=p.unit, price=p.price,
-                aliases=list(p.aliases),
                 pack_per=p.pack.per if p.pack else None,
                 pack_piece=p.pack.piece if p.pack else "",
             )  # fmt: skip

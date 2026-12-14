@@ -1,4 +1,4 @@
-"""주문 흐름의 모델: 확인한 주문 줄, 환산 기억, 기준 자료, 단어지도. 모두 `TenantScoped`.
+"""주문 흐름의 모델: 확인한 주문 줄, 기준 자료, 단어지도. 모두 `TenantScoped`.
 
 붙여넣기·건·원장·넘길 일·출력 표시는 틀(`intake.models`)에 있다. 정본은 고객사의 엑셀이다.
 """
@@ -52,23 +52,7 @@ class OrderLine(TenantScoped):
         return self.ref
 
 
-class UnitMemory(TenantScoped):
-    """환산 기억: 거래처·품목·말 단위 → 사람이 정한 단위와 배수(확인 때 남긴다)."""
-
-    key = models.CharField(max_length=200)
-    unit = models.CharField(max_length=16)
-    ratio = models.FloatField()
-
-    class Meta:
-        constraints = [  # noqa: RUF012 — Django Meta
-            models.UniqueConstraint(fields=["tenant", "key"], name="orders_unitmemory_key")
-        ]
-
-    def __str__(self) -> str:
-        return self.key
-
-
-# ── 기준 자료: 대조와 확인에 쓰는 테넌트별 거래처·품목·애매한 말 ─────────────────────────────
+# ── 기준 자료: 대조와 확인에 쓰는 테넌트별 거래처·품목 ─────────────────────────────
 
 
 class Customer(TenantScoped):
@@ -95,7 +79,6 @@ class Product(TenantScoped):
     spec = models.CharField(max_length=100, blank=True)
     unit = models.CharField(max_length=16)
     price = models.PositiveIntegerField(null=True, blank=True)
-    aliases = models.JSONField(default=list, blank=True)
     pack_per = models.PositiveIntegerField(null=True, blank=True)
     pack_piece = models.CharField(max_length=16, blank=True)
 
@@ -107,21 +90,6 @@ class Product(TenantScoped):
 
     def __str__(self) -> str:
         return f"{self.code} {self.name}"
-
-
-class VagueWord(TenantScoped):
-    """하나로 정할 수 없는 말(정규식)과 그 까닭."""
-
-    position = models.PositiveIntegerField(default=0)
-    pattern = models.CharField(max_length=200)
-    candidates = models.JSONField(default=list, blank=True)
-    why = models.CharField(max_length=200)
-
-    class Meta:
-        ordering = ("position", "id")
-
-    def __str__(self) -> str:
-        return self.pattern
 
 
 class Word(TenantScoped):

@@ -23,6 +23,8 @@ from typing import Any, Literal
 
 from django.utils import timezone
 
+from intake.money import LIMIT_STOPS
+
 Button = Literal["confirm", "hold", "fill", "screen", "open", "same", "write"]
 Effect = Literal["confirm", "hold", "fill", "already"]
 
@@ -232,8 +234,7 @@ def write_card(
 
 
 LIMIT_OVER = "월 AI 한도를 넘었습니다"  # 웹 경고·관리자 메일과 같은 말
-LIMIT_STOPS = "AI 후보 없이 초안만 올라옵니다."
-LIMIT_NEAR = "넘으면 AI 후보가 멈추니 웹에서 한도를 확인하세요."
+LIMIT_NEAR = "넘으면 AI가 글을 읽지 않으니 웹에서 한도를 확인하세요."
 
 
 def limit_card(percent: Literal[80, 100], month: str, *, cost: str, limit: str) -> Shape:

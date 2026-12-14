@@ -166,12 +166,6 @@ class Handoff:
 
 
 @dataclass
-class UnitMemo:
-    unit: str
-    ratio: Number
-
-
-@dataclass
 class Consult:
     needed: bool = False
     reason: str = ""
@@ -226,7 +220,6 @@ class Draft:
     warnings: list[str] = field(default_factory=list)
     source: str = "카톡"
     more: bool = False
-    unit_memory: dict[str, UnitMemo] = field(default_factory=dict)
     asks: list[Ask] | None = None
     party: Party = field(default_factory=Party)
     span: list[int] = field(default_factory=list)  # 건의 첫 줄·끝 줄(1부터)
@@ -348,7 +341,6 @@ def draft_from_dict(data: Mapping[str, Any]) -> Draft:
     d["consult"] = _known(Consult, d.get("consult") or {})
     d["party"] = _known(Party, d.get("party") or {})
     d["evidence"] = _evidence(d.get("evidence"))
-    d["unit_memory"] = {k: _known(UnitMemo, v) for k, v in (d.get("unit_memory") or {}).items()}
     if d.get("asks") is not None:
         d["asks"] = _each(Ask, d["asks"])
     return _known(Draft, d)

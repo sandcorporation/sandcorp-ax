@@ -52,7 +52,7 @@ _LABELS = """
     kit_usage.UsageReservation
     mailgate.BlockedAddress mailgate.FilteredMail mailgate.ForwardingConfirmation
     mailgate.InboundAddress
-    orders.Customer orders.OrderLine orders.Product orders.UnitMemory orders.VagueWord orders.Word
+    orders.Customer orders.OrderLine orders.Product orders.Word
     proposals.CustomerProposal proposals.ProposalMessage
 """
 REFUSED = _LABELS.split()

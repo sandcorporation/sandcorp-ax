@@ -1,4 +1,4 @@
-"""확인 검사와 확인: 빈 칸을 막고 장부 줄·넘길 일·단위 기억을 만든다. DB·AI·Django 를 모른다."""
+"""확인 검사와 확인: 빈 칸을 막고 장부 줄·넘길 일·정한 환산을 만든다. DB·AI·Django 를 모른다."""
 
 from __future__ import annotations
 
@@ -13,7 +13,6 @@ from orders.draft import (
     Draft,
     Kind,
     Line,
-    UnitMemo,
     as_float,
     tidy,
     unpicked_item,
@@ -27,7 +26,7 @@ from orders.ledger import (
     refresh_links,
     row_summary,
 )
-from orders.units import adds_half, apply_memory, same_unit, unit_issue, unit_key
+from orders.units import Recall, adds_half, apply_memory, same_unit, unit_issue
 
 
 class Missing(TypedDict):
@@ -60,10 +59,15 @@ class State:
     ledger: list[Row] = field(default_factory=list)
     handoffs: list[HandoffRecord] = field(default_factory=list)
     seq: int = 0
-    unit_memory: dict[str, UnitMemo] = field(default_factory=dict)
 
 
-def set_customer(ref: Reference, draft: Draft, code: str | None, ledger: Sequence[Row]) -> Draft:
+def set_customer(
+    ref: Reference,
+    draft: Draft,
+    code: str | None,
+    ledger: Sequence[Row],
+    recall: Recall | None = None,
+) -> Draft:
     """거래처를 고른 뒤 다시 계산."""
     draft.customer = CustomerPick(
         code or None,
@@ -71,7 +75,7 @@ def set_customer(ref: Reference, draft: Draft, code: str | None, ledger: Sequenc
         "" if code else draft.customer.reason,
         draft.customer.warn,
     )
-    apply_memory(ref, draft)
+    apply_memory(ref, draft, recall)
     if draft.ref_past:
         draft.past_orders = past_orders(ref, draft, ledger)
     return refresh_links(ref, draft, ledger)
@@ -178,6 +182,8 @@ class Confirmed:
     done: list[str]
     added: list[Row]
     changed: list[Row]
+    # 사람이 정한 환산: (거래처, 품목, 말 단위) → (단위, 배수)
+    units: dict[tuple[str, str, str], tuple[str, float]] = field(default_factory=dict)
 
 
 def confirm(ref: Reference, draft: Draft, state: State, *, by: str = "한") -> Confirmed:
@@ -186,7 +192,7 @@ def confirm(ref: Reference, draft: Draft, state: State, *, by: str = "한") -> C
         raise MissingFields(miss)
     ledger = [replace(r) for r in state.ledger]
     handoffs = list(state.handoffs)
-    unit_memory = dict(state.unit_memory)
+    units: dict[tuple[str, str, str], tuple[str, float]] = {}
     seq = state.seq
     today = draft.date
     cust = ref.customer(draft.customer.code)
@@ -211,7 +217,7 @@ def confirm(ref: Reference, draft: Draft, state: State, *, by: str = "한") -> C
         done.append(f"넘김: 배차 — {row.alert}")
 
     def remember(line: Line, code: str | None) -> None:
-        """말 단위가 단가표와 달랐던 줄: 사람이 정한 단위·배수를 기억."""
+        """말 단위가 단가표와 달랐던 줄: 사람이 정한 단위·배수."""
         p = ref.product(code)
         if not p or not cust or not line.unit_raw or same_unit(line.unit_raw, p.unit):
             return
@@ -222,7 +228,7 @@ def confirm(ref: Reference, draft: Draft, state: State, *, by: str = "한") -> C
         if not as_float(line.qty_raw) > 0 or line.unit != p.unit:
             return
         ratio = tidy(as_float(line.qty) / as_float(line.qty_raw))
-        unit_memory[unit_key(cust.code, code, line.unit_raw)] = UnitMemo(p.unit, ratio)
+        units[cust.code, p.code, line.unit_raw] = (p.unit, float(ratio))
 
     def find(row_id: str) -> Row:
         return next(r for r in ledger if r.id == row_id)
@@ -302,4 +308,4 @@ def confirm(ref: Reference, draft: Draft, state: State, *, by: str = "한") -> C
     if draft.kind == "other" and not draft.handoffs:
         handoffs.append(HandoffRecord(draft.at, "접수 확인", who, draft.text, "주문 아님"))
         done.append("넘길 일에 추가")
-    return Confirmed(State(ledger, handoffs, seq, unit_memory), done, added, changed)
+    return Confirmed(State(ledger, handoffs, seq), done, added, changed, units)

@@ -34,6 +34,7 @@ from sandcorp_kit.usage.limits import set_limit
 from accounts.testing import Seat, seat
 from intake import ai as intake_ai
 from intake.models import LedgerEntry
+from intake.money import LIMIT_STOPS
 from orders import reference
 from slack import cards
 from slack.cards import LIMIT
@@ -137,6 +138,7 @@ def test_over_limit_goes_with_the_mail_once_a_month(a: Seat) -> None:
             worker.run_once("test")
     _work(20)
     assert len(mail.outbox) == 1
+    assert LIMIT_STOPS in mail.outbox[0].body
     assert _admin_texts() == ["월 AI 한도를 넘었습니다 · 2026-04"]
     work = [m for (ch, _), m in fake.WORKSPACES[TOKEN].messages.items() if ch == WORK]
     assert all("한도" not in m.text for m in work)

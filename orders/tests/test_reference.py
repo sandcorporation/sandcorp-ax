@@ -27,7 +27,6 @@ def test_load_command_fills_only_that_tenant(two_tenants: tuple[Seat, Seat]) -> 
         assert reference.current() == type(ref)()
     pack = ref.pack("M04")
     assert pack is not None and (pack.per, pack.piece) == (100, "개")
-    assert ref.vague[0].why == "색으로 부른 품목"
 
 
 def test_drafts_use_own_tenant_reference(two_tenants: tuple[Seat, Seat]) -> None:

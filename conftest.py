@@ -344,7 +344,7 @@ def recorded_drafts(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequ
     """
     from intake.flows import Flow
     from orders import draft as drafting
-    from orders import ledger, reference, services, units
+    from orders import ledger, reference, services
     from orders.flow import OrderFlow
 
     recorded = json.loads(RECORDED_DRAFTS.read_text())
@@ -355,12 +355,10 @@ def recorded_drafts(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequ
         entry = mine.get(text) or recorded["drafts"].get(text)
         assert entry, f"녹화한 초안이 없는 글: {text!r}"
         by = date.fromisoformat(today) - date.fromisoformat(entry["day"])
-        ref, rows, memory = reference.current(), services.draft_ledger(), services.unit_memory()
+        ref, rows = reference.current(), services.draft_ledger()
         out = []
         for original, saved in entry["drafts"]:
             draft = drafting.draft_from_dict(_moved(saved, by))
-            draft.unit_memory = memory
-            units.apply_memory(ref, draft)
             if draft.ref_past:
                 draft.past_orders = ledger.past_orders(ref, draft, rows)
             ledger.refresh_links(ref, draft, rows)

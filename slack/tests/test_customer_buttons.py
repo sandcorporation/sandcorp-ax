@@ -158,7 +158,7 @@ def test_other_tenant_proposal_cannot_be_pressed(shop: Seat) -> None:
     other = seat("bravo")
     fake.workspace("xoxb-T0BRAVO", "T0BRAVO", channels=(WORK,)).seq = 100  # ts 가 겹치지 않게
     with with_tenant(other.tenant):
-        reference.replace({"customers": [], "products": [], "vague": []})
+        reference.replace({"customers": [], "products": []})
         FlowSettings.objects.create(flow="orders", ai_enabled=False)
         service.store_installation(other.tenant, team_id="T0BRAVO", bot_token="xoxb-T0BRAVO")
         SlackChannels.objects.create(work_channel_id=WORK, work_channel_name="주문")
