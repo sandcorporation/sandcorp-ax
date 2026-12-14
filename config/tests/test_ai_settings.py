@@ -91,8 +91,20 @@ def test_kit_check_rejects_federation_missing_a_required_value(
     assert _rejected(_kit(monkeypatch, env))
 
 
-def test_each_reading_model_has_its_own_price(monkeypatch: pytest.MonkeyPatch) -> None:
-    prices = _kit(monkeypatch, {"AI_READ_MODEL": "claude-sonnet-5-5"})["USAGE"]["PRICES"]
+def test_reading_defaults_to_sonnet_and_the_rest_to_haiku(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`.env.example` 처럼 빈 값이면 기본 모델이고, `AI_READ_MODEL` 을 주면 읽기만 바뀐다."""
+    reads = {"orders.read_case", "orders.read_items", "orders.read_once"}
+    rest = {"intake.config_fill", "intake.map_fill", "orders.suggest_words"}
+    kit = _kit(monkeypatch, {"AI_READ_MODEL": ""})
+    routes = kit["AI"]["ROUTES"]
+    assert {routes[p][0] for p in reads} == {"anthropic:claude-sonnet-5-5"}
+    assert {routes[p][0] for p in rest} == {"anthropic:claude-haiku-5-5"}
+    prices = kit["USAGE"]["PRICES"]
     haiku, sonnet = (prices[f"anthropic:claude-{m}-5-5"] for m in ("haiku", "sonnet"))
     assert (haiku["input"], haiku["output"]) == ("0.10", "0.50")
     assert (sonnet["input"], sonnet["output"]) == ("2", "10")
+
+    routes = _kit(monkeypatch, {"AI_READ_MODEL": "claude-haiku-5-5"})["AI"]["ROUTES"]
+    assert {routes[p][0] for p in reads} == {"anthropic:claude-haiku-5-5"}

@@ -306,6 +306,7 @@ def test_a_failure_says_why_and_can_be_confirmed_by_hand(
     assert (m.reading, m.draft["customer"]["code"]) == (state, customer)
     assert why in m.reading_why and why in _page(a, m)
     assert not fake.steps and m.pk in _waiting(a)
+    assert m.text == SUN and "복합 열포, 비료 두포 내일" in _page(a, m)  # 글은 남는다
     url = a.url(f"m/{m.pk}/")
     added = {"customer": "C004", "action": "add_line"}
     assert a.client.post(url, form(m, a, **added)).status_code == 303
@@ -317,6 +318,31 @@ def test_a_failure_says_why_and_can_be_confirmed_by_hand(
     assert a.client.post(url, form(m, a, **values)).status_code == 303
     [line] = lines_of(a)
     assert (line.code, line.customer_code) == ("F01", "C004")
+
+
+def test_the_limit_reached_between_the_two_calls_keeps_the_case_and_says_why(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    a, _ = two_tenants
+    _load(a)
+    fake = FakeProvider().script(_sun_case())
+    m = _post(a, fake, SUN)
+    _work(fake)  # 건 읽기
+    with with_tenant(a.tenant):
+        set_limit(_principal(a), MONTHLY_COST_RULE, limit=1, reason="시험: 쓴 만큼에서 닫음")
+    _work(fake)  # 품목 읽기 — 부르지 않는다
+    m = _fresh(a, m)
+    assert len(fake.requests) == 1
+    assert (m.reading, m.draft["customer"]["code"], m.draft["lines"]) == ("read", "C007", [])
+    assert m.reading_why == f"{intake_read.NO_ITEMS} {reading.LIMITED}"
+    page = _page(a, m)
+    assert m.reading_why in page and "복합 열포, 비료 두포 내일" in page
+    added = {"customer": "C007", "action": "add_line"}
+    assert a.client.post(a.url(f"m/{m.pk}/"), form(m, a, **added)).status_code == 303
+    values = {"code-0": "F01", "qty-0": "3", "unit-0": "포", "delivery_date": "2026-12-20"}
+    assert a.client.post(a.url(f"m/{m.pk}/"), form(m, a, **values)).status_code == 303
+    [line] = lines_of(a)
+    assert (line.code, line.customer_code) == ("F01", "C007")
 
 
 def test_new_customer_is_proposed_after_reading_and_old_records_are_emptied(

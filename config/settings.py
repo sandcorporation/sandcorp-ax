@@ -255,7 +255,7 @@ _AI_PRICES = {
 # 표에 없는 모형은 가장 비싼 값으로 셈한다 — 비용이 낮게 적히지 않는다.
 _AI_PRICE_UNKNOWN = _AI_PRICES["claude-sonnet-5-5"]
 # 주문 글 읽기(orders.reading)의 모델 — 따로 고른다.
-_AI_READ_MODEL = env.text("AI_READ_MODEL", "claude-haiku-5-5")
+_AI_READ_MODEL = env.text("AI_READ_MODEL", "claude-sonnet-5-5")
 _AI_READS = ("orders.read_case", "orders.read_items", "orders.read_once")
 
 # AI 자격: federation 규칙 ID 가 있으면 API 키 대신 로그인 인증 서버의 기계 클라이언트 토큰으로
