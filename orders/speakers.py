@@ -6,6 +6,7 @@ AI 가 여러 사람의 주문을 한 건으로 낼 수 있어 답만 믿지 않
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -116,7 +117,11 @@ def _same_slot(
             and all(c.isalnum() or c.isspace() for c in word)
             and len(word.split()) <= len(quote.split()) + 1
         ):
-            out.append((n, word))
+            # 자리는 접은 글로 맞추되 이름은 적힌 숫자 그대로 — 「2호점」이 「0호점」이 되지 않게
+            written = re.search(
+                re.escape(word).replace("0", r"\d+"), unicodedata.normalize("NFKC", rows[n - 1])
+            )
+            out.append((n, written[0] if written else word))
     return out
 
 
@@ -211,10 +216,12 @@ def mixed(
     span: tuple[int, int],
     e: Evidence,
     called: Callable[[str], set[str]],
+    changed: Callable[[str, str], bool],
 ) -> set[str] | None:
     """말한 사람이나 거래처가 둘 이상이면 거론된 거래처(모르면 빈 집합), 하나면 None.
 
-    `called` 는 그 말이 가리키는 거래처다."""
+    `called` 는 그 말이 가리키는 거래처, `changed(앞사람, 뒷사람)` 은 뒷사람이 앞사람의
+    수량만 고쳤는가다."""
 
     def same(a: str, b: str) -> bool:
         return _same(a, b, called)
@@ -224,7 +231,10 @@ def mixed(
     speakers = _speakers(marks, span, e, same)
     own = stores(rows, span, e, marks, called)
     two = any(a.isdisjoint(b) for a, b in combinations(named, 2))
-    # 이름이 달라도 같은 거래처를 밝혔으면 한 거래처의 말이다(#472)
-    if not two and all(same(a, b) or own[a] & own[b] for a, b in combinations(speakers, 2)):
+    # 본문에서만 같은 거래처를 밝힌 사람은 앞사람의 수량을 고친 때만 그 거래처의 말이다(#472)
+    people = list(dict.fromkeys(speakers))
+    if not two and all(
+        same(a, b) or (own[a] & own[b] and changed(a, b)) for a, b in combinations(people, 2)
+    ):
         return None
     return set().union(*named, *(called(w) for w in speakers))

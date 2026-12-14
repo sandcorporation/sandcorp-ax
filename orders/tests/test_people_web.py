@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import pytest
 from sandcorp_kit.ai.providers import FakeProvider
+from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat
 from intake.models import Message
+from orders.models import Word
 from orders.tests.test_card_draft import form, lines_of
 from orders.tests.test_confirm_box import _load
 from orders.tests.test_intake_read import _answer, _case, _fresh, _page, _post, _quote, _work
@@ -55,3 +57,34 @@ def test_the_picked_quantity_is_the_confirmed_one(
     [order] = lines_of(a)
     assert order.code == "F04"
     assert order.qty == picked
+
+
+def test_picking_the_earlier_quantity_teaches_no_unit(two_tenants: tuple[Seat, Seat]) -> None:
+    """앞 수량을 고르고 확인했는데 뒤 수량으로 나눠 「가마니 = 0.5포」를 배우지 않는다."""
+    a, _ = two_tenants
+    _load(a)
+    case = _case(
+        1,
+        2,
+        customer=_quote(1, "선우길", code="C007"),
+        sender=_quote(1, "박민수"),
+        speakers=[_quote(1, "박민수"), _quote(2, "이영희")],
+    )
+    line = {
+        "said": _quote(1, "석회"),
+        "code": "F04",
+        "matches": ["F04"],
+        "qty": _quote(2, "10가마니", value=10),
+        "unit": _quote(2, "가마니", value="가마니"),
+        "before_qty": _quote(1, "5가마니", value=5),
+    }
+    items = {"lines": [line], "unused": [_quote(2, "아니다", why="정정됨")]}
+    fake = FakeProvider().script(_answer({"cases": [case]}), _answer(items))
+    text = TEXT.replace("5포", "5가마니").replace("10포", "10가마니")
+    m = _post(a, fake, text)
+    _work(fake)
+    _work(fake)
+    chosen = {"qty-0": "5", "unit-0": "포", "delivery_date": "2026-12-15"}
+    assert a.client.post(a.url(f"m/{m.pk}/"), form(_fresh(a, m), a, **chosen)).status_code == 303
+    with with_tenant(a.tenant):
+        assert not Word.objects.filter(kind=Word.Kind.UNIT, key="가마니").exists()

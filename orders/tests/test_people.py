@@ -332,3 +332,119 @@ def test_two_stores_in_one_case_still_ask() -> None:
         )
         == ""
     )
+
+
+# ── 리뷰: 고치는 말이 아닌 「정정됨」 ──
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [("하얀거 3박스 보내주세요", 1), ("하얀거", 2), ("3박스", 1)],
+    ids=["품목·수량까지", "품목만", "수량만"],
+)
+def test_a_correction_overlapping_the_item_or_quantity_is_none(text: str, said: int) -> None:
+    d = draft(ADDED, ADDED_CASE, white(said, (3, "3박스", 2)), unused=[at(text, 2, why="정정됨")])
+    [line] = d.lines
+    assert (line.qty, line.qty_reason) == (None, TWICE)
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        "[푸른마트 이실장] 설탕은 아니다 3포\n[푸른마트 이실장] 하얀거 3박스 보내주세요",
+        "[푸른마트 이실장] 설탕은 아니다 3포, 하얀거 3박스 보내주세요",
+    ],
+    ids=["다른 줄", "같은 줄"],
+)
+def test_a_correction_of_another_item_is_none(second: str) -> None:
+    last = second.count("\n") + 2
+    d = draft(
+        "[푸른마트 박사장] 하얀거 5박스, 설탕 2포\n" + second,
+        ADDED_CASE,
+        white(1, (3, "3박스", last)),
+        row("P05", "설탕", 2, qty=q(3, "3포", 2)),
+        unused=[at("아니다", 2, why="정정됨")],
+    )
+    [white_line] = [x for x in d.lines if x.code == "W01"]
+    assert (white_line.qty, white_line.qty_reason) == (None, TWICE)
+
+
+# ── 리뷰: 붙여 쓴 더 긴 상호 ──
+
+
+@pytest.mark.parametrize("customer", [None, "푸른마트 2호점장", "푸른마트"])
+def test_a_glued_longer_name_is_not_cut_to_the_shorter_store(customer: str | None) -> None:
+    tag = "푸른마트 2호점장"
+    case = {"first": 1, "last": 1, "kind": "order", "sender": at(tag, 1)}
+    if customer:
+        case["customer"] = at(customer, 1)
+    pick, _ = customer_of(f"[{tag}] 하얀거 5박스", case, KNOWN, RECEIVED)
+    assert pick.code is None
+
+
+# ── 리뷰: 본문에서만 거래처를 밝힌 사람 ──
+
+REFERRED = (
+    "[박민수] 푸른마트입니다 하얀거 5박스\n[이영희] 푸른마트 소개로 연락드려요 설탕 2포 보내주세요"
+)
+
+
+def test_a_new_item_by_a_person_naming_the_store_in_the_body_asks() -> None:
+    d = draft(
+        REFERRED,
+        SAME_STORE_CASE,
+        white(1, (5, "5박스", 1)),
+        row("P05", "설탕", 2, qty=q(2, "2포", 2)),
+    )
+    assert (d.customer.code, d.customer.reason) == (None, MANY_SPEAKERS)
+
+
+def test_an_added_line_of_the_same_item_by_that_person_asks() -> None:
+    d = draft(
+        "[박민수] 푸른마트입니다 하얀거 5박스\n[이영희] 푸른마트 소개예요 하얀거 3박스",
+        SAME_STORE_CASE,
+        white(1, (5, "5박스", 1)),
+        white(2, (3, "3박스", 2)),
+    )
+    assert (d.customer.code, d.customer.reason) == (None, MANY_SPEAKERS)
+
+
+def test_changing_the_same_item_without_the_earlier_quantity_is_one_store() -> None:
+    d = draft(SAME_STORE, SAME_STORE_CASE, white(2, (100, "100개", 2)), unused=FIXED)
+    assert (d.customer.code, d.customer.reason) == ("C01", "")
+
+
+# ── 리뷰: 어느 쪽 수인지 모르는 줄은 단위를 배우지 않는다 ──
+
+
+@pytest.mark.parametrize(
+    ("text", "case"),
+    [
+        ("[박민수] 푸른마트입니다 하얀거 5가마니\n[이영희] 아니다 10가마니로", STRANGER_CASE),
+        ("[푸른마트 박사장] 하얀거 5가마니\n[푸른마트 이실장] 하얀거 10가마니", ADDED_CASE),
+    ],
+    ids=["밝히지 않은 사람", "두 사람"],
+)
+def test_a_held_line_has_no_written_quantity(text: str, case: dict[str, Any]) -> None:
+    d = draft(text, case, white(1, (10, "10가마니", 2), before_qty=q(5, "5가마니", 1)))
+    [line] = d.lines
+    assert (line.qty, line.qty_raw) == (None, None)
+
+
+# ── 리뷰: 밝히지 않은 뒷사람의 건 ──
+
+
+def test_the_unnamed_second_order_asks_the_store() -> None:
+    d = draft(
+        "[박민수] 푸른마트입니다 하얀거 5박스\n[이영희] 설탕 2포 보내주세요",
+        {
+            "first": 2,
+            "last": 2,
+            "speakers": header(("이영희", 2)),
+            "sender": at("이영희", 2),
+        },
+        row("P05", "설탕", 2, qty=q(2, "2포", 2)),
+    )
+    assert d.customer.code is None
+    assert "customer" in [x.name for x in d.questions]
+    assert got(d) == [("P05", 2)]
