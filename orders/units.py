@@ -2,29 +2,31 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from orders.catalog import Reference
-from orders.draft import Draft, Line, UnitMemo, tidy
+from orders.draft import Draft, Line, tidy
+
+# (거래처 코드, 품목 코드, 말 단위) → 그 거래처가 정해 둔 (단위, 배수). 옛 초안만 쓴다 —
+# 새 초안은 읽을 때 대조(`orders.check`)가 환산한다.
+Recall = Callable[[str, str, str], tuple[str, float] | None]
 
 
 def same_unit(a: str, b: str) -> bool:
     return a.casefold() == b.casefold()
 
 
-def unit_key(customer: str, code: str | None, unit_raw: str | None) -> str:
-    return f"{customer}|{code}|{unit_raw}"
-
-
 def adds_half(unit: str) -> bool:
-    """「반」은 배수가 아니라 더하기다 — 기억하면 「10포 반」이 틀린다(#329)."""
+    """「반」은 배수가 아니라 더하기다 — 배우면 「10포 반」이 틀린다(#329)."""
     return "반" in unit
 
 
-def _remembered(line: Line, draft: Draft | None) -> UnitMemo | None:
-    if draft is None or not draft.unit_memory or not draft.customer.code:
+def _remembered(line: Line, draft: Draft | None, recall: Recall | None) -> tuple[str, float] | None:
+    if recall is None or draft is None or not draft.customer.code:
         return None
-    if line.unit_raw and adds_half(line.unit_raw):  # 전에 저장된 기억도 쓰지 않는다
+    if not line.code or not line.unit_raw or adds_half(line.unit_raw):
         return None
-    return draft.unit_memory.get(unit_key(draft.customer.code, line.code, line.unit_raw))
+    return recall(draft.customer.code, line.code, line.unit_raw)
 
 
 def unit_issue(ref: Reference, line: Line, code: str | None) -> str:
@@ -34,17 +36,20 @@ def unit_issue(ref: Reference, line: Line, code: str | None) -> str:
     return f"단가표 {p.unit}"
 
 
-def apply_unit(ref: Reference, line: Line, draft: Draft | None = None) -> Line:
+def apply_unit(
+    ref: Reference, line: Line, draft: Draft | None = None, recall: Recall | None = None
+) -> Line:
     p = ref.product(line.code)
     line.conversion = ""
     line.unit_flag = ""
     if not p or line.qty_raw is None:
         return line
     q, u = line.qty_raw, line.unit_raw
-    memo = _remembered(line, draft) if u and not same_unit(u, p.unit) else None
+    memo = _remembered(line, draft, recall) if u and not same_unit(u, p.unit) else None
     if memo:
-        line.qty, line.unit = tidy(q * memo.ratio), memo.unit
-        line.conversion = f"{tidy(q)}{u} → {line.qty}{memo.unit} (이전에 정함)"
+        unit, ratio = memo
+        line.qty, line.unit = tidy(q * ratio), unit
+        line.conversion = f"{tidy(q)}{u} → {line.qty}{unit} (이전에 정함)"
         return line
     if not u:
         line.qty, line.unit = q, p.unit
@@ -65,14 +70,14 @@ def apply_unit(ref: Reference, line: Line, draft: Draft | None = None) -> Line:
     return line
 
 
-def apply_memory(ref: Reference, draft: Draft) -> Draft:
+def apply_memory(ref: Reference, draft: Draft, recall: Recall | None) -> Draft:
     """단위가 어긋난 줄 중 사람이 전에 정한 것은 그대로 채운다."""
     for line in draft.lines:
         if (
             line.code
             and line.qty_raw is not None
             and unit_issue(ref, line, line.code)
-            and _remembered(line, draft)
+            and _remembered(line, draft, recall)
         ):
-            apply_unit(ref, line, draft)
+            apply_unit(ref, line, draft, recall)
     return draft

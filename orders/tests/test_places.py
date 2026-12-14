@@ -52,7 +52,7 @@ def test_duplicates_compare_the_multiplied_quantity(answer: str, duplicated: boo
     assert any(m["field"] == "line0.dup" for m in miss) is duplicated
 
 
-def test_unit_memory_counts_the_quantity_of_one_place() -> None:
+def test_unit_ratio_counts_the_quantity_of_one_place() -> None:
     ref = catalog.reference_from_dict({"products": PRICE_LISTS["office"], "customers": CUSTOMERS})
     draft = stored.draft(ref, "볼펜 10자루 본관, 별관 3층", sender="박말순", today=TODAY)
     assert draft.places_ask is not None
@@ -60,7 +60,7 @@ def test_unit_memory_counts_the_quantity_of_one_place() -> None:
     draft.lines[0].qty, draft.lines[0].unit = 1, "EA"  # 사람이 환산을 정했다
     got = confirming.confirm(ref, draft, confirming.State())
     assert [row.qty for row in got.added] == [2]
-    assert [memo.ratio for memo in got.state.unit_memory.values()] == [0.1]
+    assert [ratio for _, ratio in got.units.values()] == [0.1]
 
 
 def test_multiplied_quantity_too_big_for_the_ledger_is_blocked() -> None:
@@ -72,7 +72,7 @@ def test_multiplied_quantity_too_big_for_the_ledger_is_blocked() -> None:
 def test_order_turned_into_a_change_still_asks_and_multiplies() -> None:
     draft = stored.draft(REF, "상토 10포 본관, 별관 3층", sender="박말순", today=TODAY)
     old = books.Row("K1", TODAY, customer_code="C001", code="M05", qty=5, unit="포")
-    state = confirming.State(ledger=[old], handoffs=[], unit_memory={}, seq=1)
+    state = confirming.State(ledger=[old], handoffs=[], seq=1)
     confirming.set_kind(REF, draft, "change", state.ledger)
     draft.selected_links = ["K1"]
     assert any(m["field"] == "ask.places" for m in confirming.validate(REF, draft, state.ledger))

@@ -1,15 +1,13 @@
-"""단어지도: 두 층 찾기, 확인한 건에서 배우기, 지운 말, 옛 값 이전."""
+"""단어지도: 두 층 찾기, 확인한 건에서 배우기, 지운 말."""
 
-import importlib
 from typing import Any
 
 import pytest
-from django.apps import apps
 from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat
 from orders import reference, wordmap
-from orders.models import Product, UnitMemory, VagueWord, Word
+from orders.models import Product, Word
 from orders.wordmap import Checked, Line, find, learn
 
 DATA: dict[str, Any] = {
@@ -125,6 +123,7 @@ def test_units_are_learned_per_customer_and_item(seats: tuple[Seat, Seat]) -> No
         assert not find("차", "C2", kind="unit", item="F1").own
         _one(**{**base, "qty": 24}, unit_said="차", qty_said=2)
         assert [h.ratio for h in find("차", "C1", kind="unit", item="F1").own] == [10.0, 12.0]
+        assert wordmap.own_unit("C1", "F1", "차") is None  # 다르게 정했으면 모른다
 
 
 def test_removed_words_stay_removed_and_the_sheet_is_followed(seats: tuple[Seat, Seat]) -> None:
@@ -141,40 +140,3 @@ def test_removed_words_stay_removed_and_the_sheet_is_followed(seats: tuple[Seat,
         assert _codes("흰줄")[1] == ["W2"]
         assert not find("흰 거").common  # 단가표에서 빠진 말
         assert not find("하얀거").common
-        assert Product.objects.get(code="W2").aliases == ["흰 줄"]  # 옛 열에도 쓴다
-
-
-def test_old_values_move_once(seats: tuple[Seat, Seat], capsys: pytest.CaptureFixture[str]) -> None:
-    move = importlib.import_module("orders.migrations.0005_fill_words").forward
-    a, _ = seats
-    with with_tenant(a.tenant):
-        Word.objects.all().delete()
-        UnitMemory.objects.create(key="C1|F1|차", unit="포", ratio=10)
-        UnitMemory.objects.create(key="C1|F1|포 반", unit="포", ratio=10.5)
-        VagueWord.objects.create(pattern="흰 것|허연 것", candidates=["W1", "W2"], why="색")
-        VagueWord.objects.create(pattern="파란.*약", candidates=["W1"], why="색")
-        VagueWord.objects.create(pattern="그거", candidates=[], why="가리키는 말")
-    move(apps, None)
-    with with_tenant(a.tenant):
-        first = sorted(Word.objects.values_list("kind", "word", "code", "customer", "source"))
-        wordmap.remove(find("하얀거").common[0].id)
-    move(apps, None)
-    with with_tenant(a.tenant):
-        assert (
-            sorted(Word.objects.values_list("kind", "word", "code", "customer", "source")) == first
-        )
-        assert not find("하얀거").common
-        assert first == [
-            ("item", "하얀거", "W1", "", "sheet"),
-            ("item", "허연 것", "W1", "", "staff"),
-            ("item", "허연 것", "W2", "", "staff"),
-            ("item", "흰 거", "W2", "", "sheet"),
-            ("item", "흰 것", "W1", "", "staff"),
-            ("item", "흰 것", "W2", "", "staff"),
-            ("unit", "차", "포", "C1", "staff"),
-        ]
-        assert find("차", "C1", kind="unit", item="F1").own[0].ratio == 10
-    assert (
-        f"테넌트 {a.tenant.pk} 의 애매한 말 2개를 못 옮김: 「파란.*약」, 「그거」"
-        in capsys.readouterr().out
-    )

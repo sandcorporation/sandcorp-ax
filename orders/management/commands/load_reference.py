@@ -15,7 +15,7 @@ from orders import reference
 
 
 class Command(BaseCommand):
-    help = "테넌트 기준 자료(거래처·품목·애매한 말)를 JSON 에서 통째로 바꾼다."
+    help = "테넌트 기준 자료(거래처·품목)를 JSON 에서 통째로 바꾼다."
 
     def add_arguments(self, parser: CommandParser) -> None:
         parser.add_argument("slug")
@@ -30,7 +30,4 @@ class Command(BaseCommand):
             raise CommandError(f"`words` 칸이 있는 자료는 시연 테넌트에만 넣는다: {slug}")
         with with_tenant(tenant):
             ref = reference.replace(data)
-        self.stdout.write(
-            f"{slug}: 거래처 {len(ref.customers)} · 품목 {len(ref.products)}"
-            f" · 애매한 말 {len(ref.vague)}"
-        )
+        self.stdout.write(f"{slug}: 거래처 {len(ref.customers)} · 품목 {len(ref.products)}")

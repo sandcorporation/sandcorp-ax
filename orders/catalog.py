@@ -44,15 +44,8 @@ class Product:
     spec: str
     unit: str
     price: int | None = None
-    aliases: tuple[str, ...] = ()
+    aliases: tuple[str, ...] = ()  # 올린 다른 이름 — 단어지도로 간다
     pack: Pack | None = None
-
-
-@dataclass(frozen=True)
-class Vague:
-    pattern: str
-    candidates: tuple[str, ...]
-    why: str
 
 
 @dataclass(frozen=True)
@@ -61,7 +54,6 @@ class Reference:
 
     customers: tuple[Customer, ...] = ()
     products: tuple[Product, ...] = ()
-    vague: tuple[Vague, ...] = ()
     twin_key: str = ""  # 동명 구분 역할의 추가 칸 이름. 지정이 없으면 빈 글
     owner_key: str = ""  # 넘길 담당자 역할의 추가 칸 이름
 
@@ -170,7 +162,7 @@ def _customer(row: Mapping[str, Any]) -> Customer:
 
 
 def reference_from_dict(data: Mapping[str, Any]) -> Reference:
-    """`{"customers": [...], "products": [...], "vague": [...], "roles": {...}}` → Reference.
+    """`{"customers": [...], "products": [...], "roles": {...}}` → Reference.
 
     거래처 줄의 추가 칸은 `"extra": {이름: 값}`, `extra:<이름>` 키, 옛 키(`OLD_COLUMNS`)로 받는다.
     `roles` 는 `{"twin": 추가 칸 이름, "owner": 추가 칸 이름}` 이고 없어도 된다.
@@ -194,8 +186,4 @@ def reference_from_dict(data: Mapping[str, Any]) -> Reference:
         twin_key=str(roles.get("twin") or ""),
         owner_key=str(roles.get("owner") or ""),
         products=tuple(product(p) for p in data.get("products", [])),
-        vague=tuple(
-            Vague(str(v["pattern"]), tuple(map(str, v.get("candidates") or ())), str(v["why"]))
-            for v in data.get("vague", [])
-        ),
     )
