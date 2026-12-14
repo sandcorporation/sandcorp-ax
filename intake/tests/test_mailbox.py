@@ -12,7 +12,9 @@ from typing import Any
 
 import pytest
 from django.core import mail
+from django.core.mail.backends.locmem import EmailBackend
 from django.utils import timezone
+from sandcorp_kit.core import shutdown, worker
 from sandcorp_kit.core.clock import clock
 from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.core.errors import NotPermitted
@@ -382,6 +384,8 @@ def test_scenario_10_11_revoked_mails_admins_once_then_same_account_only(
     mail.outbox.clear()
     _invalidate(admin, fakes, commits)
     assert (line(admin).status, line(admin).reason) == ("needs_reconnect", "invalid_grant")
+    assert mail.outbox == []  # 요청 안에서 보내지 않는다 — 알림과 함께 남긴 일감
+    worker.run_once("test")
     [sent] = mail.outbox
     assert sent.subject == "메일 연결을 다시 해야 합니다" and sent.to == [
         "admin@alpha.example.test"
@@ -405,21 +409,43 @@ def test_scenario_10_11_revoked_mails_admins_once_then_same_account_only(
     assert line(admin).status == "connected" and line(admin).pk == pk
 
     _invalidate(admin, fakes, commits)  # 같은 날 또 — 메일은 하루 한 번
+    worker.run_once("test")
     assert len(mail.outbox) == 1
     go(admin, fakes, {"action": "reconnect", "id": pk})
     clock().advance(25 * 3600)  # type: ignore[attr-defined]
     _invalidate(admin, fakes, commits, "consent_required")
+    worker.run_once("test")
     assert len(mail.outbox) == 2
     with with_tenant(admin.tenant):
         alerts = list(MailboxAlert.objects.order_by("at").values_list("reason", "mailed"))
     assert alerts == [("invalid_grant", True), ("invalid_grant", False), ("consent_required", True)]
 
 
+def test_alert_mail_cut_while_sending_is_not_sent_again(
+    admin: Seat, fakes: FakeProviders, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from intake import mailbox_alert
+
+    connect(admin, fakes)
+    mail.outbox.clear()
+    deliver = EmailBackend.send_messages
+
+    def cut(self: EmailBackend, messages: list[Any]) -> int:
+        deliver(self, messages)  # 메일 서버는 받았다
+        raise shutdown.Interrupted
+
+    monkeypatch.setattr(EmailBackend, "send_messages", cut)
+    mailbox_alert.on_invalidated(None, line(admin), "invalid_grant")
+    with pytest.raises(shutdown.Interrupted):
+        worker.run_once("test")
+    shutdown.reset()
+    worker.run_once("test")  # 새 worker
+    assert len(mail.outbox) == 1
+
+
+@pytest.mark.parametrize("delivered", [1, 0])
 def test_alert_counts_as_mailed_when_any_permission_group_got_it(
-    admin: Seat,
-    fakes: FakeProviders,
-    monkeypatch: pytest.MonkeyPatch,
-    django_capture_on_commit_callbacks: Callable[..., Any],
+    admin: Seat, fakes: FakeProviders, monkeypatch: pytest.MonkeyPatch, delivered: int
 ) -> None:
     """권한 묶음별로 보내다 하나만 못 갔어도 이미 받은 사람이 다음 끊김에 또 받지 않는다."""
     from accounts import mailing
@@ -430,7 +456,7 @@ def test_alert_counts_as_mailed_when_any_permission_group_got_it(
 
     def send(subject: str, body: str, to: list[str], **_: object) -> bool:
         sent.append(list(to))
-        return len(sent) == 1  # 첫 묶음만 갔다
+        return len(sent) <= delivered  # 앞의 `delivered` 묶음만 갔다
 
     monkeypatch.setattr(
         mailbox_alert,
@@ -438,11 +464,11 @@ def test_alert_counts_as_mailed_when_any_permission_group_got_it(
         lambda: {"a@example.test": (True, True), "b@example.test": (False, False)},
     )
     monkeypatch.setattr(mailing, "send", send)
-    with django_capture_on_commit_callbacks(execute=True):
-        mailbox_alert.on_invalidated(None, line(admin), "invalid_grant")
+    mailbox_alert.on_invalidated(None, line(admin), "invalid_grant")
+    worker.run_once("test")
     assert len(sent) == 2
     with with_tenant(admin.tenant):
-        assert list(MailboxAlert.objects.values_list("mailed", flat=True)) == [True]
+        assert list(MailboxAlert.objects.values_list("mailed", flat=True)) == [bool(delivered)]
 
 
 def _local(at: datetime) -> str:

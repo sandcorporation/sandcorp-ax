@@ -11,6 +11,7 @@ import hashlib
 import json
 from collections.abc import Sequence
 
+from django.db import transaction
 from sandcorp_kit.ai import budget, prompts
 from sandcorp_kit.ai import service as ai
 from sandcorp_kit.ai.models import AiRun
@@ -153,7 +154,11 @@ class SuggestHandler:
             )
             if run.status == AiRun.Status.BUDGET_EXCEEDED:
                 return
-            entry = LedgerEntry.objects.create(
+        answer = run.output.get("json") if isinstance(run.output, dict) else None
+        with transaction.atomic():
+            entry = LedgerEntry.objects.filter(
+                action=LedgerEntry.Action.AI_SUGGESTED, data__run=run.pk
+            ).first() or LedgerEntry.objects.create(
                 at=now(),
                 action=LedgerEntry.Action.AI_SUGGESTED,
                 data={
@@ -163,9 +168,8 @@ class SuggestHandler:
                     "cost_usd": str(run.cost_usd),
                 },
             )
-            usage_recorded(entry.at)
-        answer = run.output.get("json") if isinstance(run.output, dict) else None
-        wordmap.suggest(_pairs(kind, list(rows), answer), kind=kind)
+            wordmap.suggest(_pairs(kind, list(rows), answer), kind=kind)
+        usage_recorded(entry.at)  # 저장 뒤
 
     def lookup(self, row: Outbox) -> outbox.Seen:
         return outbox.Seen.NOT_FOUND

@@ -188,19 +188,20 @@ class SuggestHandler:
         )
         if run.status == AiRun.Status.BUDGET_EXCEEDED:
             return
-        found = _store(targets, (run.output or {}).get("json"))
-        entry = LedgerEntry.objects.create(
-            at=now(),
-            action=LedgerEntry.Action.AI_SUGGESTED,
-            actor_id=int(principal.user_id) if principal.user_id else None,
-            data={
-                "run": run.pk,
-                "status": run.status,
-                "cost_usd": str(run.cost_usd),
-                "found": sum(found.values()),
-                "empty": [tab for tab, added in found.items() if not added],
-            },
-        )
+        with transaction.atomic():  # 제안이 담긴 탭은 다시 묻지 않는다 — 원장 줄과 함께 남긴다
+            found = _store(targets, (run.output or {}).get("json"))
+            entry = LedgerEntry.objects.create(
+                at=now(),
+                action=LedgerEntry.Action.AI_SUGGESTED,
+                actor_id=int(principal.user_id) if principal.user_id else None,
+                data={
+                    "run": run.pk,
+                    "status": run.status,
+                    "cost_usd": str(run.cost_usd),
+                    "found": sum(found.values()),
+                    "empty": [tab for tab, added in found.items() if not added],
+                },
+            )
         usage_recorded(entry.at)
 
     def lookup(self, row: Outbox) -> outbox.Seen:

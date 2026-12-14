@@ -1,7 +1,8 @@
 """메일 연결이 끊겼을 때(`needs_reconnect`) 관리자에게 알린다 — 연결마다 하루 한 번 메일.
 
 키트 동기 신호 `mailbox.connection.invalidated` 를 전이 트랜잭션 안에서 받는다. 알림 줄은 그
-트랜잭션에 쌓고(롤백되면 없다), 메일은 커밋 뒤 보낸다. 메일에 토큰·공급자 오류 본문은 없다.
+트랜잭션에 메일 일감과 함께 쌓고(롤백되면 없다), 메일은 worker 가 보낸다. 메일에 토큰·공급자 오류
+본문은 없다.
 """
 
 from __future__ import annotations
@@ -9,11 +10,10 @@ from __future__ import annotations
 from datetime import timedelta
 from urllib.parse import urlsplit
 
-from django.db import transaction
 from django.urls import reverse
 from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import current_tenant, with_tenant
-from sandcorp_kit.core.models import Membership, Tenant
+from sandcorp_kit.core.models import Membership, Outbox, Tenant
 from sandcorp_kit.core.scopes import has_scope
 from sandcorp_kit.mailbox import conf
 from sandcorp_kit.mailbox.models import MailConnection
@@ -26,6 +26,7 @@ from intake.models import MailboxAlert
 
 ONCE_PER = timedelta(days=1)
 SUBJECT = "메일 연결을 다시 해야 합니다"
+MAIL_TOPIC = "intake.mailbox.alert_mail"
 
 
 def _absolute(path: str) -> str:
@@ -90,26 +91,21 @@ def on_invalidated(sender: object, connection: MailConnection, reason: str, **_:
         groups: dict[tuple[bool, bool], list[str]] = {}
         for email, can in sorted(_recipients().items()):
             groups.setdefault(can, []).append(email)
-        mails = [
-            (_body(connection.tenant, connection, reason, fix=fix, see=see), to)
-            for (fix, see), to in groups.items()
-        ]
-    tenant = connection.tenant
-
-    def send() -> None:
-        results = [
-            mailing.send(
+        for n, ((fix, see), to) in enumerate(groups.items()):
+            mailing.queue(
+                MAIL_TOPIC,
                 SUBJECT,
-                body,
+                _body(connection.tenant, connection, reason, fix=fix, see=see),
                 to,
                 target_type="intake.mailboxalert",
                 target_id=alert.pk,
-                tenant_id=tenant.pk,
+                key=f"{alert.pk}:{n}",
             )
-            for body, to in mails
-        ]
-        if not any(results):  # 하나라도 갔으면 그 받는 이들이 다음 끊김에 또 받지 않게 둔다
-            with with_tenant(tenant):
-                MailboxAlert.objects.filter(pk=alert.pk).update(mailed=False)
 
-    transaction.on_commit(send)
+
+def mail_undelivered(row: Outbox) -> None:
+    """한 묶음이라도 갔거나 갈 수 있으면 그 받는 이들이 다음 끊김에 또 받지 않게 둔다."""
+    alert = row.payload["target_id"]
+    mails = Outbox.objects.filter(topic=MAIL_TOPIC, idempotency_key__startswith=f"{alert}:")
+    if not mails.exclude(status=Outbox.Status.DEAD).exists():
+        MailboxAlert.objects.filter(pk=alert).update(mailed=False)

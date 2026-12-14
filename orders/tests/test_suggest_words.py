@@ -9,7 +9,7 @@ import pytest
 from sandcorp_kit.ai.llm import LlmResponse, Usage
 from sandcorp_kit.ai.providers import FakeProvider
 from sandcorp_kit.ai.slots import llm_provider
-from sandcorp_kit.core import worker
+from sandcorp_kit.core import shutdown, worker
 from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.core.models import Outbox
 
@@ -85,3 +85,23 @@ def test_upload_finishes_without_ai(who: Seat, off: str) -> None:
         assert len(reference.current().products) == 1
     assert _words(who) == []
     assert len(_jobs()) == (0 if off == "disabled" else 2)
+
+
+def test_cut_before_the_ledger_line_still_records_the_cost(
+    who: Seat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def cut(**_: object) -> None:
+        raise shutdown.Interrupted
+
+    fake = _fake(SAID)
+    with llm_provider.override({"fake": fake}):
+        _upload(who, "products", PRODUCTS)
+        with monkeypatch.context() as patch, pytest.raises(shutdown.Interrupted):
+            patch.setattr(LedgerEntry.objects, "create", cut)
+            worker.run_once("test")
+        shutdown.reset()
+        worker.run_once("test")  # 새 worker — 답은 다시 묻지 않고 원장 줄을 남긴다
+    assert len(fake.requests) == 1
+    assert _words(who) == [("item", "하얀거", "W1")]
+    with with_tenant(who.tenant):
+        assert LedgerEntry.objects.filter(action=LedgerEntry.Action.AI_SUGGESTED).count() == 1
