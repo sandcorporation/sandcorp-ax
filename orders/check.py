@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -314,6 +315,34 @@ def _held(tag: str, known: Known) -> set[str]:
     }
 
 
+def _tagged(case: Mapping[str, Any], rows: Sequence[str], known: Known) -> dict[str, Any]:
+    """보낸 사람·말한 사람 인용이 상호가 든 이름표의 일부면 이름표 전체로 넓힌 건.
+
+    AI 가 「푸른마트 박사장」을 「박사장」으로만 낼 수 있다. 본문과 섞지 않게, 줄 머리의 괄호로
+    앞뒤 끝이 갈리고 안에 글자·숫자·띄어쓰기만 있는 이름표만 넓힌다."""
+
+    def wide(data: object) -> object:
+        if not (quote := _quote(data, rows)):
+            return data
+        row = rows[quote.line - 1]
+        start = row.find(quote.quote)
+        brackets = [i for i, c in enumerate(row) if unicodedata.mirrored(c)]
+        left = max((i for i in brackets if i < start), default=None)
+        right = min((i for i in brackets if i >= start + len(quote.quote)), default=None)
+        if left is None or right is None or any(c.isalnum() for c in row[:left]):
+            return data
+        tag = row[left + 1 : right]
+        if not all(c.isalnum() or c.isspace() for c in tag) or not _held(tag, known):
+            return data
+        return {"line": quote.line, "quote": tag.strip()}
+
+    return {
+        **case,
+        "sender": wide(case.get("sender")),
+        "speakers": [wide(x) for x in case.get("speakers") or []],
+    }
+
+
 def _cut_short(quote: _Quote, rows: Sequence[str], known: Known) -> bool:
     """인용이 그 줄의 더 긴 상호에서 잘라낸 말인가(「푸른마트 2호점장」의 「푸른마트」)."""
     found = list(speakers.occurrences(rows[quote.line - 1], _store_names(known)))
@@ -426,6 +455,7 @@ def _evidence(
 ) -> speakers.Evidence:
     """말한 사람을 가리는 근거."""
     names, phones, goods_names = _directory(known)
+    case = _tagged(case, rows, known)
 
     def cited(data: object, within: tuple[int, int] | None = span) -> speakers.At | None:
         quote = _quote(data, rows, within)
@@ -477,7 +507,12 @@ def customer_of(
     phone = _quote(party.get("phone"), rows, span)
     quoted = [q for q in (said, name) if q]
     words = [q.quote for q in quoted]
-    tags = [_quote(x, rows) for x in (case.get("sender"), *(case.get("speakers") or []))]
+    tagged = _tagged(case, rows, known)
+    tags = [
+        _quote(x, rows)
+        for found in (case, tagged)
+        for x in (found.get("sender"), *(found.get("speakers") or []))
+    ]
     named = {key_of(q.quote) for q in tags if q}
     signals = [
         set()
@@ -491,7 +526,7 @@ def customer_of(
     claims = (case.get("customer"), party.get("name"), party.get("phone"))
     lost = not words and not phone and any(_half_backed(x) or _cites(x) for x in claims)
     if not words and not phone and not lost:
-        sender = _quote(case.get("sender"), rows)
+        sender = _quote(tagged["sender"], rows)
         if header := sender.quote if sender else received.sender:
             signals.append(_called(header, known, tag=True))
     signals = [s for s in signals if s]

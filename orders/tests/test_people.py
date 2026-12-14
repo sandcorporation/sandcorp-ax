@@ -514,3 +514,98 @@ def test_a_stranger_change_offers_the_earlier_quantity_from_the_answer() -> None
         unused=[at("5박스", 1, why="정정됨")],
     )
     assert quantity_question(d)[1] == ["5박스", "10박스"]
+
+
+# ── 말한 사람을 상호를 뗀 말로 낸 답 ──
+
+SHORT = header(("박사장", 1), ("이실장", 2))
+
+
+def test_names_cut_from_the_tags_are_one_store() -> None:
+    d = draft(
+        BOSS,
+        {"customer": at("푸른마트", 1, code="C01"), "speakers": SHORT},
+        {"said": at("하얀거", 1), "code": None, "matches": ["W01"], "qty": q(5, "5박스", 1)},
+        row("P05", "설탕", 2, qty=q(2, "2포", 2)),
+    )
+    assert (d.customer.code, d.customer.reason) == ("C01", "")
+    assert got(d) == [("W01", 5), ("P05", 2)]
+    assert asked(d) == []
+
+
+def test_a_change_by_names_cut_from_the_tags_asks_only_the_unit() -> None:
+    d = draft(
+        "[푸른마트 박사장] 하얀거 50개\n[푸른마트 이실장] 아니다 하얀거 100개로 할게요",
+        {"customer": at("푸른마트", 1), "speakers": SHORT},
+        white(2, (100, "100개", 2), before_qty=q(50, "50개", 1)),
+        unused=[at("아니다", 2, why="정정됨")],
+    )
+    [line] = d.lines
+    assert (d.customer.code, line.qty_raw) == ("C01", 100)
+    assert [a.text for a in line.questions] == ["「개」를 박스(으)로 바꾸는 법을 모름"]
+
+
+@pytest.mark.parametrize(
+    ("extra", "text", "options"),
+    [
+        (
+            {"before_qty": q(5, "5박스", 1)},
+            "푸른마트 박사장 5박스 → 푸른마트 이실장 3박스. 어느 수량인가요?",
+            ["5박스", "3박스"],
+        ),
+        (
+            {},
+            "「[푸른마트 박사장] 하얀거 5박스」 → 푸른마트 이실장 3박스. 수량이 몇인가요?",
+            [],
+        ),
+    ],
+    ids=["앞 수량을 냄", "앞 수량이 없음"],
+)
+def test_two_orders_by_names_cut_from_the_tags(
+    extra: dict[str, Any], text: str, options: list[str]
+) -> None:
+    case = {"customer": at("푸른마트", 1), "speakers": SHORT}
+    d = draft(ADDED, case, white(2, (3, "3박스", 2), **extra))
+    assert d.customer.code == "C01"
+    assert quantity_question(d)[:2] == (text, options)
+
+
+SECOND = "[푸른마트 2호점 박사장] 하얀거 5박스\n[푸른마트 2호점 이실장] 설탕 2포"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [{"customer": at("푸른마트 2호점", 1), "speakers": SHORT}, {"sender": at("박사장", 1)}],
+    ids=["말한 사람", "보낸 사람"],
+)
+def test_a_name_cut_from_a_tag_takes_the_longer_store(case: dict[str, Any]) -> None:
+    d = draft(SECOND, case, white(1, (5, "5박스", 1)), row("P05", "설탕", 2, qty=q(2, "2포", 2)))
+    assert (d.customer.code, d.customer.reason) == ("C03", "")
+
+
+@pytest.mark.parametrize("second", ["이실장", "박사장"])
+def test_tags_of_two_stores_are_still_asked(second: str) -> None:
+    d = draft(
+        f"[푸른마트 박사장] 하얀거 5박스\n[새벽상회 {second}] 설탕 2포",
+        {"customer": at("푸른마트", 1), "speakers": header(("박사장", 1), (second, 2))},
+        white(1, (5, "5박스", 1)),
+        row("P05", "설탕", 2, qty=q(2, "2포", 2)),
+    )
+    assert (d.customer.code, d.customer.reason) == (None, MANY_SPEAKERS)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "[박민수] (푸른마트 박사장 부탁) 하얀거 5박스",
+        "박민수 [푸른마트 박사장 부탁] 하얀거 5박스",
+        "박민수 푸른마트 박사장 하얀거 5박스",
+        "[푸른마트박사장] 하얀거 5박스",
+        "[푸른마트, 박사장] 하얀거 5박스",
+    ],
+    ids=["본문의 괄호", "이름 뒤의 괄호", "괄호 없음", "붙여 쓴 상호", "이름표에 기호"],
+)
+def test_a_name_is_widened_only_inside_a_tag_at_the_head_of_the_line(line: str) -> None:
+    case = {"first": 1, "last": 1, "kind": "order", "sender": at("박사장", 1)}
+    pick, _ = customer_of(line, case, KNOWN, RECEIVED)
+    assert pick.code is None
