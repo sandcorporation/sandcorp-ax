@@ -210,11 +210,16 @@ _CHECKS = {
 }
 
 
+# 근거의 자리. 비웠거나 빠뜨려도 답 전체를 버리지 않는다 — 대조가 근거 없는 값으로 다룬다.
+_EVIDENCE = ("line", "quote")
+
+
 def _misfit(
-    value: object, schema: Mapping[str, Any], at: str = ""
+    value: object, schema: Mapping[str, Any], at: str = "", *, spare: bool = False
 ) -> tuple[str, str, object] | None:
     """출력 꼴과 처음 어긋난 (검사, 자리, 그 부분의 답). 맞으면 None.
-    여기서 쓰는 type·properties·required·items·minItems·enum 만 본다."""
+    여기서 쓰는 type·properties·required·items·minItems·enum 만 본다.
+    `spare` 면 근거 자리의 null·누락은 어긋남으로 치지 않는다."""
     if names := schema.get("type"):
         allowed = [names] if isinstance(names, str) else names
         if (isinstance(value, bool) and "boolean" not in allowed) or not any(
@@ -225,17 +230,22 @@ def _misfit(
         return "enum", at, value
     inside: list[tuple[object, Mapping[str, Any], str]] = []
     if isinstance(value, dict):
-        for key in schema.get("required", ()):
-            if key not in value:
-                return "required", f"{at}.{key}", value
         properties = schema.get("properties", {})
-        inside = [(v, properties[k], f"{at}.{k}") for k, v in value.items() if k in properties]
+        spared = _EVIDENCE if spare and "quote" in properties else ()
+        for key in schema.get("required", ()):
+            if key not in value and key not in spared:
+                return "required", f"{at}.{key}", value
+        inside = [
+            (v, properties[k], f"{at}.{k}")
+            for k, v in value.items()
+            if k in properties and not (v is None and k in spared)
+        ]
     elif isinstance(value, list):
         if len(value) < schema.get("minItems", 0):
             return "minItems", at, value
         if "items" in schema:
             inside = [(v, schema["items"], f"{at}[{i}]") for i, v in enumerate(value)]
-    return next((bad for args in inside if (bad := _misfit(*args))), None)
+    return next((bad for args in inside if (bad := _misfit(*args, spare=spare))), None)
 
 
 # 값을 만들지 않는 참고 칸 — 어긋난 것은 버린다(쓰이지 않은 원문은 코드가 셈한다).
@@ -504,7 +514,7 @@ def _call(
         reading = Reading(failure=NO_ANSWER, run=run)
     else:
         answer = _tidy(answer, schema)
-        if bad := _misfit(answer, schema):
+        if bad := _misfit(answer, schema, spare=True):
             reading = Reading(failure=BAD_SHAPE, run=run, detail=_detail(bad))
         else:
             assert isinstance(answer, dict)

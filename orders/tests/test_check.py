@@ -765,6 +765,108 @@ TABLE += [
 ]
 
 
+# ── 근거의 줄이나 글자를 비운 답 ──
+def _unbacked_row(name: str, want: dict[str, Any], **claims: Any) -> Row:
+    """「찰보리 2포 … 내일」. `claims` 가 건 읽기의 칸을 바꾼다."""
+    case = {**ME, "delivery": [_TOMORROW], **claims}
+    return Row(name, order("찰보리 2포 내일"), want, [item("찰보리", qty=q(2, "2포"))], case)
+
+
+_TOMORROW = {"line": 2, "quote": "내일", "from": "2026-12-14", "date": "2026-12-15"}
+_NO_LINE = {"line": None, "quote": "내일", "from": "2026-12-14", "date": "2026-12-15"}
+_FILLED = {"customer": "C1", "day": "2026-12-15", "codes": ["P01"], "qtys": [2], "asks": []}
+_HISTORY = {"sender_codes": ("C2",)}
+
+TABLE += [
+    _unbacked_row("근거를 다 적은 답은 채운다", _FILLED),
+    _unbacked_row(
+        "받은 날의 근거가 비고 접수한 날과 다르면 「내일」은 묻는다",
+        {"day": "", "asks": ["delivery"], "flag": "「내일」"},
+        date={"line": None, "quote": "12월 10일", "value": "2026-12-10"},
+    ),
+    _unbacked_row(
+        "받은 날의 근거가 비었어도 접수한 날과 같으면 「내일」을 채운다",
+        _FILLED,
+        date={"line": 1, "quote": None, "value": "2026-12-14"},
+    ),
+    _unbacked_row(
+        "배송일의 근거가 비면 기본값으로 덮지 않고 묻는다",
+        {"day": "", "asks": ["delivery"], "flag": "배송일 근거를 원문에서 찾지 못함"},
+        delivery=[_NO_LINE],
+    ),
+    Row(
+        "거래처 근거가 반쪽이면 보낸 사람 이력으로 채우지 않는다",
+        "행복식당",
+        {"customer": None, "copts": ["C2"], "asks": ["customer"]},
+        case={"customer": {"line": None, "quote": "행복식당"}},
+        known=_HISTORY,
+    ),
+    Row(
+        "거래처를 부르는 말이 없다는 빈 근거는 이력으로 채운다",
+        "찰보리",
+        {"customer": "C2", "cmark": "보낸 사람", "asks": []},
+        case={"customer": {"line": None, "quote": None, "code": "C2"}},
+        known=_HISTORY,
+    ),
+    Row(
+        "품목 말의 근거가 비면 품목을 묻는다",
+        order("찰보리 2포"),
+        {"code": None, "lask": ["code"]},
+        [{**item("찰보리", "P01", qty=q(2, "2포")), "said": {"line": None, "quote": "찰보리"}}],
+        ME,
+    ),
+    one(
+        "규격의 근거가 반쪽이면 품목을 정하지 않는다",
+        "백미 10kg 2포",
+        item("백미", "P05", spec={"line": None, "quote": "10kg"}),
+        {"code": None, "cands": ["P05"], "lask": ["code"]},
+    ),
+    one(
+        "수량 근거가 비면 수량을 묻는다",
+        "찰보리 2포",
+        item("찰보리", qty={"line": None, "quote": "2포", "value": 2}),
+        {"qty": None, "lask": ["qty"]},
+    ),
+    one(
+        "단위 근거가 비면 수량을 묻는다",
+        "찰보리 2포",
+        item("찰보리", qty=q(2, "2포"), unit={"line": 2, "quote": None, "value": "포"}),
+        {"qty": None, "lask": ["qty"]},
+    ),
+    one(
+        "곳마다의 곳 하나라도 근거가 비면 곱하지 않는다",
+        "찰보리 본점 지점 2포씩",
+        item(
+            "찰보리",
+            qty=q(2, "2포"),
+            places={
+                "each": True,
+                "rows": [at("본점", place="본점"), {"line": None, "place": "지점"}],
+            },
+        ),
+        {"qty": None, "lask": ["qty"]},
+    ),
+]
+
+# 실제 AI 가 낸 세 꼴: 품목을 못 정한 줄의 「개」
+_THREE = q(3, "3개")
+TABLE += [
+    Row(
+        f"품목을 못 정한 줄의 「개」는 묻는다 — {name}",
+        order("그 흰 거 3개"),
+        {"code": None, "unit": None, "uflag": "「개」 단위를 확인", "lask": ["code", "qty"]},
+        [item("그 흰 거", qty=qty, unit=q("개", quote))],
+        ME,
+        {"products": _COUNTED},
+    )
+    for name, qty, quote in (
+        ("단위의 인용이 수량과 같다", _THREE, "3개"),
+        ("수량 안에 단위가 들었다", {**_THREE, "unit": "개"}, "개"),
+        ("단위의 인용이 「개」다", _THREE, "개"),
+    )
+]
+
+
 def view(draft: Any) -> dict[str, Any]:
     lines = draft.lines
     out = {

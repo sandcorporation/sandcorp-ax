@@ -180,6 +180,16 @@ def _quote(data: object, rows: Sequence[str], span: tuple[int, int] | None = Non
     return _Quote(line, quote)
 
 
+def _unbacked(data: object) -> bool:
+    """근거의 줄이나 글자를 비워 온 칸."""
+    return isinstance(data, Mapping) and (data.get("line") is None or data.get("quote") is None)
+
+
+def _half_backed(data: object) -> bool:
+    """줄과 글자 가운데 하나만 적은 근거 — 둘 다 비었으면 적힌 것이 없다는 답이다."""
+    return isinstance(data, Mapping) and (data.get("line") is None) != (data.get("quote") is None)
+
+
 def span_of(case: Mapping[str, Any], rows: Sequence[str]) -> tuple[int, int]:
     """건의 첫 줄·끝 줄(1부터) — 글의 줄 안으로 맞춘다."""
     first = min(max(int(case.get("first") or 1), 1), len(rows))
@@ -301,7 +311,10 @@ def customer_of(
     signals = [_called(w, known) for w in words]
     if phone and (number := _phone(phone.quote)):
         signals.append({c.code for c in known.customers if _phone(c.phone) == number})
-    if not words and not phone:
+    # 글에서 거래처를 읽어 왔는데 근거가 반쪽이면 보낸 사람·이력으로 채우지 않는다
+    claims = (case.get("customer"), party.get("name"), party.get("phone"))
+    lost = not words and not phone and any(_half_backed(x) for x in claims)
+    if not words and not phone and not lost:
         sender = _quote(case.get("sender"), rows)
         if header := sender.quote if sender else received.sender:
             signals.append(_called(header, known))
@@ -324,9 +337,12 @@ def customer_of(
         return ask(pool, why)
     if words or phone:
         return ask(history, "글에 적힌 거래처가 목록에 없음")
-    if len(history) == 1:
+    if len(history) == 1 and not lost:
         return CustomerPick(history[0]), MARK_SENDER
-    return ask(history, "거래처를 알 수 있는 말이 없음")
+    cited = any(isinstance(x, Mapping) and x.get("quote") for x in claims)
+    return ask(
+        history, "거래처 근거를 원문에서 찾지 못함" if cited else "거래처를 알 수 있는 말이 없음"
+    )
 
 
 # ── 품목 ─────────────────────────────────────────────────────────────────────────────────
@@ -546,6 +562,8 @@ def _item_line(
         pick = _pick(said.quote, line.spec, row, known)
         if pick.code and not said.starts_word(rows):
             pick = _Pick(options=[pick.code], reason="품목 말이 낱말의 일부")
+        if pick.code and _half_backed(row.get("spec")):
+            pick = _Pick(options=[pick.code], reason="규격의 근거를 원문에서 찾지 못함")
         if first := _take(rows, said, said_taken, line):  # 두 줄 다 묻는다
             _unpick(first, "같은 말이 두 줄이 됨")
             pick = _Pick(options=first.item_cands, reason="같은 말이 두 줄이 됨")
@@ -702,7 +720,7 @@ def _quantity(
     if place_rows:
         per_place = [x.qty for x in line.place_qtys]
         if each:
-            if len(place_rows) < 2:
+            if len(place_rows) < 2 or any(_unbacked(x) for x in place_rows):
                 ask("곳마다의 곳을 알 수 없음")
                 return
             line.conversion = f"곳마다 {value} × {len(place_rows)}곳"
@@ -786,6 +804,14 @@ def _iso(value: str) -> date | None:
         return None
 
 
+def _base_lost(draft: Draft, case: Mapping[str, Any]) -> bool:
+    """머리줄의 받은 날을 적어 왔는데 받아들이지 않았다 — 풀어 쓴 날을 어느 날에서 셌는지
+    믿지 못한다."""
+    data = case.get("date")
+    value = data.get("value", data.get("date")) if isinstance(data, Mapping) else None
+    return value not in (None, "", draft.date)
+
+
 def _delivery(
     draft: Draft,
     case: Mapping[str, Any],
@@ -794,23 +820,28 @@ def _delivery(
     received: Received,
 ) -> None:
     base = _iso(draft.date)
+    doubted = _base_lost(draft, case)
     found: dict[str, tuple[_Quote, bool]] = {}
     failed: list[_Quote] = []
+    lost = False  # 배송일을 읽어 왔는데 근거를 비웠다 — 기본값으로 덮지 않는다
     for data in case.get("delivery") or []:
         quote = _quote(data, rows, span)
         if quote is None:
+            lost = lost or _unbacked(data)
             continue
         draft.evidence.setdefault("delivery", []).append(quote.source())
         day, literal = _day(data, quote, rows, base, moved=draft.date != received.date)
-        if day is None:
+        if day is None or (doubted and not literal):
             failed.append(quote)
         else:
             found.setdefault(day.isoformat(), (quote, literal))
-    if failed or len(found) > 1:
+    if failed or lost or len(found) > 1:
         draft.questions.append(
             Question("delivery", "배송일이 언제인가요?", sorted(found), "언제 받으시면 될까요?")
         )
-        draft.date_flag = " · ".join(f"「{q.quote}」" for q in failed)
+        draft.date_flag = " · ".join(f"「{q.quote}」" for q in failed) or (
+            "배송일 근거를 원문에서 찾지 못함" if lost else ""
+        )
     elif found:
         ((day_text, (quote, literal)),) = found.items()
         draft.delivery_date = day_text
@@ -860,7 +891,9 @@ def _extras(
         if not (quote := _quote(data, rows, span)):
             continue
         # 다른 날 배차표를 보는 사람이 읽도록 「내일」 뒤에 날을 붙인다. 대조는 배송일과 같다(#96)
-        day, _ = _day(data, quote, rows, _iso(draft.date))
+        day, literal = _day(data, quote, rows, _iso(draft.date))
+        if _base_lost(draft, case) and not literal:
+            day = None
         written = all(amounts.written_day(quote.quote))
         notes.append(
             quote.quote.strip() + (f"({_md(day.isoformat())})" if day and not written else "")
