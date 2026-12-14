@@ -207,7 +207,11 @@ TABLE = [
         "지난 주문에 여럿 → 그것들만 최근 순으로",
         "하얀거 2포",
         item("하얀거", "W01", "W02", "P05"),
-        {"code": None, "cands": ["W02", "W01"], "lask": ["code"]},
+        {
+            "code": None,
+            "cands": ["W02", "W01"],
+            "lask": ["code", "qty"],
+        },  # 「포」는 흰콩의 단위가 아니다
         context=bought("W02", "W01"),
     ),
     one(
@@ -221,7 +225,7 @@ TABLE = [
         "후보를 잘랐으면 확정하지 않고 첫 보기로 묻는다",
         "하얀거 2포",
         item("하얀거", "W01"),
-        {"code": None, "cands": ["W01"], "lask": ["code"]},
+        {"code": None, "cands": ["W01"], "lask": ["code", "qty"]},
         shown=ALL,
         cut=True,
     ),
@@ -611,6 +615,15 @@ TABLE = [
 _BOTTLED = (*PRODUCTS, Product("S01", "생수", "500ml", "박스", pack_per=20, pack_piece="병"))
 
 
+# 「개」는 단위이기도 하고 규격 속에서 낱개를 세는 말이기도 하다.
+_COUNTED = (
+    *PRODUCTS,
+    Product("G01", "통", "소", "개"),
+    Product("G02", "통", "대", "개"),
+    Product("G03", "빨대", "500개", "박스"),
+)
+
+
 def _chat(name: str, body: str, day: dict[str, Any], want: dict[str, Any]) -> Row:
     """머리줄 날짜(12/13)가 접수한 날(12/14)보다 앞선 대화."""
     text = f"[행복식당] [2026-12-13 오후 6:10] {body} 찰보리 2포"
@@ -681,7 +694,49 @@ TABLE += [
         "품목을 못 정해도 단가표 단위로 적은 수량은 남긴다",
         "콩 3봉",
         item("콩", "W01", "W02", qty=q(3, "3봉"), unit=q("봉", "봉")),
-        {"code": None, "qty": 3, "unit": "봉"},
+        {"code": None, "qty": 3, "unit": "봉", "lask": ["code"]},
+    ),
+    Row(
+        "맞는 품목이 없는 줄의 낱개 세는 단위는 묻고 수량은 남긴다",
+        order("그 흰 거 3개"),
+        {
+            "code": None,
+            "qty": 3,
+            "unit": None,
+            "uflag": "「개」 단위를 확인",
+            "lask": ["code", "qty"],
+        },
+        [item("그 흰 거", qty=q(3, "3개"), unit=q("개", "개"))],
+        ME,
+        {"products": _COUNTED},
+    ),
+    Row(
+        "후보의 단위가 갈리는 낱개 세는 단위는 하나와 같아도 묻는다",
+        order("콩 3개"),
+        {"code": None, "qty": 3, "unit": None, "lask": ["code", "qty"]},
+        [item("콩", "W01", "G01", qty=q(3, "3개"), unit=q("개", "개"))],
+        ME,
+        {"products": _COUNTED},
+    ),
+    one(
+        "후보의 단가표 단위에 없는 단위는 묻고 수량은 남긴다",
+        "콩 3개",
+        item("콩", "W01", "W02", qty=q(3, "3개"), unit=q("개", "개")),
+        {"code": None, "qty": 3, "unit": None, "lask": ["code", "qty"]},
+    ),
+    one(
+        "후보의 단위가 갈려도 낱개를 세지 않는 단위는 채운다",
+        "콩 2포",
+        item("콩", "W01", "P01", qty=q(2, "2포"), unit=q("포", "포")),
+        {"code": None, "qty": 2, "unit": "포", "lask": ["code"]},
+    ),
+    Row(
+        "후보가 모두 그 단위로 팔면 채운다",
+        order("통 3개"),
+        {"code": None, "qty": 3, "unit": "개", "lask": ["code"]},
+        [item("통", "G01", "G02", qty=q(3, "3개"), unit=q("개", "개"))],
+        ME,
+        {"products": _COUNTED},
     ),
     one(
         "다른 거래처가 다른 품목으로 쓰는 말은 지난 주문으로 잇지 않는다",

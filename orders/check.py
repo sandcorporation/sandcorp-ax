@@ -235,13 +235,24 @@ def _convert(qty: Number, said: str, p: Product, known: Known) -> _Amount:
     return _Amount(issue=f"「{said}」를 {p.unit}(으)로 바꾸는 법을 모름")
 
 
-def _piece_only(said: str, candidates: Collection[str], known: Known) -> bool:
-    """후보(없으면 전 품목)에서 묶음의 낱개로만 쓰는 단위인가. 그 수는 단가표 단위의 수가 아니다."""
+def _open_unit(said: str, candidates: Collection[str], known: Known) -> str:
+    """품목을 못 정한 줄에 적힌 단위를 단가표 단위로 볼 수 없는가.
+
+    후보(없으면 전 품목) 가운데 그 단위로 파는 것이 없거나, 후보의 단위가 갈리는데 그 말이 낱개를
+    세는 말(묶음의 낱개, 규격 속의 「500개」)이기도 하면 볼 수 없다. 볼 수 있으면 "", 후보에서
+    묶음 낱개로만 쓰면 "piece"(그 수는 단가표 단위의 수가 아니다), 그 밖에는 "unit"(수는 남는다)."""
     key = _unit_key(said)
     pool = [p for p in known.products if p.code in candidates] or known.products
-    return any(key and _unit_key(p.pack_piece) == key for p in pool) and not any(
-        _unit_key(p.unit) == key for p in pool
+    units = {_unit_key(p.unit) for p in pool}
+    if not key or units == {key}:
+        return ""
+    if key not in units:
+        return "piece" if any(_unit_key(p.pack_piece) == key for p in pool) else "unit"
+    counts = any(
+        _unit_key(p.pack_piece) == key or key in {_unit_key(u) for _, u in amounts.measures(p.spec)}
+        for p in known.products
     )
+    return "unit" if counts else ""
 
 
 # ── 거래처 ───────────────────────────────────────────────────────────────────────────────
@@ -709,12 +720,16 @@ def _quantity(
     if bad_unit:
         ask("단위 근거를 원문에서 찾지 못함")
         return
-    if p is None:  # 품목을 모르면 적힌 그대로. 낱개 수는 품목을 정해야 바꾼다
+    if p is None:  # 품목을 모르면 적힌 그대로. 단위가 품목에 달렸으면 정하지 않는다
         said_unit = unit_said or next((_unit_after(a, units) for _, a in written if a), "")
-        if _piece_only(said_unit, line.item_cands, known):
+        open_unit = _open_unit(said_unit, line.item_cands, known)
+        if open_unit == "piece":
             ask(f"「{said_unit}」는 낱개 단위 — 품목을 정해야 바꿀 수 있음")
-            return
-        line.qty, line.unit = value, unit_said or None
+        elif open_unit:
+            line.qty, line.unit_flag = value, f"「{said_unit}」 단위를 확인"
+            line.questions.append(Question("qty", line.unit_flag, [], "어느 단위로 필요하세요?"))
+        else:
+            line.qty, line.unit = value, unit_said or None
         return
     for _, after in written:
         found = _unit_after(after, units)

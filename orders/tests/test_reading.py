@@ -199,6 +199,13 @@ def _read(answer: object) -> tuple[object, str]:
     return tidied, reading._detail(bad) if bad else ""
 
 
+def test_맞는_거래처_답은_걷어_내도_그대로다() -> None:
+    customer = {"line": 1, "quote": "한빛분식", "code": "C04"}
+    case = {"first": 1, "last": 2, "kind": "order", "customer": customer}
+    tidied = reading._tidy({"cases": [case]}, reading._cases({}))
+    assert tidied == {"cases": [case]}
+
+
 def test_버려도_값이_틀리지_않는_어긋남은_답을_살린다() -> None:
     case = {"first": 1, "last": 2, "kind": "inquiry"}
     loose = {

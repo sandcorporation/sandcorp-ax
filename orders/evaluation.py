@@ -171,6 +171,7 @@ class Score:
     marked: Counter[str] = field(default_factory=Counter)  # 칸 → 표시된 값이 틀림
     by_mark: Counter[str] = field(default_factory=Counter)  # 표시 → 틀림
     wrong: list[str] = field(default_factory=list)
+    asks: list[str] = field(default_factory=list)  # 값이 있어야 하는데 물은 칸
 
     def put(
         self,
@@ -181,15 +182,16 @@ class Score:
         *,
         mark: str = "",
         ai: object = None,
+        why: str = "",
     ) -> None:
         """칸 하나. 빈 값은 물음이고, 틀린 값은 표시가 있으면 말없이 틀림에 넣지 않는다.
-        `ai` 는 이 칸에 AI 가 낸 답(틀린 칸 목록에 보인다)."""
+        `ai` 는 이 칸에 AI 가 낸 답(틀린 칸·물은 칸 목록에 보인다), `why` 는 물은 까닭."""
         if expected is None:  # 판정하지 않는 칸
             return
         empty = got is None or got == ""
         if empty:
             if expected != "":
-                self.asked[name] += 1
+                self.ask(name, where, expected, why, ai)
             return
         if expected == got:
             self.right[name] += 1
@@ -203,6 +205,11 @@ class Score:
         shown = expected if expected != "" else "없음"
         tail = f" (표시: {mark})" if mark else ""
         self.wrong.append(f"{where} {name}: 기대 {shown} / 읽음 {got}{tail}{_by_ai(ai)}")
+
+    def ask(self, name: str, where: str, expected: object, why: str, ai: object) -> None:
+        self.asked[name] += 1
+        if expected != ASK:
+            self.asks.append(f"{where} {name}: {why or '까닭 없음'}{_by_ai(ai)}")
 
     def missed(self, name: str, where: str, expected: object, *, ai: object = None) -> None:
         """말없이 사라진 값."""
@@ -237,6 +244,23 @@ _ROW_KEYS = {
     "수량": ("said", "qty", "places", "before_qty", "qty_question"),
     "단위": ("said", "qty", "unit"),
 }
+
+
+def _why_day(draft: Draft) -> str:
+    asked = next((q for q in draft.questions if q.name == "delivery"), None)
+    if asked is None:
+        return "읽은 날 없음"
+    if draft.date_flag:
+        return f"원문 대조 실패 {draft.date_flag}"
+    return f"날이 여럿: {', '.join(asked.options)}"
+
+
+def _why_line(name: str, line: Line) -> str:
+    if name == "품목":
+        return line.item_reason
+    if name == "수량":
+        return line.qty_reason or line.unit_flag
+    return line.unit_flag or line.qty_reason or line.item_reason
 
 
 def _row_of(name: str, row: Mapping[str, Any] | None) -> object:
@@ -278,20 +302,30 @@ def _lines(
         line = _match(said, code, left)
         if line is None:
             # 안 쓴 원문에 남았으면 직원이 보고 채운다. 「인사」나 다른 인용에 묻히면 사라진다.
+            got = {"lines": rows, "unused": (answer or {}).get("unused")} if answer else None
             if any(_said_in(said, text) for text in unused):
-                score.asked["품목"] += 1
+                at = f"{where} 「{said}」"
+                score.ask("품목", at, code, "줄이 없고 쓰이지 않은 원문에 남음", got)
             else:
-                got = {"lines": rows, "unused": (answer or {}).get("unused")} if answer else None
                 score.missed("품목", where, f"{said} {code}", ai=got)
             continue
         left.remove(line)
         at = f"{where} 「{said}」"
         row = row_of(line)
-        score.put(
-            "품목", at, code, line.code, mark=line.marks.get("code", ""), ai=_row_of("품목", row)
-        )
-        score.put("수량", at, qty, line.qty, ai=_row_of("수량", row))
-        score.put("단위", at, unit, line.unit, ai=_row_of("단위", row))
+        for name, want, got_value in (
+            ("품목", code, line.code),
+            ("수량", qty, line.qty),
+            ("단위", unit, line.unit),
+        ):
+            score.put(
+                name,
+                at,
+                want,
+                got_value,
+                mark=line.marks.get("code", "") if name == "품목" else "",
+                ai=_row_of(name, row),
+                why=_why_line(name, line),
+            )
     for line in left:
         at = f"{where} 「{line.raw}」"
         score.put(
@@ -337,6 +371,7 @@ def judge(
                 draft.customer.code,
                 mark=draft.marks.get("customer", ""),
                 ai=ai("customer", "party"),
+                why=draft.customer.reason,
             )
             score.put(
                 "배송일",
@@ -344,6 +379,7 @@ def judge(
                 expected["delivery"],
                 draft.delivery_date,
                 ai=ai("date", "delivery"),
+                why=_why_day(draft),
             )
         if handoffs := expected.get("handoffs"):
             got = {h.to for h in draft.handoffs}
@@ -476,6 +512,8 @@ def render(report: Report) -> str:
         )
     if score.wrong:
         out += ["틀린 칸:", *(f"  {line}" for line in score.wrong)]
+    if score.asks:
+        out += ["물은 칸:", *(f"  {line}" for line in score.asks)]
     if report.failures:
         out.append("읽기 실패:")
         for n, line in enumerate(report.failures):
