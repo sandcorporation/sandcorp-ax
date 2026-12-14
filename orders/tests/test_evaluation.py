@@ -45,7 +45,7 @@ def test_bundle_has_the_required_cases_and_known_codes() -> None:
     codes = {p["code"] for p in reference["products"]} | {p.code for p in evalset.more_products}
     customers = {c["code"] for c in reference["customers"]}
     held = evalset.pick(["holdout"])
-    assert 60 <= len(evalset.cases) <= 80 and len(held) * 4 == len(evalset.cases)
+    assert 60 <= len(evalset.cases) <= 80 and len(held) == 18
     assert not {c.id for c in held} & {c.id for c in evalset.pick([])}
     assert len(evalset.pick(["all"])) == len({c.id for c in evalset.cases}) == len(evalset.cases)
     assert {t for c in evalset.cases for t in c.tags} >= TAGS
@@ -127,6 +127,40 @@ def test_wrong_cells_show_what_the_ai_answered_for_that_cell() -> None:
     plain = evaluation.Score()  # 답이 없으면 붙이지 않는다
     evaluation.judge(plain, evaluation.Case("x", "글", (expect,)), [draft])
     assert plain.wrong and not any("AI 답" in line for line in plain.wrong)
+
+
+def test_asked_cells_show_why_and_what_the_ai_answered() -> None:
+    expect: dict[str, Any] = {
+        "kind": "order",
+        "customer": "C01",
+        "delivery": evaluation.ASK,  # 묻는 것이 맞는 칸은 목록에 없다
+        "lines": [["설탕", "P05", 2, "포"], ["식초", "P08", 1, "통"]],
+    }
+    case = {"customer": {"line": 1, "quote": "푸른마트입니다"}}
+    items = {"lines": [{"said": {"line": 2, "quote": "설탕"}, "qty": {"line": 2, "value": 2}}]}
+    draft = Draft(
+        kind="order",
+        customer=CustomerPick(None, reason="글에 적힌 거래처가 목록에 없음"),
+        lines=[Line(raw="설탕", item_reason="맞는 품목이 없음", qty=2, unit_flag="「개」 확인")],
+        unused=[Unused(2, "식초 1통", "모름")],
+    )
+    score = evaluation.Score()
+    evaluation.judge(score, evaluation.Case("x", "글", (expect,)), [draft], [(case, items)])
+    got = {line.split(":")[0]: line for line in score.asks}
+    assert set(got) == {
+        "[x] 건1 거래처",
+        "[x] 건1 「설탕」 품목",
+        "[x] 건1 「설탕」 단위",
+        "[x] 건1 「식초」 품목",
+    }
+    assert "목록에 없음 · AI 답" in got["[x] 건1 거래처"]
+    assert "푸른마트입니다" in got["[x] 건1 거래처"]
+    assert "맞는 품목이 없음 · AI 답" in got["[x] 건1 「설탕」 품목"]
+    assert "「개」 확인" in got["[x] 건1 「설탕」 단위"]
+    assert "쓰이지 않은 원문" in got["[x] 건1 「식초」 품목"]
+    assert score.asked.total() == 5  # 셈에는 기대가 물음인 배송일도 든다
+    out = evaluation.render(evaluation.Report("m", 1, score=score))
+    assert "물은 칸:\n  [x]" in out
 
 
 # ── 명령 ─────────────────────────────────────────────────────────────────────────────────

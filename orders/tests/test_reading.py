@@ -195,8 +195,15 @@ def test_글_속_닫는_꼬리표는_글_경계를_닫지_못한다() -> None:
 def _read(answer: object) -> tuple[object, str]:
     schema = reading._cases({})
     tidied = reading._tidy(answer, schema)
-    bad = reading._misfit(tidied, schema)
+    bad = reading._misfit(tidied, schema, spare=True)
     return tidied, reading._detail(bad) if bad else ""
+
+
+def test_맞는_거래처_답은_걷어_내도_그대로다() -> None:
+    customer = {"line": 1, "quote": "한빛분식", "code": "C04"}
+    case = {"first": 1, "last": 2, "kind": "order", "customer": customer}
+    tidied = reading._tidy({"cases": [case]}, reading._cases({}))
+    assert tidied == {"cases": [case]}
 
 
 def test_버려도_값이_틀리지_않는_어긋남은_답을_살린다() -> None:
@@ -215,6 +222,16 @@ def test_버려도_값이_틀리지_않는_어긋남은_답을_살린다() -> No
 
 
 @pytest.mark.parametrize(
+    "evidence",
+    [{"line": None, "quote": "어제"}, {"line": 1, "quote": None}, {"quote": "어제"}, {}],
+)
+def test_근거의_줄이나_글자가_비어도_답_전체를_버리지_않는다(evidence: dict[str, object]) -> None:
+    claim = {**evidence, "value": "2026-12-13"}
+    case = {"first": 1, "last": 2, "kind": "order", "date": claim}
+    assert _read({"cases": [case]}) == ({"cases": [case]}, "")
+
+
+@pytest.mark.parametrize(
     ("answer", "detail"),
     [
         ({"cases": []}, "빈 목록 · cases"),
@@ -222,8 +239,17 @@ def test_버려도_값이_틀리지_않는_어긋남은_답을_살린다() -> No
         ({"cases": [{"first": 1, "last": 2, "kind": "?"}]}, "허용한 값이 아님 · cases[0].kind"),
         ({"cases": [{"first": 1, "last": 2}]}, "필수 칸 없음 · cases[0].kind"),
         (
-            {"cases": [{"first": 1, "last": 2, "kind": "order", "delivery": [{"date": "x"}]}]},
-            "필수 칸 없음 · cases[0].delivery[0].line",
+            {
+                "cases": [
+                    {
+                        "first": 1,
+                        "last": 2,
+                        "kind": "order",
+                        "delivery": [{"line": 1, "quote": "내일"}],
+                    }
+                ]
+            },
+            "필수 칸 없음 · cases[0].delivery[0].date",
         ),
     ],
 )

@@ -207,7 +207,11 @@ TABLE = [
         "지난 주문에 여럿 → 그것들만 최근 순으로",
         "하얀거 2포",
         item("하얀거", "W01", "W02", "P05"),
-        {"code": None, "cands": ["W02", "W01"], "lask": ["code"]},
+        {
+            "code": None,
+            "cands": ["W02", "W01"],
+            "lask": ["code", "qty"],
+        },  # 「포」는 흰콩의 단위가 아니다
         context=bought("W02", "W01"),
     ),
     one(
@@ -221,7 +225,7 @@ TABLE = [
         "후보를 잘랐으면 확정하지 않고 첫 보기로 묻는다",
         "하얀거 2포",
         item("하얀거", "W01"),
-        {"code": None, "cands": ["W01"], "lask": ["code"]},
+        {"code": None, "cands": ["W01"], "lask": ["code", "qty"]},
         shown=ALL,
         cut=True,
     ),
@@ -611,6 +615,15 @@ TABLE = [
 _BOTTLED = (*PRODUCTS, Product("S01", "생수", "500ml", "박스", pack_per=20, pack_piece="병"))
 
 
+# 「개」는 단위이기도 하고 규격 속에서 낱개를 세는 말이기도 하다.
+_COUNTED = (
+    *PRODUCTS,
+    Product("G01", "통", "소", "개"),
+    Product("G02", "통", "대", "개"),
+    Product("G03", "빨대", "500개", "박스"),
+)
+
+
 def _chat(name: str, body: str, day: dict[str, Any], want: dict[str, Any]) -> Row:
     """머리줄 날짜(12/13)가 접수한 날(12/14)보다 앞선 대화."""
     text = f"[행복식당] [2026-12-13 오후 6:10] {body} 찰보리 2포"
@@ -681,7 +694,49 @@ TABLE += [
         "품목을 못 정해도 단가표 단위로 적은 수량은 남긴다",
         "콩 3봉",
         item("콩", "W01", "W02", qty=q(3, "3봉"), unit=q("봉", "봉")),
-        {"code": None, "qty": 3, "unit": "봉"},
+        {"code": None, "qty": 3, "unit": "봉", "lask": ["code"]},
+    ),
+    Row(
+        "맞는 품목이 없는 줄의 낱개 세는 단위는 묻고 수량은 남긴다",
+        order("그 흰 거 3개"),
+        {
+            "code": None,
+            "qty": 3,
+            "unit": None,
+            "uflag": "「개」 단위를 확인",
+            "lask": ["code", "qty"],
+        },
+        [item("그 흰 거", qty=q(3, "3개"), unit=q("개", "개"))],
+        ME,
+        {"products": _COUNTED},
+    ),
+    Row(
+        "후보의 단위가 갈리는 낱개 세는 단위는 하나와 같아도 묻는다",
+        order("콩 3개"),
+        {"code": None, "qty": 3, "unit": None, "lask": ["code", "qty"]},
+        [item("콩", "W01", "G01", qty=q(3, "3개"), unit=q("개", "개"))],
+        ME,
+        {"products": _COUNTED},
+    ),
+    one(
+        "후보의 단가표 단위에 없는 단위는 묻고 수량은 남긴다",
+        "콩 3개",
+        item("콩", "W01", "W02", qty=q(3, "3개"), unit=q("개", "개")),
+        {"code": None, "qty": 3, "unit": None, "lask": ["code", "qty"]},
+    ),
+    one(
+        "후보의 단위가 갈려도 낱개를 세지 않는 단위는 채운다",
+        "콩 2포",
+        item("콩", "W01", "P01", qty=q(2, "2포"), unit=q("포", "포")),
+        {"code": None, "qty": 2, "unit": "포", "lask": ["code"]},
+    ),
+    Row(
+        "후보가 모두 그 단위로 팔면 채운다",
+        order("통 3개"),
+        {"code": None, "qty": 3, "unit": "개", "lask": ["code"]},
+        [item("통", "G01", "G02", qty=q(3, "3개"), unit=q("개", "개"))],
+        ME,
+        {"products": _COUNTED},
     ),
     one(
         "다른 거래처가 다른 품목으로 쓰는 말은 지난 주문으로 잇지 않는다",
@@ -707,6 +762,144 @@ TABLE += [
         words={"보리": found(others=("P05",))},
         context=bought("P05"),
     ),
+]
+
+
+# ── 근거의 줄이나 글자를 비운 답 ──
+def _unbacked_row(name: str, want: dict[str, Any], **claims: Any) -> Row:
+    """「찰보리 2포 … 내일」. `claims` 가 건 읽기의 칸을 바꾼다."""
+    case = {**ME, "delivery": [_TOMORROW], **claims}
+    return Row(name, order("찰보리 2포 내일"), want, [item("찰보리", qty=q(2, "2포"))], case)
+
+
+_TOMORROW = {"line": 2, "quote": "내일", "from": "2026-12-14", "date": "2026-12-15"}
+_NO_LINE = {"line": None, "quote": "내일", "from": "2026-12-14", "date": "2026-12-15"}
+_FILLED = {"customer": "C1", "day": "2026-12-15", "codes": ["P01"], "qtys": [2], "asks": []}
+_HISTORY = {"sender_codes": ("C2",)}
+
+TABLE += [
+    _unbacked_row("근거를 다 적은 답은 채운다", _FILLED),
+    _unbacked_row(
+        "받은 날의 근거가 비고 접수한 날과 다르면 「내일」은 묻는다",
+        {"day": "", "asks": ["delivery"], "flag": "「내일」"},
+        date={"line": None, "quote": "12월 10일", "value": "2026-12-10"},
+    ),
+    _unbacked_row(
+        "받은 날의 근거가 비었어도 접수한 날과 같으면 「내일」을 채운다",
+        _FILLED,
+        date={"line": 1, "quote": None, "value": "2026-12-14"},
+    ),
+    _unbacked_row(
+        "배송일의 근거가 비면 기본값으로 덮지 않고 묻는다",
+        {"day": "", "asks": ["delivery"], "flag": "배송일 근거를 원문에서 찾지 못함"},
+        delivery=[_NO_LINE],
+    ),
+    Row(
+        "거래처 근거가 반쪽이면 보낸 사람 이력으로 채우지 않는다",
+        "행복식당",
+        {"customer": None, "copts": ["C2"], "asks": ["customer"]},
+        case={"customer": {"line": None, "quote": "행복식당"}},
+        known=_HISTORY,
+    ),
+    Row(
+        "거래처를 부르는 말이 없다는 빈 근거는 이력으로 채운다",
+        "찰보리",
+        {"customer": "C2", "cmark": "보낸 사람", "asks": []},
+        case={"customer": {"line": None, "quote": None, "code": "C2"}},
+        known=_HISTORY,
+    ),
+    Row(
+        "품목 말의 근거가 비면 품목을 묻는다",
+        order("찰보리 2포"),
+        {"code": None, "lask": ["code"]},
+        [{**item("찰보리", "P01", qty=q(2, "2포")), "said": {"line": None, "quote": "찰보리"}}],
+        ME,
+    ),
+    one(
+        "규격의 근거가 반쪽이면 품목을 정하지 않는다",
+        "백미 10kg 2포",
+        item("백미", "P05", spec={"line": None, "quote": "10kg"}),
+        {"code": None, "cands": ["P05"], "lask": ["code"]},
+    ),
+    one(
+        "수량 근거가 비면 수량을 묻는다",
+        "찰보리 2포",
+        item("찰보리", qty={"line": None, "quote": "2포", "value": 2}),
+        {"qty": None, "lask": ["qty"]},
+    ),
+    one(
+        "단위 근거가 비면 수량을 묻는다",
+        "찰보리 2포",
+        item("찰보리", qty=q(2, "2포"), unit={"line": 2, "quote": None, "value": "포"}),
+        {"qty": None, "lask": ["qty"]},
+    ),
+    one(
+        "곳마다의 곳 하나라도 근거가 비면 곱하지 않는다",
+        "찰보리 본점 지점 2포씩",
+        item(
+            "찰보리",
+            qty=q(2, "2포"),
+            places={
+                "each": True,
+                "rows": [at("본점", place="본점"), {"line": None, "place": "지점"}],
+            },
+        ),
+        {"qty": None, "lask": ["qty"]},
+    ),
+]
+
+# ── 원문에 없는 인용 ──
+_NOT_THERE = {**_TOMORROW, "quote": "모레"}
+TABLE += [
+    _unbacked_row(
+        "원문에 없는 인용의 배송일은 기본값으로 덮지 않고 묻는다",
+        {"day": "", "asks": ["delivery"], "flag": "배송일 근거를 원문에서 찾지 못함"},
+        delivery=[_NOT_THERE],
+    ),
+    _unbacked_row(
+        "담은 것이 없는 배송일 칸은 날짜 말이 없는 것이다",
+        {"day": "2026-12-15", "asks": [], "flag": DATE_GUESSED},
+        delivery=[{"line": None, "quote": None, "date": None}],
+    ),
+    Row(
+        "원문에 없는 인용의 거래처는 이력이 하나여도 묻는다",
+        "찰보리",
+        {"customer": None, "copts": ["C2"], "asks": ["customer"]},
+        case={"customer": at("별빛식당", 1)},
+        known=_HISTORY,
+    ),
+    Row(
+        "원문에 없는 인용의 전화는 이력으로 채우지 않는다",
+        "찰보리",
+        {"customer": None, "asks": ["customer"]},
+        case={"party": {"phone": at("010-9999-0000", 1)}},
+        known=_HISTORY,
+    ),
+    Row(
+        "거래처 인용이 원문에 없어도 원문의 전화가 맞으면 채운다",
+        "010-0000-1001",
+        {"customer": "C1", "asks": []},
+        case={"customer": at("별빛식당", 1), "party": {"phone": at("010-0000-1001", 1)}},
+        known=_HISTORY,
+    ),
+]
+
+# 실제 AI 가 낸 세 꼴: 품목을 못 정한 줄의 「개」
+_THREE = q(3, "3개")
+TABLE += [
+    Row(
+        f"품목을 못 정한 줄의 「개」는 묻는다 — {name}",
+        order("그 흰 거 3개"),
+        {"code": None, "unit": None, "uflag": "「개」 단위를 확인", "lask": ["code", "qty"]},
+        [item("그 흰 거", qty=qty, unit=q("개", quote))],
+        ME,
+        {"products": _COUNTED},
+    )
+    for name, qty, quote in (
+        ("단위의 인용이 수량과 같다", _THREE, "3개"),
+        ("수량 안에 단위가 들었다", {**_THREE, "unit": "개"}, "개"),
+        ("단위의 인용이 「개」다", _THREE, "개"),
+    )
 ]
 
 
