@@ -36,7 +36,7 @@ def _digits(text: str) -> str:
     return "".join(c for c in text if c.isdigit())
 
 
-def _found(text: str, keys: Collection[str]) -> Iterator[tuple[int, int, str]]:
+def occurrences(text: str, keys: Collection[str]) -> Iterator[tuple[int, int, str]]:
     """`text` 에 적힌 말(띄어쓰기·대소문자 무시) — (시작, 끝, 말)."""
     flat = [(f, i) for i, c in enumerate(text) if not c.isspace() for f in c.casefold()]
     joined = "".join(f for f, _ in flat)
@@ -56,10 +56,10 @@ def _mentions(rows: Sequence[str], span: tuple[int, int], e: Evidence) -> list[s
         covered = [(at, at + len(q)) for q in aside if (at := row.find(q)) >= 0]
         names = [
             (start, end, key)
-            for start, end, key in _found(row, e.names)
+            for start, end, key in occurrences(row, e.names)
             if not (start and row[start - 1].isalpha())  # 「미래떡집」 안의 「떡집」이 아니다
         ]
-        longer = [(s, t) for s, t, _ in [*names, *_found(row, e.products)]]
+        longer = [(s, t) for s, t, _ in [*names, *occurrences(row, e.products)]]
         out += [
             set(e.names[key])
             for start, end, key in names

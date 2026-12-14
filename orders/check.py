@@ -7,9 +7,11 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, timedelta
+from itertools import groupby
 from typing import TYPE_CHECKING, Any, get_args
 
 from orders import amounts, speakers
@@ -40,7 +42,7 @@ if TYPE_CHECKING:
 DATE_REACH = 60  # 배송일은 받은 날부터 이 날 수 안
 QTY_LIMIT = 1_000_000_000  # 저장 칸(12자리, 소수 3)에 담기는 수량
 MANY_SPEAKERS = "말한 사람이나 거래처가 둘 이상"
-_WEEKDAYS = "월화수목금토일"
+_DATE_UNDONE = ("정정됨", "취소됨")  # 이 까닭이 붙은 날짜 말은 고른 날과 견주지 않는다
 
 
 # ── 근거 자료 ────────────────────────────────────────────────────────────────────────────
@@ -881,17 +883,103 @@ def _base_lost(draft: Draft, case: Mapping[str, Any]) -> bool:
     return value not in (None, "", draft.date)
 
 
+def _masked(draft: Draft, case: Mapping[str, Any], rows: Sequence[str], known: Known) -> list[str]:
+    """날짜 말을 찾을 줄. 대화 머리줄과 거래처·품목·주소로 쓰인 말 안의 글자는 비운다."""
+    cells: set[tuple[int, int]] = set()
+
+    def blank(line: int, start: int, end: int) -> None:
+        cells.update((line, i) for i in range(start, end))
+
+    header = ("date", "time", "sender", "customer", "party.name", "party.phone", "party.address")
+    sources = [s for name in header for s in draft.evidence.get(name, [])]
+    for line in draft.lines:  # 첫 근거가 적힌 말
+        sources += [*line.evidence.get("code", [])[:1], *line.evidence.get("spec", [])]
+    sources += [q.source() for x in case.get("speakers") or [] if (q := _quote(x, rows))]
+    for source in sources:
+        if source.quote:
+            for start, end in _Quote(source.line, source.quote).spans(rows):
+                blank(source.line, start, end)
+    names = [w for c in known.customers for w in (c.name, c.name.split("(")[0], c.contact)]
+    names += [p.name for p in known.products]
+    keys = {key for w in names if len(key := key_of(w)) > 1}
+    keys |= {key for key, _ in known.nicknames if len(key) > 1}
+    for number, text in enumerate(rows, 1):
+        for start, end, _ in speakers.occurrences(text, keys):
+            blank(number, start, end)
+    for source in draft.evidence.get("date", []):
+        for number, start, end in _headers(source, rows, _iso(draft.date)):
+            blank(number, start, end)
+    return [
+        "".join(" " if (number, i) in cells else c for i, c in enumerate(text))
+        for number, text in enumerate(rows, 1)
+    ]
+
+
+def _headers(
+    date_quote: Source, rows: Sequence[str], received: date | None
+) -> Iterator[tuple[int, int, int]]:
+    """머리줄 날짜와 같은 꼴(숫자만 다름)이 같은 앞 기호 뒤에 적힌 자리 — AI 는 머리줄 하나만
+    적어 온다. 바로 뒤에 붙은 그날의 요일까지."""
+    runs = groupby(date_quote.quote, str.isdigit)
+    shape = [None if digit else "".join(run) for digit, run in runs]
+    if None not in shape:
+        return
+    pattern = "".join(r"\d+" if part is None else re.escape(part) for part in shape)
+    lead = rows[date_quote.line - 1].partition(date_quote.quote)[0].rstrip()[-1:]
+    if lead.isalnum():
+        return
+    for number, text in enumerate(rows, 1):
+        for match in re.finditer(pattern, text):
+            if text[: match.start()].rstrip()[-1:] != lead:
+                continue
+            end = match.end()
+            month, day = amounts.written_day(match.group())
+            if received and month and day:
+                try:
+                    weekday = amounts.WEEKDAYS[date(received.year, month, day).weekday()]
+                except ValueError:
+                    weekday = ""
+                rest = text[end:].lstrip(" (")
+                for word in (f"{weekday}요일", f"{weekday})"):
+                    if weekday and rest.startswith(word):
+                        end = len(text) - len(rest) + len(word)
+                        break
+            yield number, match.start(), end
+
+
+def _clashes(
+    rows: Sequence[str],
+    masked: Sequence[str],
+    numbers: Collection[int],
+    day: date | None,
+    base: date | None,
+    known: Known,
+    undone: Collection[tuple[int, int]] = frozenset(),
+) -> list[str]:
+    """그 줄들의 날짜 말 가운데 `day` 와 맞지 않는 것. `day` 가 None 이면 날짜 말 모두."""
+    units = {u for p in known.products for u in (p.unit, p.pack_piece)}
+    return [
+        rows[number - 1][start:end].strip()
+        for number in sorted(numbers)
+        for start, end, agrees in amounts.day_words(masked[number - 1], day, base, units)
+        if not (day and agrees) and not all((number, i) in undone for i in range(start, end))
+    ]
+
+
 def _delivery(
     draft: Draft,
     case: Mapping[str, Any],
     rows: Sequence[str],
     span: tuple[int, int],
     received: Received,
+    known: Known,
+    reasons: Sequence[object],
 ) -> None:
     base = _iso(draft.date)
     doubted = _base_lost(draft, case)
     found: dict[str, tuple[_Quote, bool]] = {}
     failed: list[_Quote] = []
+    cited: set[int] = set()  # 받아들인 배송일 인용의 줄
     lost = False  # 배송일을 읽어 왔는데 근거를 원문에서 못 찾았다 — 기본값으로 덮지 않는다
     for data in case.get("delivery") or []:
         quote = _quote(data, rows, span)
@@ -904,18 +992,38 @@ def _delivery(
             failed.append(quote)
         else:
             found.setdefault(day.isoformat(), (quote, literal))
-    if failed or lost or len(found) > 1:
+            cited.add(quote.line)
+    said = [f"「{q.quote}」" for q in failed]
+    masked = _masked(draft, case, rows, known)
+    if not (failed or lost) and len(found) == 1:  # 같은 줄에 고른 날과 어긋나는 말이 있는가
+        ((day_text, (quote, _)),) = found.items()
+        undone = _covered(
+            [
+                q.source()
+                for x in reasons
+                if isinstance(x, Mapping) and x.get("why") in _DATE_UNDONE
+                if (q := _quote(x, rows, span))
+            ],
+            rows,
+        )
+        day = date.fromisoformat(day_text)
+        if other := _clashes(rows, masked, cited, day, base, known, undone):
+            said = [f"「{w}」" for w in dict.fromkeys([quote.quote, *other])]
+    elif not (failed or lost or found) and draft.kind == "order" and base:
+        # 날짜 말이 있는데 배송일을 안 냈다 — 다음날로 채우지 않는다
+        lines = range(span[0], span[1] + 1)
+        words = _clashes(rows, masked, lines, None, base, known)
+        said = [f"「{w}」" for w in dict.fromkeys(words)]
+    if said or lost or len(found) > 1:
         draft.questions.append(
             Question("delivery", "배송일이 언제인가요?", sorted(found), "언제 받으시면 될까요?")
         )
-        draft.date_flag = " · ".join(f"「{q.quote}」" for q in failed) or (
-            "배송일 근거를 원문에서 찾지 못함" if lost else ""
-        )
+        draft.date_flag = " · ".join(said) or ("배송일 근거를 원문에서 찾지 못함" if lost else "")
     elif found:
         ((day_text, (quote, literal)),) = found.items()
         draft.delivery_date = day_text
         if not literal:
-            weekday = _WEEKDAYS[date.fromisoformat(day_text).weekday()]
+            weekday = amounts.WEEKDAYS[date.fromisoformat(day_text).weekday()]
             draft.date_flag = f"「{quote.quote}」 → {_md(day_text)} {weekday}"
     elif draft.kind == "order" and base:
         draft.delivery_date = (base + timedelta(days=1)).isoformat()
@@ -1121,7 +1229,6 @@ def check(
             )
         )
     _extras(draft, case, rows, span)
-    _delivery(draft, case, rows, span, received)
     answered = items if items is not None and draft.kind != "other" else {}
     said_taken: _Taken = {}
     qty_taken: _Taken = {}
@@ -1130,6 +1237,7 @@ def check(
     reasons = [*(case.get("unused") or [])]
     if items is not None and items is not case:
         reasons += items.get("unused") or []
+    _delivery(draft, case, rows, span, received, known, reasons)
     greetings = [q.source() for x in reasons if x.get("why") == GREETING if (q := _quote(x, rows))]
     used = _covered([*_sources(draft), *greetings], rows)
     for line in draft.lines:

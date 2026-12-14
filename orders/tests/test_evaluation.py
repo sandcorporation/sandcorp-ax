@@ -46,7 +46,7 @@ def test_bundle_has_the_required_cases_and_known_codes() -> None:
     reference = json.loads(evaluation.REFERENCE.read_text(encoding="utf-8"))
     codes = {p["code"] for p in reference["products"]} | {p.code for p in evalset.more_products}
     customers = {c["code"] for c in reference["customers"]}
-    assert 60 <= len(evalset.cases) <= 100
+    assert 60 <= len(evalset.cases) <= 120
     # holdout 예문은 holdout.json 에만 있다(비어 있을 수 있다). 있으면 아래에서 꼴·코드를 함께 본다.
     assert all("holdout" not in c for c in json.loads(evaluation.CASES.read_text("utf-8"))["cases"])
     assert len(evalset.pick([])) == sum(not c.holdout for c in evalset.cases)
