@@ -527,4 +527,6 @@ html:has(.ax-toast){scroll-padding-top:5rem}
 .ax-found .sc-btn{width:100%;justify-content:flex-start}
 .ax-say{font-size:var(--text-xs);color:var(--color-muted)}
 .ax-unused ul{margin:4px 0 0;padding-left:18px;overflow-wrap:anywhere}
+.ax-grp .ax-unused{padding:var(--space-2) var(--space-3)}
+.ax-unused p{margin:0}
 .ax-line-grid{align-items:start}

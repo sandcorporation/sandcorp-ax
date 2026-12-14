@@ -36,7 +36,7 @@ def _digits(text: str) -> str:
     return "".join(c for c in text if c.isdigit())
 
 
-def _found(text: str, keys: Collection[str]) -> Iterator[tuple[int, int, str]]:
+def occurrences(text: str, keys: Collection[str]) -> Iterator[tuple[int, int, str]]:
     """`text` 에 적힌 말(띄어쓰기·대소문자 무시) — (시작, 끝, 말)."""
     flat = [(f, i) for i, c in enumerate(text) if not c.isspace() for f in c.casefold()]
     joined = "".join(f for f, _ in flat)
@@ -47,7 +47,7 @@ def _found(text: str, keys: Collection[str]) -> Iterator[tuple[int, int, str]]:
             at = joined.find(key, at + 1)
 
 
-def _mentions(rows: Sequence[str], span: tuple[int, int], e: Evidence) -> list[set[str]]:
+def mentions(rows: Sequence[str], span: tuple[int, int], e: Evidence) -> list[set[str]]:
     """건의 줄에 적힌 거래처의 이름·전화마다 그것이 가리키는 거래처."""
     out: list[set[str]] = []
     for n in range(span[0], span[1] + 1):
@@ -56,10 +56,10 @@ def _mentions(rows: Sequence[str], span: tuple[int, int], e: Evidence) -> list[s
         covered = [(at, at + len(q)) for q in aside if (at := row.find(q)) >= 0]
         names = [
             (start, end, key)
-            for start, end, key in _found(row, e.names)
+            for start, end, key in occurrences(row, e.names)
             if not (start and row[start - 1].isalpha())  # 「미래떡집」 안의 「떡집」이 아니다
         ]
-        longer = [(s, t) for s, t, _ in [*names, *_found(row, e.products)]]
+        longer = [(s, t) for s, t, _ in [*names, *occurrences(row, e.products)]]
         out += [
             set(e.names[key])
             for start, end, key in names
@@ -150,6 +150,38 @@ def _speakers(
     return out
 
 
+def _same(a: str, b: str, called: Callable[[str], set[str]]) -> bool:
+    x, y = key_of(a), key_of(b)
+    return x in y or y in x or bool(called(a) & called(b))
+
+
+def strangers(
+    rows: Sequence[str],
+    numbers: Collection[int],
+    e: Evidence,
+    taken: Collection[str],
+    people: Sequence[tuple[At, bool]],
+    called: Callable[[str], set[str]],
+) -> set[int]:
+    """`numbers` 의 줄 가운데 이미 나온 건의 것이 아닌 거래처나 보낸 사람이 적힌 줄.
+
+    `taken` 은 나온 건의 거래처, `people` 은 나온 건의 보낸 사람·말한 사람 인용과 그것을 괄호
+    자리로만 볼지."""
+    out = {
+        n for n in numbers if any(codes.isdisjoint(taken) for codes in mentions(rows, (n, n), e))
+    }
+    for anchor, bracketed in people:
+        for n, word in _same_slot(rows, (1, len(rows)), anchor, bracketed=bracketed):
+            if (
+                n in numbers
+                and key_of(word) not in e.products
+                and not called(word) & set(taken)
+                and not any(_same(word, who, called) for (_, who), _ in people)
+            ):
+                out.add(n)
+    return out
+
+
 def mixed(
     rows: Sequence[str],
     span: tuple[int, int],
@@ -161,12 +193,11 @@ def mixed(
     `called` 는 그 말이 가리키는 거래처다."""
 
     def same(a: str, b: str) -> bool:
-        x, y = key_of(a), key_of(b)
-        return x in y or y in x or bool(called(a) & called(b))
+        return _same(a, b, called)
 
-    mentions = _mentions(rows, span, e)
+    named = mentions(rows, span, e)
     speakers = _speakers(rows, span, e, same)
-    two = any(a.isdisjoint(b) for a, b in combinations(mentions, 2))
+    two = any(a.isdisjoint(b) for a, b in combinations(named, 2))
     if not two and all(same(a, b) for a, b in combinations(speakers, 2)):
         return None
-    return set().union(*mentions, *(called(w) for w in speakers))
+    return set().union(*named, *(called(w) for w in speakers))

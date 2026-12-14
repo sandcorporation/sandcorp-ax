@@ -116,6 +116,11 @@ class Missing(Exception):
 
 
 SCREEN = "screen"  # `Flow.missing` 의 칸 이름: 빈 칸이 아니라 화면에서 확인할 표시
+SEEN_MISSED = "seen-missed"  # 빠진 건일 수 있는 줄을 봤다는 폼 칸. 값은 화면이 보인 줄의 `digest`
+
+
+def digest(lines: Sequence[str]) -> str:
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest()[:16]
 
 
 class Stale(Exception):
@@ -222,6 +227,10 @@ class Flow:
 
     def loose(self, paste: Paste) -> list[str]:
         """묶음에서 어느 건에도 들지 않은 원문 줄."""
+        return []
+
+    def missed(self, paste: Paste) -> list[str]:
+        """`loose` 가운데 빠진 건일 수 있는 줄. 남아 있으면 직원이 봤다고 해야 묶음이 끝난다."""
         return []
 
     def page_context(self) -> dict[str, Any]:

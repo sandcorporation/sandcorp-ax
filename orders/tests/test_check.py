@@ -6,10 +6,12 @@ DB·AI 를 쓰지 않는다.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Any
 
 import pytest
 
+from orders import amounts
 from orders.check import (
     MANY_SPEAKERS,
     Bought,
@@ -23,6 +25,7 @@ from orders.check import (
     SaidWord,
     check,
     loose_lines,
+    missed_lines,
 )
 from orders.draft import DATE_GUESSED, draft_from_dict, draft_to_dict
 from orders.wordmap import Found, Hit
@@ -904,8 +907,8 @@ TABLE += [
         delivery=[_NOT_THERE],
     ),
     _unbacked_row(
-        "담은 것이 없는 배송일 칸은 날짜 말이 없는 것이다",
-        {"day": "2026-12-15", "asks": [], "flag": DATE_GUESSED},
+        "담은 것이 없는 배송일 칸은 읽은 것이 없는 것이다 — 글의 「내일」을 묻는다",
+        {"day": "", "asks": ["delivery"], "flag": "「내일」"},
         delivery=[{"line": None, "quote": None, "date": None}],
     ),
     Row(
@@ -947,6 +950,126 @@ TABLE += [
         ("수량 안에 단위가 들었다", {**_THREE, "unit": "개"}, "개"),
         ("단위의 인용이 「개」다", _THREE, "개"),
     )
+]
+
+
+# ── 날짜 말이 있는데 배송일이 정해지지 않는 글(#457) ──
+
+_ASKED = {"day": "", "asks": ["delivery"]}
+_TOMORROWED = {"day": "2026-12-15", "asks": [], "flag": DATE_GUESSED}
+
+
+def _dated(
+    name: str,
+    body: str,
+    want: dict[str, Any],
+    delivery: str = "",
+    day: str = "",
+    **case: Any,
+) -> Row:
+    """「찰보리 2포」 주문. `delivery`·`day` 는 AI 가 낸 배송일 인용과 푼 날."""
+    if delivery:
+        case["delivery"] = [{**at(delivery), "from": "2026-12-14", "date": day}]
+    return Row(name, order(body), want, [item("찰보리", qty=q(2, "2포"))], {**ME, **case})
+
+
+TABLE += [
+    # 배송일을 안 냈다
+    _dated("요일만 남으면 묻는다", "찰보리 2포 금요일에", {**_ASKED, "flag": "「금요일」"}),
+    _dated("다음 주는 묻는다", "찰보리 2포 다음 주에", {**_ASKED, "flag": "「다음 주」"}),
+    _dated(
+        "AI 가 비고로 낸 날짜 말도 묻는다",
+        "찰보리 2포, 금요일 도착",
+        {**_ASKED, "flag": "「금요일」"},
+        notes=[at("금요일 도착", date=None)],
+    ),
+    _dated("주문 이야기는 날짜 말이 아니다", "이번 주문은 찰보리 2포", _TOMORROWED),
+    _dated("날 수를 세는 「일」은 날짜 말이 아니다", "찰보리 2포 3일치 1/2박스", _TOMORROWED),
+    _dated(
+        "배송지 속의 글자는 날짜 말이 아니다",
+        "찰보리 2포\n월요일로 3-12",
+        _TOMORROWED,
+        party={"address": at("월요일로 3-12", 3)},
+    ),
+    Row(
+        "거래처·품목 이름 속의 글자는 날짜 말이 아니다",
+        "오늘식당\n내일우유 2포",
+        {"day": "2026-12-15", "asks": []},
+        [item("내일우유", qty=q(2, "2포"))],
+        {"customer": at("오늘식당", 1)},
+        {
+            "customers": (Customer("C9", "오늘식당"),),
+            "products": (Product("M1", "내일우유", "", "포"),),
+        },
+    ),
+    Row(
+        "대화 머리줄의 날짜는 줄마다 있어도 날짜 말이 아니다",
+        "[행복식당] [2026-12-14 (월) 09:00] 찰보리 2포\n"
+        "[행복식당] [2026-12-14 (월) 09:05] 부탁해요",
+        _TOMORROWED,
+        [item("찰보리", line=1, qty=q(2, "2포", 1))],
+        {"customer": at("행복식당", 1), "date": q("2026-12-14", "2026-12-14", 1)},
+    ),
+    # 배송일을 냈다
+    _dated(
+        "인용 안의 두 날이 어긋나면 묻는다",
+        "찰보리 2포 12월 17일 금요일",
+        {**_ASKED, "dopts": ["2026-12-17"], "flag": "「12월 17일 금요일」 · 「금요일」"},
+        "12월 17일 금요일",
+        "2026-12-17",
+    ),
+    _dated(
+        "둘 중 하나만 인용해 오면 묻는다",
+        "찰보리 2포 내일이나 금요일",
+        {**_ASKED, "dopts": ["2026-12-15"], "flag": "「내일」 · 「금요일」"},
+        "내일",
+        "2026-12-15",
+    ),
+    _dated(
+        "요일과 다른 날을 골라 오면 묻는다",
+        "찰보리 2포 금요일",
+        _ASKED,
+        "금요일",
+        "2026-12-17",
+    ),
+    _dated("다음 주만 적힌 날은 묻는다", "찰보리 2포 다음 주에", _ASKED, "다음 주", "2026-12-23"),
+    _dated(
+        "다음 주의 요일은 채운다",
+        "찰보리 2포 다음 주 금요일",
+        {"day": "2026-12-25", "asks": []},
+        "다음 주 금요일",
+        "2026-12-25",
+    ),
+    _dated(
+        "같은 날을 두 가지로 적으면 채운다",
+        "찰보리 2포 금요일(18일)",
+        {"day": "2026-12-18", "asks": []},
+        "금요일(18일)",
+        "2026-12-18",
+    ),
+    _dated(
+        "인용 밖에 같은 날을 또 적으면 채운다",
+        "찰보리 2포 18일 (금) 도착",
+        {"day": "2026-12-18", "asks": []},
+        "18일",
+        "2026-12-18",
+    ),
+    _dated(
+        "정정한 날짜 말은 견주지 않는다",
+        "찰보리 2포 내일 아니 금요일",
+        {"day": "2026-12-18", "asks": []},
+        "금요일",
+        "2026-12-18",
+        unused=[at("내일 아니", why="정정됨")],
+    ),
+    _dated(
+        "인사로 붙은 까닭은 빼 주지 않는다",
+        "찰보리 2포 내일, 주말 잘 보내세요",
+        _ASKED,
+        "내일",
+        "2026-12-15",
+        unused=[at("주말 잘 보내세요", why="인사")],
+    ),
 ]
 
 
@@ -1007,6 +1130,49 @@ def test_lines_outside_every_case_and_cancel_of_reading_other() -> None:
     )
     assert draft.lines == []
     assert [(u.line, u.text) for u in loose_lines(text, [draft])] == [(3, "늘 감사합니다")]
+
+
+_FIRST = "[김지어] [오전 9:00] 찰보리 2포"  # 이 줄만 건이 된다
+_PAST = {**ME, "sender": at("김지어", 1)}
+
+
+@pytest.mark.parametrize(
+    ("rest", "want"),
+    [
+        # 빠진 건일 수 있다
+        ("[박사장] [오전 9:10] 흑미 1박스", [2]),  # 다른 보낸 사람 표시
+        ("바다분식은 흑미 1박스", [2]),  # 다른 거래처의 이름
+        ("흑미 1박스 010-0000-1002", [2]),  # 전화
+        ("바다집 흑미 1박스", [2]),  # 별명
+        ("[박사장] [오전 9:10] 바다분식이에요 취소요\n수고하세요", [2]),
+        # 아니다
+        ("늘 수고하세요", []),
+        ("[김지어] [오전 9:05] 고마워요", []),  # 같은 보낸 사람
+        ("[행복식당] [오전 9:05] 고마워요", []),  # 같은 거래처의 다른 표시
+        ("연락은 010-0000-1001 로 주세요", []),
+        ("김지어 드림", []),
+    ],
+)
+def test_missed_lines(rest: str, want: list[int]) -> None:
+    text = f"{_FIRST}\n{rest}"
+    known = Known(customers=CUSTOMERS, products=PRODUCTS, nicknames=(("바다집", "C2"),))
+    case = {"first": 1, "last": 1, "kind": "order", **_PAST}
+    draft = check(text, case, {"lines": [item("찰보리", line=1)]}, known, RECEIVED)
+    assert [
+        u.line for u in missed_lines(text, [draft_from_dict(draft_to_dict(draft))], known)
+    ] == want
+
+
+def test_another_shop_written_as_the_address() -> None:
+    known = Known(customers=CUSTOMERS, products=PRODUCTS)
+    case = {"first": 1, "last": 2, "kind": "order", **ME, "party": {"address": at("바다분식 앞")}}
+    text = "행복식당\n찰보리 2포 바다분식 앞"
+    draft = check(text, case, {"lines": [item("찰보리")]}, known, RECEIVED)
+    assert missed_lines(text, [draft], known) == []
+    # 배송지로 읽힌 가게가 따로 낸 주문은 나온 건의 거래처가 아니다
+    more = f"{text}\n바다분식은 흑미 1박스"
+    draft = check(more, case, {"lines": [item("찰보리")]}, known, RECEIVED)
+    assert [u.line for u in missed_lines(more, [draft], known)] == [3]
 
 
 def test_old_and_new_drafts_open() -> None:
@@ -1158,3 +1324,32 @@ def test_nickname_of_another_customer_holds_the_case() -> None:
     draft = check("행복식당 찰보리 2포\n바닷가 백미 1포", case, {"lines": []}, known, RECEIVED)
     assert draft.customer.reason == MANY_SPEAKERS
     assert draft.customer.candidates == ["C1", "C2"]
+
+
+# (글, 잡은 말과 12/18(금)에 맞는가) — 12/14(월)에 받은 글이다
+_WORDS: list[tuple[str, list[tuple[str, bool]]]] = [
+    ("금요일 (금) 목욜", [("금요일", True), ("(금)", True), ("목욜", False)]),
+    (
+        "오늘 내일 내일모레 글피",
+        [("오늘", False), ("내일", False), ("내일모레", False), ("글피", False)],
+    ),
+    ("4일 뒤에, 사흘 후", [("4일 뒤", True), ("사흘 후", False)]),
+    (
+        "다음 주 담달 주말 이번 주말",
+        [("다음 주", False), ("담달", False), ("주말", False), ("이번 주말", False)],
+    ),
+    ("12월에 보냄", [("12월", False)]),
+    ("12월 18일, 12월 17일, 12월", [("12월 18일", True), ("12월 17일", False), ("12월", True)]),
+    (
+        "12/18 12.17 2026-12-18 ２０일",
+        [("12/18", True), ("12.17", False), ("2026-12-18", True), ("２０일", False)],
+    ),
+    ("1/2박스 1.5L 010-0000-1218 3-12번지 2개월", []),
+    ("입금일 우리 식당일 보낼게 낼게요 상담 주세요 다음 주문 일회용 2일분 10일 동안", []),
+]
+
+
+@pytest.mark.parametrize("text, want", _WORDS, ids=[w[0] for w in _WORDS])
+def test_day_words(text: str, want: list[tuple[str, bool]]) -> None:
+    found = amounts.day_words(text, date(2026, 12, 18), date(2026, 12, 14), ("박스",))
+    assert [(text[s:e], ok) for s, e, ok in found] == want

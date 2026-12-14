@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import unicodedata
 from collections.abc import Collection, Iterator
+from datetime import date, timedelta
 from itertools import pairwise
 
 from orders.draft import Number, key_of
@@ -207,3 +208,203 @@ def written_day(quote: str) -> tuple[int | None, int | None]:
             if text[e1:s2].strip() in ("/", "-", "."):
                 month, day = a, b
     return month, day
+
+
+# ── 날짜 말 ──────────────────────────────────────────────────────────────────────────────
+# 날을 가리키는 닫힌 달력 말이 어디 있고 고른 날과 맞는지만 본다. 묻게 할 때만 쓰고 여기서 날을
+# 만들지 않는다. 문장의 꼴은 읽지 않는다.
+
+WEEKDAYS = "월화수목금토일"
+# 기준 날에서 세는 말: (말, 며칠 뒤, 낱말 첫머리에서만 — 「입금일」「우리 식당일」「보낼」이 아니다)
+_FROM_BASE = (
+    ("내일모레", 2, False),
+    ("낼모레", 2, True),
+    ("그글피", 4, False),
+    ("오늘", 0, False),
+    ("금일", 0, True),
+    ("당일", 0, True),
+    ("내일", 1, False),
+    ("명일", 1, True),
+    ("익일", 1, True),
+    ("낼", 1, True),
+    ("모레", 2, False),
+    ("글피", 3, False),
+)
+_COUNTED_DAYS = {"이틀": 2, "사흘": 3, "나흘": 4, "일주일": 7}  # 「뒤」「후」가 붙어야 날이다
+_LATER = ("뒤", "후")
+_SPANS = ("주", "말", "달", "월")  # 이렇게 끝나는 말은 하루가 아니라 여러 날이다
+# (말, 몇 주·달 뒤, 낱말 첫머리에서만)
+_WEEKS = (("다다음", 2, False), ("다음", 1, False), ("이번", 0, False), ("담", 1, True))
+# 「N일」 뒤에 붙으면 날이 아니다 — 「3일치」「2일분」「일회용」「일반」
+_NOT_A_DAY = ("치", "분", "간", "회", "반", "째", "당", "용")
+# 「12/15」 꼴 뒤에 오면 날이 아니다 — 「1/2 박스」「3-12번지」
+_AFTER_NUMBER = ("개", "번", "호", "동", "cm", "mm", "m", *MEASURE_NAMES, *MEASURE_NAMES.values())
+
+
+def day_words(
+    text: str, day: date | None, base: date | None, units: Collection[str] = ()
+) -> list[tuple[int, int, bool]]:
+    """`text` 에서 날을 가리키는 말마다 (시작, 끝, `day` 와 맞는가). `base` 는 「내일」을 세는 날,
+    `units` 는 수 뒤에 오면 날이 아니라 수량인 말.
+
+    「다음 주」「12월」은 하루를 정하지 않는다 — 하루를 가리키는 말이 함께 없으면 맞지 않는다."""
+    # 자리가 밀리지 않게 한 글자씩 편다
+    flat = "".join(n if len(n := unicodedata.normalize("NFKC", c)) == 1 else c for c in text)
+    found = [*_named_days(flat, day, base), *_numbered_days(flat, day, base, units)]
+    spans = [flat[start:end].endswith(_SPANS) for start, end, _ in found]
+    pointed = not all(spans)
+    return sorted(
+        (start, end, agrees and (pointed or not span))
+        for (start, end, agrees), span in zip(found, spans, strict=True)
+    )
+
+
+def _starts_word(text: str, i: int) -> bool:
+    return not (i and text[i - 1].isalpha())
+
+
+def _after(day: date | None, base: date | None, days: int) -> bool:
+    return day is not None and base is not None and day == base + timedelta(days=days)
+
+
+def _named_days(text: str, day: date | None, base: date | None) -> Iterator[tuple[int, int, bool]]:
+    """요일, 「내일」처럼 세는 말, 「다음 주」「담달」「주말」."""
+    i = 0
+    while i < len(text):
+        end, agrees = _named_day(text, i, day, base)
+        if end:
+            yield i, end, agrees
+        i = end or i + 1
+
+
+def _named_day(text: str, i: int, day: date | None, base: date | None) -> tuple[int, bool]:
+    """`i` 에서 시작하는 날짜 말의 (끝, 맞는가). 없으면 (0, False)."""
+    head = text[i]
+    if head in WEEKDAYS:
+        for tail in ("요일", "욜"):
+            if text.startswith(tail, i + 1):
+                return i + 1 + len(tail), day is not None and day.weekday() == WEEKDAYS.index(head)
+    if head == "(" and text[i + 2 : i + 3] == ")" and (inner := text[i + 1]) in WEEKDAYS:
+        return i + 3, day is not None and day.weekday() == WEEKDAYS.index(inner)
+    for word, ahead, first in _FROM_BASE:
+        if not text.startswith(word, i) or (first and not _starts_word(text, i)):
+            continue
+        if word == "낼" and text.startswith("게", i + 1):  # 「낼게요」
+            continue
+        return i + len(word), _after(day, base, ahead)
+    for word, ahead in _COUNTED_DAYS.items():
+        if text.startswith(word, i):
+            rest = text[i + len(word) :].lstrip(" ")
+            if rest.startswith(_LATER):
+                return len(text) - len(rest) + 1, _after(day, base, ahead)
+    return _named_span(text, i, day, base)
+
+
+def _named_span(text: str, i: int, day: date | None, base: date | None) -> tuple[int, bool]:
+    """「다음 주」「이번 달」「주말」 — 그 주·달 안의 날이면 맞는다."""
+    weekend = day is not None and day.weekday() >= 5
+    for word, ahead, first in _WEEKS:
+        if not text.startswith(word, i) or (first and not _starts_word(text, i)):
+            continue
+        at = i + len(word)
+        if not first and text.startswith(" ", at):
+            at += 1
+        unit, tail = text[at : at + 1], text[at + 1 : at + 2]
+        if unit == "주" and tail not in ("문", "소", "세"):  # 「이번 주문」「다음 주소」「주세요」
+            weeks = (
+                day is not None
+                and base is not None
+                and (day - timedelta(days=day.weekday())) - (base - timedelta(days=base.weekday()))
+                == timedelta(weeks=ahead)
+            )
+            if tail == "말":
+                return at + 2, weeks and weekend
+            return at + 1, weeks
+        if unit == "달" and tail != "라":  # 「다음 달라」
+            months = (
+                day is not None
+                and base is not None
+                and (day.year - base.year) * 12 + day.month - base.month == ahead
+            )
+            return at + 1, months
+    if text.startswith("주말", i):
+        return i + 2, weekend
+    return 0, False
+
+
+def _numbered_days(
+    text: str, day: date | None, base: date | None, units: Collection[str]
+) -> Iterator[tuple[int, int, bool]]:
+    """숫자로 적힌 날: 「12월 18일」「18일」「12월」「12/18」「2026-12-18」「3일 뒤」."""
+    counted = tuple(u for u in (*units, *_AFTER_NUMBER) if u)
+    chains: list[list[tuple[int, int]]] = []  # 「/」「-」「.」로 이어진 숫자
+    for start, end in _digit_runs(text):
+        if chains:
+            last = chains[-1]
+            between = text[last[-1][1] : start]
+            year = last[0][1] - last[0][0] == 4  # 「2026. 12. 18」
+            if (between.strip() if year else between) in ("/", "-", "."):
+                last.append((start, end))
+                continue
+        chains.append([(start, end)])
+    month: tuple[int, int, int] | None = None  # 「N월」의 (시작, 끝, 달)
+    for chain in chains:
+        start, end = chain[0][0], chain[-1][1]
+        values = [int(text[s:e]) for s, e in chain]
+        opened, month = month, None
+        if len(chain) > 1:
+            year = chain[0][1] - chain[0][0] == 4
+            if len(chain) != (3 if year else 2):  # 전화번호
+                continue
+            m, d = values[-2:]
+            if not (1 <= m <= 12 and 1 <= d <= 31):
+                continue
+            rest = text[end:].lstrip(" ")
+            sep = text[chain[0][1] : chain[1][0]]
+            if not year and (
+                rest.startswith(counted)
+                or (sep == "." and rest[:1].isascii() and rest[:1].isalpha())
+            ):
+                continue
+            agrees = day is not None and (day.month, day.day) == (m, d)
+            yield start, end, agrees and (not year or (day is not None and day.year == values[0]))
+            continue
+        value = values[0]
+        rest = text[end:].lstrip(" ")
+        at = len(text) - len(rest)
+        joined = opened and not text[opened[1] : start].strip() and not rest.startswith(counted)
+        if opened and joined:  # 「12월 18」「12월 18일」
+            stop = at + 1 if rest.startswith("일") else end
+            yield opened[0], stop, day is not None and (day.month, day.day) == (opened[2], value)
+            continue
+        if opened:
+            yield opened[0], opened[1], day is not None and day.month == opened[2]
+        if rest.startswith("월") and 1 <= value <= 12:
+            month = (start, at + 1, value)
+        elif rest.startswith(("일", "주")):
+            after = text[at + 1 :]
+            later = after.lstrip(" ")
+            if later.startswith(_LATER):  # 「3일 뒤」「2주 후」
+                days = value * (7 if rest.startswith("주") else 1)
+                stop = len(text) - len(later) + 1
+                yield start, stop, days <= 366 and _after(day, base, days)
+            elif (
+                rest.startswith("일")
+                and 1 <= value <= 31
+                and not after.startswith(_NOT_A_DAY)
+                and not later.startswith("동안")
+            ):
+                yield start, at + 1, day is not None and day.day == value
+    if month:
+        yield month[0], month[1], day is not None and day.month == month[2]
+
+
+def _digit_runs(text: str) -> Iterator[tuple[int, int]]:
+    i = 0
+    while i < len(text):
+        end = i
+        while end < len(text) and text[end] in "0123456789":
+            end += 1
+        if end > i:
+            yield i, end
+        i = max(end, i + 1)

@@ -88,7 +88,8 @@ def test_picking_a_customer_reads_again_and_keeps_what_staff_changed(
     assert _codes(_fresh(a, m)) == [("F01", 10), ("F02", 2), ("F04", 3)]
     assert "data-reread" in _page(a, m)
 
-    _send(a, m, action="add_line", **{"qty-0": "15", "drop-1": "1"})
+    day = "2026-12-15"  # 「내일」을 AI 가 배송일로 안 냈다 — 직원이 넣은 날도 남는다
+    _send(a, m, action="add_line", delivery_date=day, **{"qty-0": "15", "drop-1": "1"})
     _send(a, m, action="reread", customer="C001", **{"code-2": "P01", "qty-2": "5"})
     picked = _fresh(a, m)
     assert (picked.customer_code, picked.reading) == ("C001", Message.Reading.ITEMS)
@@ -100,7 +101,7 @@ def test_picking_a_customer_reads_again_and_keeps_what_staff_changed(
     done = _fresh(a, m)
     assert (done.reading, done.reading_why) == (Message.Reading.DONE, "")
     assert _codes(done) == [("F01", 15), ("F03", 3), ("P01", 5)]
-    assert done.draft["delivery_date"] == picked.draft["delivery_date"] != ""
+    assert done.draft["delivery_date"] == picked.draft["delivery_date"] == day
     assert len(fake.requests) == 3
 
     for customer, third in (("C007", "F04"), ("C001", "F03")):  # 되돌아가면 끝난 답을 다시 쓴다
