@@ -33,7 +33,7 @@ CASE = "orders.read_case"
 ITEMS = "orders.read_items"
 ONCE = "orders.read_once"
 # 프롬프트 판은 첫 실행 때 DB 에 저장되고 테넌트가 함께 쓴다 — 고치면 새 키를 쓴다.
-PROMPT_KEYS = {call: f"{call}.v3" for call in (CASE, ITEMS, ONCE)}
+PROMPT_KEYS = {call: f"{call}.v4" for call in (CASE, ITEMS, ONCE)}
 
 MAX_CHARS = 8000
 MAX_TOKENS = 8192
@@ -167,6 +167,7 @@ _CASE_FIELDS: dict[str, JSON] = {
     "date": _quoted({"value": _STR}, ["value"]),
     "time": _quoted({"value": _STR}, ["value"]),
     "kind": {"type": "string", "enum": ["order", "change", "cancel", "inquiry", "other"]},
+    "speakers": _array(_quoted(optional=False)),
     "customer": _quoted({"code": _STR_OR_NULL}),
     "party": _object({"name": _quoted(), "phone": _quoted(), "address": _quoted()}, optional=True),
     "delivery": _array(_quoted({"from": _STR, "date": _STR}, ["date"], optional=False)),
@@ -249,7 +250,7 @@ def _misfit(
 
 
 # 값을 만들지 않는 참고 칸 — 어긋난 것은 버린다(쓰이지 않은 원문은 코드가 셈한다).
-_ADVISORY = frozenset({"unused", "question", "qty_question"})
+_ADVISORY = frozenset({"unused", "speakers", "question", "qty_question"})
 # 빠뜨려도 뜻이 같은 필수 칸.
 _EMPTY: dict[str, JSON] = {"code": None, "matches": []}
 
@@ -309,7 +310,10 @@ _COMMON = (
 )
 _CASE_RULES = (
     "건은 한 거래처의 주문·변경·취소·문의 하나다. 글을 건으로 나누고 건마다 첫 줄(first)과 끝 "
-    "줄(last)을 준다.\n"
+    "줄(last)을 준다. 보낸 사람이나 거래처가 다르면 다른 건이다. 배송지로 적힌 곳은 거래처가 "
+    "아니다.\n"
+    "- speakers: 이 건의 줄에서 말한 사람마다 하나. quote 는 대화 머리줄의 이름이나 줄 머리에 "
+    "적은 주문한 사람·가게 이름만 담는다. 그런 이름이 없으면 빈 목록.\n"
     "- sender·date·time: 대화 머리줄의 보낸 사람, 받은 날(YYYY-MM-DD), 시각(HH:MM). 없으면 null.\n"
     "- kind: 이 글이 오기 전에 이미 들어간 주문을 건드리는 말인지로 가른다. order(물건을 보내 "
     "달라는 말. 이미 들어간 주문에 더 시키는 것도 order. 이 글에서 시킨 것을 같은 글에서 고치거나 "

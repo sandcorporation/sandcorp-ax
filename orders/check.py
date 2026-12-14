@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import TYPE_CHECKING, Any, get_args
 
-from orders import amounts
+from orders import amounts, speakers
 from orders.draft import (
     DATE_GUESSED,
     GREETING,
@@ -39,6 +39,7 @@ if TYPE_CHECKING:
 
 DATE_REACH = 60  # 배송일은 받은 날부터 이 날 수 안
 QTY_LIMIT = 1_000_000_000  # 저장 칸(12자리, 소수 3)에 담기는 수량
+MANY_SPEAKERS = "말한 사람이나 거래처가 둘 이상"
 _WEEKDAYS = "월화수목금토일"
 
 
@@ -120,6 +121,7 @@ class Known:
     words: Mapping[str, Found] = field(default_factory=dict)  # 적힌 말(key_of) → 찾은 품목
     unit_words: Mapping[tuple[str, str], Found] = field(default_factory=dict)  # (말 단위, 코드)
     customer_words: Mapping[str, Found] = field(default_factory=dict)  # 부른 말 → 거래처
+    nicknames: tuple[tuple[str, str], ...] = ()  # 거래처를 부르는 말 모두: (key_of, 코드)
     sender_codes: tuple[str, ...] = ()  # 같은 보낸 사람의 확인한 건이 간 거래처
     skip: frozenset[str] = frozenset()  # 「AI가 하지 않는 일」: customer · item · qty
 
@@ -251,18 +253,18 @@ def _convert(qty: Number, said: str, p: Product, known: Known) -> _Amount:
 
 
 def _open_unit(said: str, candidates: Collection[str], known: Known) -> str:
-    """품목을 못 정한 줄에 적힌 단위를 단가표 단위로 볼 수 없는가.
+    """품목을 못 정한 줄에 적힌 단위를 단가표 단위로 볼 수 있는가. 볼 수 있으면 "".
 
-    후보(없으면 전 품목) 가운데 그 단위로 파는 것이 없거나, 후보의 단위가 갈리는데 그 말이 낱개를
-    세는 말(묶음의 낱개, 규격 속의 「500개」)이기도 하면 볼 수 없다. 볼 수 있으면 "", 후보에서
-    묶음 낱개로만 쓰면 "piece"(그 수는 단가표 단위의 수가 아니다), 그 밖에는 "unit"(수는 남는다)."""
+    후보(없으면 전 품목) 가운데 그 단위로 파는 것이 없으면 "unknown" — 환산을 몰라 그 수가 단가표
+    단위로 몇인지 알 수 없다(「한 가마니」, 낱개 「40병」). 파는 것이 있지만 후보의 단위가 갈리고
+    그 말이 낱개를 세는 말(묶음의 낱개, 규격 속의 「500개」)이기도 하면 "unit"(수는 남는다)."""
     key = _unit_key(said)
     pool = [p for p in known.products if p.code in candidates] or known.products
     units = {_unit_key(p.unit) for p in pool}
     if not key or units == {key}:
         return ""
     if key not in units:
-        return "piece" if any(_unit_key(p.pack_piece) == key for p in pool) else "unit"
+        return "unknown"
     counts = any(
         _unit_key(p.pack_piece) == key or key in {_unit_key(u) for _, u in amounts.measures(p.spec)}
         for p in known.products
@@ -300,14 +302,66 @@ def _phone(value: str) -> str:
     return "".join(c for c in value if c.isdigit())
 
 
+def _mixed(
+    rows: Sequence[str],
+    span: tuple[int, int],
+    case: Mapping[str, Any],
+    items: Mapping[str, Any] | None,
+    known: Known,
+) -> set[str] | None:
+    """건 하나에 말한 사람이나 거래처가 둘 이상인가(`speakers.mixed`)."""
+    names: dict[str, set[str]] = {}
+    phones: dict[str, set[str]] = {}
+    for c in known.customers:
+        for word in (c.name, c.name.split("(")[0], c.contact):
+            if len(key := key_of(word)) > 1:
+                names.setdefault(key, set()).add(c.code)
+        if len(number := _phone(c.phone)) >= speakers.PHONE_DIGITS:
+            phones.setdefault(number, set()).add(c.code)
+    master = {c.code for c in known.customers}
+    for key, code in known.nicknames:
+        if len(key) > 1 and code in master:
+            names.setdefault(key, set()).add(code)
+
+    def cited(data: object, within: tuple[int, int] | None = span) -> speakers.At | None:
+        quote = _quote(data, rows, within)
+        return (quote.line, quote.quote) if quote else None
+
+    def cites(found: Sequence[object]) -> list[speakers.At]:
+        return [at for data in found if (at := cited(data))]
+
+    answer = items if items is not None else case
+    lines = answer.get("lines")
+    goods = None
+    if lines is not None:
+        goods = cites([row.get("said") for row in lines])
+    party = case.get("party") or {}
+    evidence = speakers.Evidence(
+        names,
+        phones,
+        [key for p in known.products if (key := key_of(p.name))],
+        cites([party.get("address"), *(case.get("notes") or []), *(case.get("handoffs") or [])]),
+        cited(case.get("sender"), None),
+        cited(case.get("customer")),
+        cites(case.get("speakers") or []),
+        goods,
+    )
+    return speakers.mixed(rows, span, evidence, lambda word: _called(word, known))
+
+
 def customer_of(
-    text: str, case: Mapping[str, Any], known: Known, received: Received
+    text: str,
+    case: Mapping[str, Any],
+    known: Known,
+    received: Received,
+    items: Mapping[str, Any] | None = None,
 ) -> tuple[CustomerPick, str]:
     """(거래처, 표시). 품목 읽기 앞에서 그 거래처의 맥락을 고를 때도 쓴다."""
     rows = lines_of(text)
     span = span_of(case, rows)
+    mixed = _mixed(rows, span, case, items, known)
     if "customer" in known.skip:
-        return CustomerPick(None), ""
+        return CustomerPick(None, reason="" if mixed is None else MANY_SPEAKERS), ""
     said = _quote(case.get("customer"), rows, span)
     party = case.get("party") or {}
     name = _quote(party.get("name"), rows, span)
@@ -333,6 +387,8 @@ def customer_of(
         options = list(dict.fromkeys([*(c for c in master if c in pool), *guessed]))
         return CustomerPick(None, options, why), ""
 
+    if mixed is not None:
+        return ask(mixed.union(*signals), MANY_SPEAKERS)
     if signals:
         common = set.intersection(*signals)
         pool = common or set.union(*signals)
@@ -359,6 +415,7 @@ class _Pick:
     options: list[str] = field(default_factory=list)
     reason: str = ""
     sources: list[Source] = field(default_factory=list)
+    literal: bool = False  # 적힌 말이 거래처의 말·품목 이름 그대로이고 겨룰 것이 없다
 
 
 def _past_mark(day: str) -> str:
@@ -429,7 +486,13 @@ def _pick(said: str, spec: str, row: Mapping[str, Any], known: Known) -> _Pick:
                 return ask([code, *plausible_bought], "AI가 이은 말이 지난 주문과 다름")
             return _Pick(code, MARK_AI, sources=source)
         usual = hit and ({*names, *plausible_bought} - {code})
-        return _Pick(code, MARK_USUAL if usual else "", sources=source)
+        name = key_of(products[code].name)
+        literal = (
+            layer != "common"
+            and not {*others, *(h.code for h in common)} - {code}
+            and sum(key_of(p.name) == name for p in known.products) == 1
+        )
+        return _Pick(code, MARK_USUAL if usual else "", sources=source, literal=literal)
 
     # 2. 지난 주문
     if len(plausible_bought) > 1:
@@ -583,7 +646,8 @@ def _item_line(
 
     basis = {"word": {w.id for w in known.context.words}, "past": _past_rows(known)}
     for name, there in basis.items():
-        if (cited := row.get(name)) and cited not in there and pick.code:
+        # AI 가 없는 줄을 근거로 댔다. 글의 말만으로 정해지는 품목이면 그 근거만 버린다
+        if (cited := row.get(name)) and cited not in there and pick.code and not pick.literal:
             _unpick(line, "지난 주문·단어지도에 없는 근거")
             break
         if cited in there:
@@ -745,8 +809,8 @@ def _quantity(
     if p is None:  # 품목을 모르면 적힌 그대로. 단위가 품목에 달렸으면 정하지 않는다
         said_unit = unit_said or next((_unit_after(a, units) for _, a in written if a), "")
         open_unit = _open_unit(said_unit, line.item_cands, known)
-        if open_unit == "piece":
-            ask(f"「{said_unit}」는 낱개 단위 — 품목을 정해야 바꿀 수 있음")
+        if open_unit == "unknown":
+            ask(f"「{said_unit}」를 바꾸는 법을 모름 — 품목을 정해야 함")
         elif open_unit:
             line.qty, line.unit_flag = value, f"「{said_unit}」 단위를 확인"
             line.questions.append(Question("qty", line.unit_flag, [], "어느 단위로 필요하세요?"))
@@ -760,11 +824,12 @@ def _quantity(
             ask(line.unit_flag)
             return
     amount = _convert(value, unit_said, p, known)
-    if amount.issue:
-        line.qty, line.unit, line.unit_flag = value, None, amount.issue
+    if amount.issue:  # 환산을 모르는 수를 남기면 단위만 골라 그 수로 확인된다
+        line.unit, line.unit_flag = None, amount.issue
         line.questions.append(
             Question("qty", amount.issue, [], f"{p.unit}(으)로 몇 {p.unit} 필요하세요?")
         )
+        ask(amount.issue)
         return
     line.qty, line.unit = amount.qty, amount.unit
     line.conversion = " · ".join(filter(None, [line.conversion, amount.conversion]))
@@ -1046,7 +1111,7 @@ def check(
         source=received.source,
     )
     _header(draft, case, rows, received)
-    draft.customer, mark = customer_of(text, case, known, received)
+    draft.customer, mark = customer_of(text, case, known, received, items)
     if mark:
         draft.marks["customer"] = mark
     if not draft.customer.code and draft.kind != "other":
@@ -1068,6 +1133,8 @@ def check(
     greetings = [q.source() for x in reasons if x.get("why") == GREETING if (q := _quote(x, rows))]
     used = _covered([*_sources(draft), *greetings], rows)
     for line in draft.lines:
+        if draft.customer.reason == MANY_SPEAKERS:  # 누구의 품목인지 직원이 정한다
+            _unpick(line, MANY_SPEAKERS)
         if line.code and _said_again(line, rows, span, used):
             _unpick(line, "뒤에서 같은 품목을 다시 말함")
     draft.ref_past = any(line.evidence.get("as_before") for line in draft.lines)

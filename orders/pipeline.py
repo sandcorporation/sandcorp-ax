@@ -25,6 +25,7 @@ from orders.check import (
 from orders.context import (
     LedgerRow,
     customer_candidates,
+    customer_nicknames,
     customer_words,
     find_customers,
     past_context,
@@ -118,6 +119,7 @@ def known_for(
         sources.customers,
         sources.products,
         customer_words=find_customers(case),
+        nicknames=customer_nicknames(),
         sender_codes=tuple(sender_codes),
         skip=skip,
     )

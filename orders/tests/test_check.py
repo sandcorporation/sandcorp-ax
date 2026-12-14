@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from orders.check import (
+    MANY_SPEAKERS,
     Bought,
     Context,
     Customer,
@@ -287,15 +288,43 @@ TABLE = [
     ),
     one(
         "그 거래처의 단어지도에 없는 줄을 근거로 대면 묻는다",
-        "찰보리 2포",
-        item("찰보리", word="w-999"),
+        "보리 2포",
+        item("보리", "P01", word="w-999"),
         {"code": None, "cands": ["P01"], "lask": ["code"]},
+        words={"보리": found(common=(hits("P01"),))},
     ),
     one(
         "그 거래처의 지난 주문에 없는 줄을 근거로 대면 묻는다",
+        "보리 2포",
+        item("보리", "P05", past="row-999"),
+        {"code": None, "lask": ["code"]},
+        context=bought("P05"),
+    ),
+    one(
+        "적힌 말이 품목 이름 그대로면 없는 근거는 버리고 채운다",
+        "찰보리 2포",
+        item("찰보리", word="w-999", past="row-999"),
+        {"code": "P01", "lask": [], "past": ""},
+    ),
+    one(
+        "적힌 말이 그 거래처의 말이면 없는 근거는 버리고 채운다",
+        "보리쌀 2포",
+        item("보리쌀", "P01", past="row-999"),
+        {"code": "P01", "lask": []},
+        words={"보리쌀": found(own=(hits("P01"),))},
+    ),
+    one(
+        "이름이 같고 규격만 다른 품목이 있으면 없는 근거는 규격이 적혀도 묻는다",
+        "찹쌀 20kg 2포",
+        item("찹쌀", "P03", spec=at("20kg"), past="row-999"),
+        {"code": None, "lask": ["code"]},
+    ),
+    one(
+        "다른 거래처가 다른 품목으로 쓰는 말이면 없는 근거는 묻는다",
         "찰보리 2포",
         item("찰보리", past="row-999"),
         {"code": None, "lask": ["code"]},
+        words={"찰보리": found(others=("W01",))},
     ),
     one(
         "있는 근거는 남는다",
@@ -369,7 +398,7 @@ TABLE = [
         "모르는 단위는 묻는다",
         "찰보리 2말",
         item("찰보리", qty=q(2, "2말"), unit=q("말", "말")),
-        {"qty": 2, "unit": None, "lask": ["qty"]},
+        {"qty": None, "unit": None, "lask": ["qty"]},
     ),
     one(
         "적힌 단위를 AI 가 빠뜨리면 묻는다",
@@ -394,13 +423,13 @@ TABLE = [
         "AI 가 단위를 안 줬는데 모르는 단위 말이 남으면 적힌 단위로 보고 묻는다(판)",
         "찰보리 3판",
         item("찰보리", qty=q(3, "3판")),
-        {"qty": 3, "unit": None, "lask": ["qty"]},
+        {"qty": None, "unit": None, "lask": ["qty"]},
     ),
     one(
         "AI 가 단위를 안 줬는데 모르는 단위 말이 남으면 적힌 단위로 보고 묻는다(개)",
         "찰보리 3개",
         item("찰보리", qty=q(3, "3개")),
-        {"qty": 3, "unit": None, "lask": ["qty"]},
+        {"qty": None, "unit": None, "lask": ["qty"]},
     ),
     one(
         "단위가 아예 없으면 단가표 단위로 채우고 표시한다",
@@ -719,10 +748,28 @@ TABLE += [
         {"products": _COUNTED},
     ),
     one(
-        "후보의 단가표 단위에 없는 단위는 묻고 수량은 남긴다",
+        "후보의 단가표 단위에 없는 단위는 수량도 비우고 묻는다",
         "콩 3개",
         item("콩", "W01", "W02", qty=q(3, "3개"), unit=q("개", "개")),
-        {"code": None, "qty": 3, "unit": None, "lask": ["code", "qty"]},
+        {"code": None, "qty": None, "unit": None, "lask": ["code", "qty"]},
+    ),
+    one(
+        "환산을 모르는 단위는 수량도 비우고 묻는다",
+        "찰보리 한 가마니",
+        item("찰보리", "P01", qty=q(1, "한 가마니"), unit=q("가마니", "가마니")),
+        {"code": "P01", "qty": None, "unit": None, "lask": ["qty"]},
+    ),
+    one(
+        "묶음으로 나누어떨어지지 않는 낱개는 수량도 비우고 묻는다",
+        "흑미 3봉",
+        item("흑미", "P04", qty=q(3, "3봉"), unit=q("봉", "봉")),
+        {"code": "P04", "qty": None, "unit": None, "lask": ["qty"]},
+    ),
+    one(
+        "나누어떨어지는 낱개는 바꿔 채운다",
+        "흑미 20봉",
+        item("흑미", "P04", qty=q(20, "20봉"), unit=q("봉", "봉")),
+        {"code": "P04", "qty": 2, "unit": "박스", "lask": []},
     ),
     one(
         "후보의 단위가 갈려도 낱개를 세지 않는 단위는 채운다",
@@ -973,3 +1020,141 @@ def test_old_and_new_drafts_open() -> None:
     )
     new = run(TABLE[0])
     assert draft_from_dict(draft_to_dict(new)) == new
+
+
+# ── 한 건에 말한 사람·거래처가 둘(#453) ──
+
+_GARAM = {"line": 1, "quote": "가람"}
+
+
+def merged(name: str, text: str, *said: tuple[str, int], **case: Any) -> Any:
+    """AI 가 여러 사람의 주문을 한 건으로 낸 답."""
+    codes = {"찰보리": "P01", "보리쌀": "P01", "백미": "P05"}
+    items = [item(word, codes[word], line=line) for word, line in said]
+    return pytest.param(text, case, items, id=name)
+
+
+@pytest.mark.parametrize(
+    ("text", "case", "items"),
+    [
+        merged(
+            "줄마다 다른 거래처 이름 — AI 는 첫 거래처만",
+            "행복식당 찰보리 2포\n바다분식 백미 1포",
+            ("찰보리", 1),
+            ("백미", 2),
+            customer=at("행복식당", 1),
+        ),
+        merged(
+            "담당자 이름과 다른 상호",
+            "김지어: 찰보리 2포\n바다분식: 백미 1포",
+            ("찰보리", 1),
+            ("백미", 2),
+        ),
+        merged(
+            "번호가 둘",
+            "010-0000-1001 찰보리 2포\n010-0000-1002 백미 1포",
+            ("찰보리", 1),
+            ("백미", 2),
+        ),
+        merged(
+            "기준 자료에 없는 이름 — AI 는 보낸 사람 하나만",
+            "[가람] 찰보리 2포\n[누리] 백미 1포",
+            ("찰보리", 1),
+            ("백미", 2),
+            sender={**_GARAM, "value": "가람"},
+        ),
+        merged(
+            "시각이 붙은 머리줄 — AI 는 보낸 사람 하나만",
+            "9:12 가람 : 찰보리 2포\n9:15 누리 : 백미 1포",
+            ("찰보리", 1),
+            ("백미", 2),
+            sender={**_GARAM, "value": "가람"},
+        ),
+        merged(
+            "괄호에 든 거래처 인용 하나만",
+            "<가람> 찰보리 2포\n<누리> 백미 1포",
+            ("찰보리", 1),
+            ("백미", 2),
+            customer=_GARAM,
+        ),
+        merged(
+            "AI 가 말한 사람을 하나만",
+            "가람> 찰보리 2포\n누리> 백미 1포",
+            ("찰보리", 1),
+            ("백미", 2),
+            speakers=[_GARAM],
+        ),
+        merged(
+            "AI 가 말한 사람을 둘",
+            "가람이에요 찰보리 2포\n누리예요 백미 1포",
+            ("찰보리", 1),
+            ("백미", 2),
+            speakers=[_GARAM, at("누리", 2)],
+        ),
+    ],
+)
+def test_two_speakers_in_one_case_ask_customer_and_every_item(
+    text: str, case: dict[str, Any], items: list[Any]
+) -> None:
+    draft = run(Row("", text, {}, items, case))
+    assert (draft.customer.code, draft.customer.reason) == (None, MANY_SPEAKERS)
+    assert "customer" in [x.name for x in draft.questions]
+    assert [(x.code, x.item_cands) for x in draft.lines] == [(None, [i["code"]]) for i in items]
+    assert all("code" in [a.name for a in x.questions] for x in draft.lines)
+
+
+@pytest.mark.parametrize(
+    ("text", "case", "items"),
+    [
+        merged(
+            "한 사람이 여러 줄",
+            "[가람] 안녕하세요\n[가람] 찰보리 2포\n[가람] 백미 1포",
+            ("찰보리", 2),
+            ("백미", 3),
+            sender={**_GARAM, "value": "가람"},
+            speakers=[_GARAM],
+        ),
+        merged(
+            "한 거래처의 여러 줄 — 담당자 이름과 상호를 함께",
+            "행복식당 김지어입니다\n찰보리 2포\n백미 1포\n행복식당으로 010-0000-1001",
+            ("찰보리", 2),
+            ("백미", 3),
+            customer=at("행복식당", 1),
+        ),
+        merged(
+            "배송지의 다른 상호",
+            "행복식당\n찰보리 2포\n바다분식 앞으로 보내 주세요",
+            ("찰보리", 2),
+            customer=at("행복식당", 1),
+            party={"address": at("바다분식 앞", 3)},
+        ),
+        merged(
+            "가게의 대답",
+            "[가람] 찰보리 2포\n[누리] 네 알겠습니다",
+            ("찰보리", 1),
+            sender={**_GARAM, "value": "가람"},
+            speakers=[_GARAM, at("누리", 2)],
+        ),
+        merged(
+            "품목: 수량 꼴의 목록",
+            "가람: 주문이요\n찰보리: 2포\n백미: 1포",
+            ("찰보리", 2),
+            ("백미", 3),
+            sender={**_GARAM, "value": "가람"},
+        ),
+    ],
+)
+def test_one_speaker_in_one_case_is_not_held(
+    text: str, case: dict[str, Any], items: list[Any]
+) -> None:
+    draft = run(Row("", text, {}, items, case))
+    assert draft.customer.reason != MANY_SPEAKERS
+    assert [x.code for x in draft.lines] == [i["code"] for i in items]
+
+
+def test_nickname_of_another_customer_holds_the_case() -> None:
+    known = Known(customers=CUSTOMERS, products=PRODUCTS, nicknames=(("바닷가", "C2"),))
+    case = {"first": 1, "last": 2, "kind": "order", **ME}
+    draft = check("행복식당 찰보리 2포\n바닷가 백미 1포", case, {"lines": []}, known, RECEIVED)
+    assert draft.customer.reason == MANY_SPEAKERS
+    assert draft.customer.candidates == ["C1", "C2"]

@@ -1,7 +1,7 @@
 """`manage.py eval_reading <slug> <모형> [예문…]` — 평가 묶음을 실제 AI 로 읽혀 칸마다 판정한다.
 
-예문은 id · `open`(기본, 보류하지 않은 것) · `holdout`(보류한 4분의 1) · `all`. 표준 입력에
-`{"common": …, "case": …, "items": …}` 를 주면 그 규칙 글로 바꿔 읽는다. 시연 테넌트에
+예문은 id · `open`(기본, `cases.json`) · `holdout`(`holdout.json`, 비면 멈춘다) · `all`.
+표준 입력에 `{"common": …, "case": …, "items": …}` 를 주면 그 규칙 글로 바꿔 읽는다. 시연 테넌트에
 `load_reference <slug> orders/evals/reference.json` 을 먼저 한 번 돌린다.
 """
 

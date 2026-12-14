@@ -17,7 +17,7 @@ from sandcorp_kit.ai.models import AiRun
 from sandcorp_kit.core.principal import Principal
 
 from orders import pipeline, reading
-from orders.check import Customer, Product, Received, loose_lines
+from orders.check import MANY_SPEAKERS, Customer, Product, Received, loose_lines
 from orders.context import master
 from orders.draft import MARK_AI, MARK_PAST, MARK_SENDER, MARK_USUAL, Draft, Line, key_of
 from orders.models import Word
@@ -25,6 +25,7 @@ from orders.models import Word
 DATA = Path(__file__).parent / "evals"
 REFERENCE = DATA / "reference.json"
 CASES = DATA / "cases.json"
+HOLDOUT = DATA / "holdout.json"  # 프롬프트·대조를 고칠 때 열지 않는 예문
 
 MODELS = ("claude-haiku-5-5", "claude-sonnet-5-5")
 COST_CAP = Decimal(2)  # USD, 실행 하나
@@ -72,7 +73,7 @@ class EvalSet:
     more_products: tuple[Product, ...]
 
     def pick(self, names: Sequence[str]) -> list[Case]:
-        """`all` · `holdout`(보류한 4분의 1) · `open`(나머지) · 예문 id. 비면 `open`."""
+        """`all` · `holdout`(`holdout.json`) · `open`(`cases.json`) · 예문 id. 비면 `open`."""
         by_id = {c.id: c for c in self.cases}
         groups = {
             "all": self.cases,
@@ -83,7 +84,10 @@ class EvalSet:
         for name in names or ["open"]:
             if name not in groups and name not in by_id:
                 raise ValueError(f"예문 없음: {name}")
-            chosen |= {c.id: c for c in groups.get(name) or (by_id[name],)}
+            found = groups[name] if name in groups else (by_id[name],)
+            if not found:
+                raise ValueError(f"{name} 에 예문이 없다")
+            chosen |= {c.id: c for c in found}
         return list(chosen.values())
 
 
@@ -94,18 +98,20 @@ def load() -> EvalSet:
         for n, order in enumerate(data["orders"], 1)
         for i, (code, qty, unit) in enumerate(order["lines"], 1)
     ]
+    held = json.loads(HOLDOUT.read_text(encoding="utf-8"))["cases"]
     cases = tuple(
         Case(
             c["id"],
             c["text"],
             tuple(c["expect"]),
-            c.get("holdout", False),
+            holdout,
             c.get("sender", ""),
             tuple(c.get("history", ())),
             c.get("more", False),
             tuple(c.get("tags", ())),
         )
-        for c in data["cases"]
+        for found, holdout in ((data["cases"], False), (held, True))
+        for c in found
     )
     more = tuple(Product(**p) for p in data["more_products"])
     return EvalSet(data["received"]["date"], cases, tuple(rows), more)
@@ -347,8 +353,14 @@ def judge(
     """예문 하나의 초안을 기대 값과 견준다. 건은 차례로 맞춘다. `answers` 는 초안과 짝인
     (건 읽기의 건, 품목 답)이고, 있으면 틀린 칸에 그 칸의 AI 답을 붙인다."""
     expect = case.expect
-    score.put("건", case.id, len(expect), len(drafts))
+    # 여러 사람이 섞였다고 막은 건은 모자란 건·줄을 직원이 보고 나눈다 — 말없이 틀림이 아니다.
+    blocked = [d for d in drafts if d.customer.reason == MANY_SPEAKERS]
+    if blocked and len(drafts) < len(expect):
+        score.ask("건", case.id, len(expect), MANY_SPEAKERS, None)
+    else:
+        score.put("건", case.id, len(expect), len(drafts))
     loose = [u.text for u in loose_lines(case.text, drafts)]
+    loose += [line.raw for d in blocked for line in d.lines]
     for n, expected in enumerate(expect):
         where = f"[{case.id}] 건{n + 1}"
         draft = drafts[n] if n < len(drafts) else None
