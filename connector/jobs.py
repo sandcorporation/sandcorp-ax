@@ -213,7 +213,7 @@ def close(job_id: str, by_hand: bool = False) -> bool:
     return bool(MACHINE.transition(Job.objects, job_id, "close", **fields))
 
 
-@periodic("connector.look_unknown", cron="*/10 * * * *", scope="global", missed="skip")
+@periodic("connector.look_unknown", cron="*/10 * * * *", scope="global", missed="skip", retries=1)
 def look_unknown(run: JobContext) -> dict[str, int]:
     """알 수 없는 답장을 10분마다 서비스에 묻는다(`connector.replies.look_unknown`, 빌 때까지)."""
     from connector import replies  # replies 가 intake·mailgate 를 끌어온다 — 작업 등록만 먼저
