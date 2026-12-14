@@ -197,7 +197,9 @@ def test_a_stranger_change_without_the_earlier_quantity_is_still_asked() -> None
     d = draft(STRANGER, STRANGER_CASE, white(1, (10, "10박스", 2)))
     [line] = d.lines
     assert (line.qty, line.qty_reason) == (None, CHANGED)
-    assert [a.options for a in line.questions if a.name == "qty"] == [["10박스"]]
+    [question] = [a for a in line.questions if a.name == "qty"]
+    assert question.options == []
+    assert "「[박민수] [오후 2:10] 푸른마트입니다 하얀거 5박스 주문할게요」" in question.text
 
 
 def test_the_item_read_keeps_the_only_named_store() -> None:
@@ -282,8 +284,8 @@ ADDED_CASE = {
     ("line", "options"),
     [
         (white(2, (3, "3박스", 2), before_qty=q(5, "5박스", 1)), ["5박스", "3박스"]),
-        (white(1, (3, "3박스", 2)), ["3박스"]),
-        (white(2, (3, "3박스", 2)), ["3박스"]),
+        (white(1, (3, "3박스", 2)), []),
+        (white(2, (3, "3박스", 2)), []),
     ],
     ids=["앞 수량을 냄", "품목은 앞 줄", "뒤 줄만 냄"],
 )
@@ -448,3 +450,67 @@ def test_the_unnamed_second_order_asks_the_store() -> None:
     assert d.customer.code is None
     assert "customer" in [x.name for x in d.questions]
     assert got(d) == [("P05", 2)]
+
+
+# ── 앞 수량(before_qty)이 없는 답 ──
+
+
+def quantity_question(d: Draft, code: str = "W01") -> tuple[str, list[str], str]:
+    [line] = [x for x in d.lines if x.code == code]
+    [question] = [a for a in line.questions if a.name == "qty"]
+    return question.text, question.options, question.reply
+
+
+def test_the_earlier_line_is_shown_when_no_earlier_quantity_is_given() -> None:
+    d = draft(ADDED, ADDED_CASE, white(2, (3, "3박스", 2)))
+    assert quantity_question(d) == (
+        "「[푸른마트 박사장] 하얀거 5박스」 → 푸른마트 이실장 3박스. 수량이 몇인가요?",
+        [],
+        "몇 개 필요하세요?",
+    )
+
+
+@pytest.mark.parametrize(
+    ("case", "items"),
+    [
+        ({}, {"unused": [at("5박스", 1, why="정정됨")]}),
+        ({"unused": [at("하얀거 5박스", 1, why="모름")]}, {}),
+        ({"notes": [at("5박스", 1)]}, {}),
+    ],
+    ids=["품목 읽기의 unused", "건 읽기의 unused", "비고"],
+)
+def test_an_earlier_quantity_anywhere_in_the_answer_is_offered(
+    case: dict[str, Any], items: dict[str, Any]
+) -> None:
+    d = draft(ADDED, {**ADDED_CASE, **case}, white(2, (3, "3박스", 2)), **items)
+    assert quantity_question(d) == (
+        "푸른마트 박사장 5박스 → 푸른마트 이실장 3박스. 어느 수량인가요?",
+        ["5박스", "3박스"],
+        "5박스, 3박스 가운데 어느 수량인가요?",
+    )
+
+
+@pytest.mark.parametrize(
+    ("first", "quote"),
+    [
+        ("하얀거 주세요, 설탕 2포", "2포"),
+        ("하얀거 말고 설탕 2포", "설탕 2포"),
+        ("하얀거 5박스 아니 6박스", "6박스"),
+        ("2포 하얀거 주세요", "2포"),
+    ],
+    ids=["쉼표 뒤", "다른 품목", "다른 수 뒤", "품목 앞의 수"],
+)
+def test_a_quantity_not_right_after_the_item_is_not_offered(first: str, quote: str) -> None:
+    text = f"[푸른마트 박사장] {first}\n[푸른마트 이실장] 하얀거 3박스 보내주세요"
+    d = draft(text, ADDED_CASE, white(2, (3, "3박스", 2)), unused=[at(quote, 1, why="모름")])
+    assert quantity_question(d)[1] == []
+
+
+def test_a_stranger_change_offers_the_earlier_quantity_from_the_answer() -> None:
+    d = draft(
+        STRANGER,
+        STRANGER_CASE,
+        white(1, (10, "10박스", 2)),
+        unused=[at("5박스", 1, why="정정됨")],
+    )
+    assert quantity_question(d)[1] == ["5박스", "10박스"]

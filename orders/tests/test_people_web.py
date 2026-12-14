@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 import pytest
 from sandcorp_kit.ai.providers import FakeProvider
 from sandcorp_kit.core.context import with_tenant
@@ -88,3 +90,38 @@ def test_picking_the_earlier_quantity_teaches_no_unit(two_tenants: tuple[Seat, S
     assert a.client.post(a.url(f"m/{m.pk}/"), form(_fresh(a, m), a, **chosen)).status_code == 303
     with with_tenant(a.tenant):
         assert not Word.objects.filter(kind=Word.Kind.UNIT, key="가마니").exists()
+
+
+def test_a_question_without_picks_takes_the_typed_quantity(
+    two_tenants: tuple[Seat, Seat],
+) -> None:
+    """앞 수량을 모르면 고를 값 없이 앞사람의 줄을 보이고, 직원이 적은 수로 확인한다."""
+    a, _ = two_tenants
+    _load(a)
+    case = _case(
+        1,
+        2,
+        customer=_quote(1, "선우길", code="C007"),
+        sender=_quote(1, "선우길 박사장"),
+        speakers=[_quote(1, "선우길 박사장"), _quote(2, "선우길 이실장")],
+    )
+    line = {
+        "said": _quote(2, "석회"),
+        "code": "F04",
+        "matches": ["F04"],
+        "qty": _quote(2, "3포", value=3),
+    }
+    fake = FakeProvider().script(_answer({"cases": [case]}), _answer({"lines": [line]}))
+    m = _post(a, fake, "[선우길 박사장] 석회 5포\n[선우길 이실장] 석회 3포 보내주세요")
+    _work(fake)
+    _work(fake)
+    page = _page(a, _fresh(a, m))
+    assert "「[선우길 박사장] 석회 5포」 → 선우길 이실장 3포. 수량이 몇인가요?" in page
+    assert f'data-fill="{m.pk}-qty-0"' not in page
+    url = a.url(f"m/{m.pk}/")
+    day = {"delivery_date": "2026-12-15"}
+    assert a.client.post(url, form(_fresh(a, m), a, **day)).status_code == 400
+    typed = {"qty-0": "8", "unit-0": "포", **day}
+    assert a.client.post(url, form(_fresh(a, m), a, **typed)).status_code == 303
+    [order] = lines_of(a)
+    assert (order.code, order.qty) == ("F04", Decimal(8))

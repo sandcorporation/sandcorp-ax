@@ -1382,6 +1382,63 @@ def _attached(
     return near is not None and all(near <= g for g in others)
 
 
+def _cited(data: object) -> Iterator[Mapping[str, Any]]:
+    """AI 답의 모든 칸에 든 인용."""
+    if isinstance(data, Mapping):
+        if "quote" in data:
+            yield data
+        data = list(data.values())
+    if isinstance(data, list):
+        for value in data:
+            yield from _cited(value)
+
+
+def _earlier_qty(
+    rows: Sequence[str],
+    span: tuple[int, int],
+    said: _Quote,
+    mentioned: Collection[int],
+    answer: object,
+    others: Sequence[_Quote],
+    goods: Collection[str],
+    units: Collection[str],
+    unit_said: str,
+) -> tuple[Number, str] | None:
+    """AI 가 `before_qty` 밖의 칸에 낸, 앞사람이 그 품목에 말한 수량 (수, 단위). 하나가 아니면 None.
+
+    본문에서 수를 찾지 않는다 — 답의 인용만 본다. 그 품목 말 바로 뒤(사이에 다른 수·품목·쉼표가
+    없는 자리)의 것만 그 품목의 수량이다. `others` 는 다른 품목 줄의 인용, `goods` 는 품목 말."""
+    units = {*units, unit_said} - {""}
+    own = key_of(said.quote)
+    found: set[tuple[Number, str]] = set()
+    for data in _cited(answer):
+        quote = _quote(data, rows, span)
+        if (
+            quote is None
+            or quote.line not in mentioned
+            or not quote.whole_number(rows)
+            or any(_overlaps(rows, quote, other) for other in others)
+            or len(numbers := amounts.numbers_in(quote.quote, units)) != 1
+        ):
+            continue
+        value, tail = numbers[0]
+        row = rows[quote.line - 1]
+        for _, start in _Quote(quote.line, said.quote).spans(rows):
+            for _, end in quote.spans(rows):
+                between = row[start:end]
+                if (
+                    end <= start
+                    or "," in between
+                    or [n for n, _ in amounts.numbers_in(between, units)] != [value]
+                    or any(key not in own for _, _, key in speakers.occurrences(between, goods))
+                ):
+                    continue
+                unit = _unit_after(tail, units) or _unit_after(row[end:].lstrip(), units)
+                if unit or not unit_said:
+                    found.add((value, unit))
+    return found.pop() if len(found) == 1 else None
+
+
 CHANGED_BY_OTHER = "가게를 밝히지 않은 다른 사람이 수량을 고침"
 SAID_BY_TWO = "두 사람이 수량을 따로 말함"
 
@@ -1399,7 +1456,7 @@ def _other_people(
 
     AI 가 낸 값의 인용이 놓인 줄을 누가 말했는지만 본다 — 본문에서 수량을 뽑지 않는다.
     마지막 수량을 말한 사람이 거래처를 밝히지 않았으면 묻는다. 밝혔으면 앞사람도 밝힌 사람이고
-    고치는 말이 없을 때만 묻는다."""
+    고치는 말이 없을 때만 묻는다. 앞 수량을 모르면 고를 값 없이 앞사람의 줄을 보인다."""
     if (
         items is None
         or draft.kind not in ("order", "change")
@@ -1419,6 +1476,9 @@ def _other_people(
     lines = list(zip(draft.lines, items.get("lines") or [], strict=True))
     goods = [_quote(row.get("said"), rows, span) for _, row in lines]
     cited = {q.line for q in goods if q}
+    names = {key_of(p.name) for p in known.products} | set(known.words)
+    names |= {key_of(q.quote) for q in goods if q}
+    names.discard("")
     # 줄마다 품목과 수량의 인용 — 고치는 말이 어느 줄의 것인지 가른다
     values_of = [
         [_Quote(s.line, s.quote) for s in _values(line) if s.line and s.quote] for line, _ in lines
@@ -1471,14 +1531,15 @@ def _other_people(
             if told(who) and (not told(earlier) or corrected):
                 continue
             reason = SAID_BY_TWO if told(who) else CHANGED_BY_OTHER
-            text = f"{earlier} {was} → {who} {now}. 어느 수량인가요?"
-            options = [was, now]
+            first = earlier
         else:
             # 앞 수량이 없으면 품목을 부른 사람과 수량을 말한 사람을 본다
-            named = {first}
-            for n in range(span[0], span[1] + 1):
-                if n not in cited and any(_Quote(n, said.quote).spans(rows)):
-                    named.add(speakers.speaker_at(marks, n))
+            again = [
+                n
+                for n in range(span[0], span[1] + 1)
+                if n not in cited and any(_Quote(n, said.quote).spans(rows))
+            ]
+            named = [first, *(speakers.speaker_at(marks, n) for n in again)]
             twice = [x for x in named if told(x) and other(x, who)]
             if told(who) and twice and not corrected:
                 reason, first = SAID_BY_TWO, twice[0]
@@ -1486,16 +1547,30 @@ def _other_people(
                 reason = CHANGED_BY_OTHER
             else:
                 continue
-            text = f"{first} 「{said.quote}」 → {who} {now}. 수량이 몇인가요?"
-            options = [now]
+            mentioned = [
+                n for n in sorted({said.line, *again}) if speakers.speaker_at(marks, n) == first
+            ]
+            others = [q for i, found in enumerate(mine) if i != at for q in found]
+            others += [q for i, q in enumerate(before) if q and i != at]
+            elsewhere = _earlier_qty(
+                rows, span, said, mentioned, [case, items], others, names, units, unit
+            )
+            was = _shown(elsewhere[0], elsewhere[1] or unit, p, known) if elsewhere else ""
+            if was == now:
+                was = ""
+        if was:
+            text = f"{first} {was} → {who} {now}. 어느 수량인가요?"
+            options = [was, now]
+            reply = f"{was}, {now} 가운데 어느 수량인가요?"
+        else:
+            shown = " ".join(f"「{rows[n - 1].strip()}」" for n in mentioned)
+            name = "" if first is None or first in shown else f"{first} "
+            text = f"{name}{shown} → {who} {now}. 수량이 몇인가요?"
+            options, reply = [], "몇 개 필요하세요?"
         # 어느 쪽 수인지 모른다 — 남기면 직원이 고른 수와 견줘 틀린 단위를 배운다
         line.qty_raw = None
-        # 두 사람이 밝힌 줄은 이미 묻고 있으면 그대로 둔다
-        if reason == SAID_BY_TWO and line.qty is None:
-            continue
         line.qty, line.qty_reason = None, reason
         line.marks.pop("qty", None)
-        reply = f"{', '.join(options)} 가운데 어느 수량인가요?" if was else "몇 개 필요하세요?"
         line.questions = [
             *(q for q in line.questions if q.name != "qty"),
             Question("qty", text, options, reply),

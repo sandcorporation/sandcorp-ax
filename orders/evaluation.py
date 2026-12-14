@@ -80,6 +80,7 @@ class Case:
     history: tuple[str, ...] = ()  # 같은 보낸 사람의 확인한 건이 간 거래처
     more: bool = False  # 품목을 더해 후보가 잘리게 한다
     tags: tuple[str, ...] = ()
+    also: tuple[tuple[Mapping[str, Any], ...], ...] = ()  # 함께 맞는 기대 값
 
 
 @dataclass(frozen=True)
@@ -126,6 +127,7 @@ def load() -> EvalSet:
             tuple(c.get("history", ())),
             c.get("more", False),
             tuple(c.get("tags", ())),
+            tuple(tuple(x) for x in c.get("also", ())),
         )
         for found, holdout in ((data["cases"], False), (held, True))
         for c in found
@@ -370,8 +372,8 @@ def judge(
 ) -> None:
     """예문 하나의 초안을 기대 값과 견준다. 건은 차례로 맞춘다. `answers` 는 초안과 짝인
     (건 읽기의 건, 품목 답)이고, 있으면 틀린 칸에 그 칸의 AI 답을 붙인다. `known` 은 앱이 빠진 건을
-    볼 때 쓰는 거래처·품목이다."""
-    expect = case.expect
+    볼 때 쓰는 거래처·품목이다. 초안 수가 `also` 의 건 수와 같으면 그 기대 값과 견준다."""
+    expect = next((x for x in case.also if len(x) == len(drafts)), case.expect)
     # 여러 사람이 섞였다고 막은 건은 모자란 건·줄을 직원이 보고 나눈다 — 말없이 틀림이 아니다.
     blocked = [d for d in drafts if d.customer.reason == MANY_SPEAKERS]
     # 빠진 건일 수 있다고 묶음을 세운 글(#458)의 모자란 건도 그렇다.
