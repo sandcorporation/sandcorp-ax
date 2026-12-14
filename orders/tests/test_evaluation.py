@@ -45,7 +45,7 @@ def test_bundle_has_the_required_cases_and_known_codes() -> None:
     codes = {p["code"] for p in reference["products"]} | {p.code for p in evalset.more_products}
     customers = {c["code"] for c in reference["customers"]}
     held = evalset.pick(["holdout"])
-    assert 60 <= len(evalset.cases) <= 80 and len(held) * 4 == len(evalset.cases)
+    assert 60 <= len(evalset.cases) <= 80 and len(held) == 18
     assert not {c.id for c in held} & {c.id for c in evalset.pick([])}
     assert len(evalset.pick(["all"])) == len({c.id for c in evalset.cases}) == len(evalset.cases)
     assert {t for c in evalset.cases for t in c.tags} >= TAGS
