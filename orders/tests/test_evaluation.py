@@ -6,6 +6,7 @@ import io
 import json
 from collections.abc import Iterator
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -19,6 +20,7 @@ from sandcorp_kit.core.context import with_tenant
 from accounts.testing import Seat
 from intake.models import Paste
 from orders import evaluation, reading
+from orders.check import MANY_SPEAKERS
 from orders.draft import MARK_PAST, MARK_SENDER, CustomerPick, Draft, Line, Unused
 from orders.models import Word
 
@@ -44,9 +46,10 @@ def test_bundle_has_the_required_cases_and_known_codes() -> None:
     reference = json.loads(evaluation.REFERENCE.read_text(encoding="utf-8"))
     codes = {p["code"] for p in reference["products"]} | {p.code for p in evalset.more_products}
     customers = {c["code"] for c in reference["customers"]}
-    held = evalset.pick(["holdout"])
-    assert 60 <= len(evalset.cases) <= 80 and len(held) == 18
-    assert not {c.id for c in held} & {c.id for c in evalset.pick([])}
+    assert 60 <= len(evalset.cases) <= 100
+    # holdout 예문은 holdout.json 에만 있다(비어 있을 수 있다). 있으면 아래에서 꼴·코드를 함께 본다.
+    assert all("holdout" not in c for c in json.loads(evaluation.CASES.read_text("utf-8"))["cases"])
+    assert len(evalset.pick([])) == sum(not c.holdout for c in evalset.cases)
     assert len(evalset.pick(["all"])) == len({c.id for c in evalset.cases}) == len(evalset.cases)
     assert {t for c in evalset.cases for t in c.tags} >= TAGS
     for case in evalset.cases:
@@ -166,6 +169,48 @@ def test_asked_cells_show_why_and_what_the_ai_answered() -> None:
 # ── 명령 ─────────────────────────────────────────────────────────────────────────────────
 
 
+def test_holdout_is_read_from_its_own_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    held = tmp_path / "holdout.json"
+    case = {"id": "held-1", "text": "글", "expect": [{"kind": "other"}]}
+    for found, expected in (([], None), ([case], ["held-1"])):
+        held.write_text(json.dumps({"cases": found}), encoding="utf-8")
+        monkeypatch.setattr(evaluation, "HOLDOUT", held)
+        evalset = evaluation.load()
+        assert "held-1" not in {c.id for c in evalset.pick([])}
+        if expected is None:
+            with pytest.raises(ValueError, match="holdout 에 예문이 없다"):
+                evalset.pick(["holdout"])
+        else:
+            assert [c.id for c in evalset.pick(["holdout"])] == expected
+
+
+def test_judge_counts_a_held_merged_case_as_asked() -> None:
+    """건 수가 모자라도 섞였다고 막은 건은 물음, 막지 않았으면 말없이 틀림이다."""
+    lines = [["쌀", "P01", 2, "포"]], [["설탕", "P05", 1, "포"]]
+    case = evaluation.Case(
+        "x",
+        "쌀 2포\n설탕 1포",
+        tuple(
+            {"kind": "order", "customer": c, "delivery": "2026-12-15", "lines": found}
+            for c, found in zip(("C01", "C02"), lines, strict=True)
+        ),
+    )
+    for reason, silent in ((MANY_SPEAKERS, 0), ("", 1)):
+        draft = Draft(
+            original=case.text,
+            customer=CustomerPick(None if reason else "C01", reason=reason),
+            date="2026-12-14",
+            delivery_date="2026-12-15",
+            lines=[Line(raw="쌀", code=None), Line(raw="설탕", code=None)][: 2 if reason else 1],
+        )
+        score = evaluation.Score()
+        evaluation.judge(score, case, [draft])
+        assert (score.silent["건"] + score.silent["품목"], score.asked["건"]) == (
+            silent,
+            int(bool(reason)),
+        )
+
+
 def _answer(data: object) -> LlmResponse:
     return LlmResponse(
         text=json.dumps(data, ensure_ascii=False),
@@ -218,12 +263,19 @@ def _run(slug: str, fake: FakeProvider, *cases: str, rules: str = "") -> str:
     return out.getvalue()
 
 
-def test_command_stops_before_calling(two_tenants: tuple[Seat, Seat]) -> None:
+def test_command_stops_before_calling(
+    two_tenants: tuple[Seat, Seat], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     plain, demo = two_tenants
     fake = FakeProvider()
     with pytest.raises(CommandError, match="시연 테넌트가 아니다"):
         _run(plain.tenant.slug, fake)
     slug = _demo(demo)
+    held = tmp_path / "holdout.json"
+    held.write_text('{"cases": []}', encoding="utf-8")
+    monkeypatch.setattr(evaluation, "HOLDOUT", held)
+    with pytest.raises(CommandError, match="holdout 에 예문이 없다"):
+        _run(slug, fake, "holdout")
     with pytest.raises(CommandError, match="거래처 · 품목 · 단어지도"):
         _run(slug, fake)
     call_command("load_reference", slug, str(evaluation.REFERENCE))

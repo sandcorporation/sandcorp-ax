@@ -25,6 +25,7 @@ AX 서비스(업무 AI 전환, 멀티테넌트). Django + PostgreSQL + `sandcorp
 - PR 검사 잡은 `timeout-minutes: 10`(멈춘 잡만 끊는 안전선). matrix·샤드·xdist 로 맞추지 않는다.
 - 새 시험은 test-speed-budget 스킬 「시험 짜는 법」을 따른다: 단위는 DB·네트워크·sleep 없이, DB 는 꼭 필요한 시험만, e2e 는 핵심 흐름만.
 - 예문마다 시험을 더하지 않는다. 새로 틀린 글은 평가 묶음(`orders/evals/`)이나 단어지도에 넣는다.
+- 프롬프트나 대조를 고칠 때 holdout.json 을 열지 않는다.
 
 ## CI·배포
 

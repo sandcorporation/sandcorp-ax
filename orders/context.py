@@ -177,6 +177,12 @@ def customer_candidates(text: str, customers: Sequence[Customer]) -> Candidates:
 # ── 대조 앞에서 찾아 둘 것 ────────────────────────────────────────────────────────────────
 
 
+def customer_nicknames() -> tuple[tuple[str, str], ...]:
+    """거래처를 부르는 말 모두 — (key_of 한 말, 거래처 코드). 건에 거래처가 둘인지 볼 때 쓴다."""
+    rows = Word.objects.filter(kind=Word.Kind.CUSTOMER, deleted=False)
+    return tuple(rows.values_list("key", "code"))
+
+
 def find_customers(case: Mapping[str, Any]) -> dict[str, wordmap.Found]:
     """건 답의 거래처 말·주문처 이름·보낸 사람 → 단어지도의 거래처."""
     party = case.get("party") or {}
