@@ -17,9 +17,11 @@
 {% if opened.proposal == r.id and opened.act == "discard" and r.open and not r.writing %}<form method="post" autocomplete="off" action="{{ request.path }}" role="alertdialog" aria-labelledby="ask-{{ r.id }}" class="sc-alert sc-alert--error ax-ask">
 {% csrf_token %}<input type="hidden" name="proposal" value="{{ r.id }}">
 <p id="ask-{{ r.id }}" class="sc-alert-title">버리면 묶인 주문 {{ r.orders|length }}건도 버립니다. 되돌릴 수 없습니다.</p>
+{% if opened.error %}<p class="sc-field-error" role="alert">{{ opened.error }}</p>{% endif %}
+{% if missed %}{% include "intake/_missed.html" with missed_refused=opened.error %}{% endif %}
 <div class="ax-ask-acts">
 <button type="submit" name="action" value="discard" class="sc-btn sc-btn--danger sc-btn--sm" aria-label="{{ r.name }} 버리기">버리기</button>
-<a class="sc-btn sc-btn--secondary sc-btn--sm" href="?back={{ r.discard_spot }}" data-esc data-focus>그대로 두기</a>
+<a class="sc-btn sc-btn--secondary sc-btn--sm" href="?back={{ r.discard_spot }}" data-esc{% if not opened.error %} data-focus{% endif %}>그대로 두기</a>
 </div>
 </form>
 {% elif opened.proposal == r.id and opened.form and r.open %}<form method="post" autocomplete="off" action="{{ request.path }}" class="ax-ask" aria-label="{{ r.name }} {{ opened.form.label }}">

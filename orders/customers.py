@@ -10,12 +10,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 
 from django.contrib.auth.base_user import AbstractBaseUser
 from django.db import connection, transaction
 from django.db.models import QuerySet
+from django.http import QueryDict
 from django.utils import timezone
 from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import current_tenant
@@ -329,17 +330,33 @@ def discard(
     by: AbstractBaseUser,
     scopes: Collection[str],
     keep: Callable[[], None] = nothing,
+    post: QueryDict | None = None,
 ) -> Rejected | None:
-    """버리기(되돌릴 수 없음): 묶인 주문도 버린다. 아직 장부에 안 쓴 확인 줄은 지운다."""
+    """버리기(되돌릴 수 없음): 묶인 주문도 버린다. 아직 장부에 안 쓴 확인 줄은 지운다.
+    이 버리기로 끝나는 묶음에 빠진 건일 수 있는 줄이 남았으면 `post` 에 봤다는 값이 있어야 하고,
+    없으면 `flows.Missing` 으로 아무것도 버리지 않는다(#460)."""
     proposal, result = proposals.apply(proposal_id, Event.DISCARD, by=by, scopes=scopes)
     if isinstance(result, Rejected):
         return result
     keep()
-    for message in linked(proposal):
+    messages = linked(proposal)
+    intake_services.check_missed(_still_open(messages), post)
+    for message in messages:
         waited, _ = _held(message).delete()
         if message.state in Message.OPEN or waited:
             intake_services.drop(message.pk, by)
     return None
+
+
+def _still_open(messages: Sequence[Message]) -> list[Message]:
+    return [m for m in messages if m.state in Message.OPEN]
+
+
+def missed_by_discard(proposal: CustomerProposal) -> list[str]:
+    """이 제안을 버리면 끝나는 묶음의 빠진 건일 수 있는 줄 — 버리기 화면이 보인다(#460)."""
+    ids = ProposalMessage.objects.filter(proposal=proposal).values("message_id")
+    found = Message.objects.select_related("paste").filter(pk__in=ids)
+    return intake_services.missed_at_end(_still_open(list(found)))
 
 
 def has_helper() -> bool:
@@ -377,7 +394,7 @@ class Form:
 
     def _wrong(self) -> list[str]:
         """오류가 있는 칸, 화면 차례대로."""
-        order = ("candidate", "other", "same_code", *FIELDS)
+        order = ("candidate", "other", "same_code", *FIELDS, flows.SEEN_MISSED)
         return [name for name in order if name in self.errors]
 
 

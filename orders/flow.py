@@ -77,7 +77,7 @@ def edits(post: QueryDict) -> services.Edits:
     count = min(int(post.get("lines", "0") or 0), MAX_LINES)
     # 폼의 i 번째 줄이 저장한 초안의 몇 번째 줄인가 — 막힌 화면은 뺀 줄 없이 다시 그려 어긋난다
     at = [int(v) if (v := str(post.get(f"at-{i}", ""))).isdecimal() else i for i in range(count)]
-    # 막힌 화면은 뺀 줄을 그리지 않고 저장한 줄 번호만 `gone` 으로 보낸다
+    # 배포 전에 그린 막힌 화면은 뺀 줄 없이 저장한 줄 번호만 `gone` 으로 보낸다
     gone = {int(v) for v in post.getlist("gone") if v.isdecimal()}
     gone |= {at[i] for i in range(count) if post.get(f"drop-{i}")}
     return services.Edits(
@@ -89,6 +89,7 @@ def edits(post: QueryDict) -> services.Edits:
                 qty=_number(str(post.get(f"qty-{i}", ""))),
                 unit=str(post.get(f"unit-{i}", "")).strip() or None,
                 at=at[i],
+                auto=str(post.get(f"auto-{i}", "")).strip(),
             )
             for i in range(count)
             if not post.get(f"drop-{i}")
@@ -125,6 +126,30 @@ def card_edits(message: Message, post: QueryDict) -> services.Edits:
         return change
     shown = {x["id"] for x in message.draft.get("links", [])}  # 옛 거래처의 주문은 잇지 않는다
     return replace(change, selected_links=[x for x in change.selected_links if x in shown])
+
+
+def _auto_units(lines: Sequence[services.LineEdit]) -> dict[int, str]:
+    """화면이 품목을 따라 채운 단위(ax.js) — 다시 그린 화면에서도 품목을 따라가게 돌려준다(#465).
+    서버의 검사와 저장 값은 이것을 보지 않는다."""
+    return {i: x.auto for i, x in enumerate(lines) if x.auto and x.auto == x.unit}
+
+
+def _every_line(post: QueryDict) -> list[services.LineEdit]:
+    """뺀 줄까지, 화면이 보낸 모든 줄의 값."""
+    kept = post.copy()
+    for name in [k for k in kept if k == "gone" or k.startswith("drop-")]:
+        del kept[name]
+    return edits(kept).lines
+
+
+def _on_screen(missing: dict[str, str], left: Sequence[int]) -> dict[str, str]:
+    """빈 칸 번호(`line0.` · 「1줄」)는 남긴 줄의 차례다 — 뺀 줄까지 그린 화면의 번호로 옮긴다."""
+    k, _, cell = missing["field"].removeprefix("line").partition(".")
+    if not k.isdecimal() or int(k) >= len(left):
+        return missing
+    i = left[int(k)]
+    msg = missing["msg"].replace(f"{int(k) + 1}줄", f"{i + 1}줄", 1)
+    return {"field": f"line{i}.{cell}", "msg": msg}
 
 
 def panel_picks(post: QueryDict) -> dict[str, str]:
@@ -238,13 +263,12 @@ def _resent(flow: str, messages: Sequence[Message]) -> set[str]:
 
 
 def _ai_items(card: flows.Card) -> dict[int, list[str]]:
-    """카드의 줄마다 AI 품목 후보. 막힌 화면은 뺀 줄이 없어 저장한 줄 번호(`at`)로 찾는다."""
+    """카드의 줄마다 AI 품목 후보. 저장한 줄 번호(`at`)로 찾는다."""
     ai = card.message.ai
     hints = ai.get("lines", {}) if isinstance(ai, dict) else {}
     at = card.extra.get("at", {})
-    return {
-        i: hints.get(str(at.get(i, i)), {}).get("code", []) for i in range(len(card.draft.lines))
-    }
+    lines = card.extra.get("shown", card.draft).lines
+    return {i: hints.get(str(at.get(i, i)), {}).get("code", []) for i in range(len(lines))}
 
 
 def _draft(card: flows.Card) -> Draft:
@@ -415,15 +439,17 @@ class OrderFlow(flows.Flow):
                 card.extra["panel"] = "orders/_customer.html"
                 # 막힌 화면은 방금 낸 고름(`failed_card`)이 먼저다
                 card.extra.setdefault("picks", panel.held(message.draft.get("picks") or {}))
+            shown: Draft = card.extra.setdefault("shown", draft)  # 막힌 화면은 뺀 줄도 그린다
             card.extra["line_miss"] = {
                 i: {f.split(".", 1)[1] for f in card.missing if f.startswith(f"line{i}.")}
-                for i in range(len(draft.lines))
+                for i in range(len(shown.lines))
             }
+            card.extra.setdefault("auto", message.draft.get("auto") or {})
             options = [*(card.message.ai or {}).get("customer", []), *draft.customer.candidates]
             card.extra["customer_options"] = list(dict.fromkeys(options))
             card.extra["picker"] = _link_picker(index, draft, card.extra["customer_options"])
             card.extra["duplicates"] = {
-                d.line: d.rows for d in suspect_duplicates(ref, draft, rows, _ai_items(card))
+                d.line: d.rows for d in suspect_duplicates(ref, shown, rows, _ai_items(card))
             }
             card.extra["resent"] = message.pk in resent
             if draft.kind == "inquiry":
@@ -441,26 +467,36 @@ class OrderFlow(flows.Flow):
 
     def failed_card(self, message: Message, post: QueryDict, error: flows.Missing) -> flows.Card:
         change, why = with_pick(card_edits(message, post), post)
-        draft = services.current_draft(message)
-        saved = len(draft.lines)
-        draft = services.apply_edits(draft, change)
-        # 「뺀 줄」은 비고 칸에 넣지 않는다 — 빼기를 풀면 같이 사라져야 한다(#432)
-        gone_note = draft.note.removeprefix(change.note).lstrip(" /")
+        draft = services.apply_edits(services.current_draft(message), change)
+        # 「뺀 줄」은 비고 칸에 안 넣고 뺀 줄 밑에 보인다 — 빼기를 풀면 같이 사라진다(#432)
         draft.note = change.note
+        # 뺀 줄도 고치던 값 그대로 「빼기」를 고른 채 그린다 — 풀면 바로 되살아난다(#465)
+        every = _every_line(post) if change.lines_posted else []
+        kept = {line.at for line in change.lines}
+        left = [i for i, line in enumerate(every) if line.at in kept]
+        missing = [_on_screen(m, left) for m in error.missing]
         card = flows.Card(
             message,
             draft,
-            errors=[m["msg"] for m in error.missing if not m["field"].endswith(".dup")],
-            dups=[m["msg"] for m in error.missing if m["field"].endswith(".dup")],
-            missing={m["field"] for m in error.missing},
+            errors=[m["msg"] for m in missing if not m["field"].endswith(".dup")],
+            dups=[m["msg"] for m in missing if m["field"].endswith(".dup")],
+            missing={m["field"] for m in missing},
         )
         if flows.SEEN_MISSED in card.missing:
             why = "남은 줄을 확인해 주세요."
-        card.extra.update(why=why, picks=panel_picks(post), gone_note=gone_note)
+        card.extra.update(why=why, picks=panel_picks(post))
         if change.lines_posted:
-            card.extra["at"] = {i: line.at for i, line in enumerate(change.lines)}
-            # 이 화면에 없는 저장한 초안 줄(뺀 줄) — 고치던 값이 줄 번호를 잃지 않게 한다(ax.js)
-            card.extra["gone"] = sorted(set(range(saved)) - {line.at for line in change.lines})
+            shown = services.apply_edits(
+                services.current_draft(message), replace(change, lines=every, dropped=())
+            )
+            card.extra["shown"] = shown
+            card.extra["at"] = {i: line.at for i, line in enumerate(every)}
+            card.extra["auto"] = _auto_units(every)
+            card.extra["cut"] = {
+                i: confirming.dropped_part(draft.lines, shown.lines[i])
+                for i in range(len(every))
+                if i not in left
+            }
         return card
 
     def confirm(self, message: Message, post: QueryDict, by: AbstractBaseUser) -> flows.Confirmed:
@@ -595,6 +631,8 @@ class OrderFlow(flows.Flow):
         message.draft = drafting.draft_to_dict(draft)
         if picks := panel_picks(post):
             message.draft["picks"] = picks
+        if auto := _auto_units(change.lines):
+            message.draft["auto"] = auto
         flows.save_draft(message, ["ai", *again])
         return True
 
@@ -664,7 +702,10 @@ class OrderFlow(flows.Flow):
         if panel is None:
             return link
         form: customers.Form = getattr(request, "ax_customer", None) or customers.Form()
+        lost = customers.missed_by_discard(panel.proposal) if panel.drafting else []
         return link | {
+            "discard_missed": lost,
+            "discard_seen": flows.digest(lost),
             "can_write": shell.can(request, WRITE_SCOPE),
             "has_helper": customers.has_helper(),
             "unmapped": customers.unmapped_fields(),

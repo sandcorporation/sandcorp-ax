@@ -198,3 +198,45 @@ def test_one_of_two_dropped_lines_comes_back_after_a_blocked_confirm(
     expect(page.get_by_text("확인했습니다")).to_be_visible()
     with with_tenant(who.tenant):
         assert [x.item_raw for x in OrderLine.objects.all()] == ["석회고토 3포"]
+
+
+def test_a_blocked_card_is_edited_on_from_where_it_stands(
+    page: Page, live_server: LiveServer, transactional_db: None
+) -> None:
+    """뺀 줄을 그 자리에서 되살리고, 채운 단위는 다시 그린 칸에서도 품목을 따라간다(#465)."""
+    who = _card(page, live_server, 390, PHONED + "\n석회고토 3포")
+    page.get_by_role("button", name="줄 더하기").click()
+    added = page.get_by_role("group", name="품목 3")
+    item, unit = added.get_by_label("품목"), added.get_by_label("단위")
+    item.select_option("F04")
+    expect(unit).to_have_value("포")
+    first = page.get_by_role("group", name="품목 1").get_by_label("수량")
+    first.fill("7")
+    drop, note = page.get_by_role("checkbox", name="1줄 빼기"), page.get_by_text("뺀 줄: 상토 10포")
+    drop.press("Space")
+    panel = page.get_by_role("form", name="거래처")
+    panel.locator("summary", has_text="다른 거래처").click()
+    panel.locator("#cust-other").select_option("C012")
+    confirm = page.locator('button[value="confirm"]')
+    confirm.press("Enter")  # 더한 줄의 수량이 비어 막힌다
+
+    expect(page.get_by_text("빈 칸: 3줄 수량")).to_be_visible()  # 뺀 줄까지 센 화면의 번호
+    expect(added.get_by_label("수량")).to_have_attribute("aria-invalid", "true")
+    expect(note).to_be_visible()
+    item.select_option("M03")
+    expect(unit).to_have_value("롤")
+    drop.focus()
+    at = page.evaluate("scrollY")
+    drop.press("Space")
+    expect(drop).to_be_focused()
+    expect(note).to_be_hidden()
+    expect(first).to_have_value("7")
+    assert page.evaluate("scrollY") == at > 0
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    added.get_by_label("수량").fill("2")
+    confirm.press("Enter")
+
+    expect(page.get_by_text("확인했습니다")).to_be_visible()
+    with with_tenant(who.tenant):
+        got = sorted((x.code, int(x.qty), x.unit) for x in OrderLine.objects.all())
+    assert got == [("F04", 3, "포"), ("M03", 2, "롤"), ("M05", 7, "포")]

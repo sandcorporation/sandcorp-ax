@@ -36,11 +36,6 @@ def _bundle(who: Seat) -> set[tuple[str, str]]:
         return set(ProposalMessage.objects.values_list("message_id", "proposal__state"))
 
 
-def _blocked(page: str):  # type: ignore[no-untyped-def]
-    """막힌 화면의 초안 폼이 보낼 값. `gone` 은 여러 개다."""
-    return _screen(page) | {"gone": re.findall(r'name="gone" value="(\d+)"', page)}
-
-
 def _panel(page: str) -> dict[str, str]:
     """패널에 골라 둔 채 그려진 곳 — ax.js 가 「확인」에 `panel-` 로 보낸다."""
     picked = {}
@@ -145,9 +140,9 @@ def test_a_blocked_screen_does_not_put_the_dropped_line_into_the_note(
     assert res.status_code == 400
     assert f'name="note" class="sc-input" value="{note}"' in page
     assert "뺀 줄: 상토 10포" in page  # 화면에는 보인다
-    assert '<input type="hidden" name="gone" value="0">' in page
+    assert _screen(page)["drop-0"] == "1"  # 뺀 줄은 「빼기」를 고른 채 그린다(#465)
     # 막힌 화면에서 확인하면 뺀 줄은 빠진 채 비고에 한 번 남는다.
-    form = _blocked(page) | {"qty-0": "3", "panel-other": "C007"}
+    form = _screen(page) | {"qty-1": "3", "panel-other": "C007"}
     assert _press(a, m, form, "confirm").status_code == 303
     saved = _fresh(a, m).draft
     assert [x["raw"] for x in saved["lines"]] == ["석회고토 3포"]
@@ -164,13 +159,13 @@ def test_the_blocked_screen_of_two_dropped_lines_keeps_both(
     data = _card(a, m, 0, 1) | {"qty-2": "", "panel-other": "C007"}
     page = _press(a, m, data, "confirm").content.decode()
 
-    form = _blocked(page) | {"qty-0": "4", "panel-other": "C007"}
+    form = _screen(page) | {"qty-2": "4", "panel-other": "C007"}
     assert _press(a, m, form, "add_line").status_code == 303
 
     saved = _fresh(a, m).draft
     assert [x["raw"] for x in saved["lines"]] == ["점적 4롤", ""]
     assert "상토 10포" in saved["note"] and "석회고토 3포" in saved["note"]
-    assert _page(a, m).count('name="gone"') == 0
+    assert not [k for k in _screen(_page(a, m)) if k.startswith("drop-") or k == "gone"]
 
 
 @pytest.mark.parametrize(("step", "name"), [("", "other"), ("new", "same_code")])
@@ -302,12 +297,12 @@ def test_dropped_lines_stay_out_when_confirm_is_pressed_again(
     page = _press(a, m, _card(a, m, 0, 1) | pick, "confirm").content.decode()
 
     for _ in range(2):
-        res = _press(a, m, _blocked(page) | pick, "confirm")
+        res = _press(a, m, _screen(page) | pick, "confirm")
         page = res.content.decode()
         assert res.status_code == 400 and "품목 줄" in page
     assert (_state(a, m), _codes(a, m)) == ("pending", [])
     # 「줄 더하기」는 뺀 줄을 되살리지 않는다.
-    assert _press(a, m, _blocked(page) | pick, "add_line").status_code == 303
+    assert _press(a, m, _screen(page) | pick, "add_line").status_code == 303
     saved = _fresh(a, m).draft
     assert [x["raw"] for x in saved["lines"]] == [""]
     assert "상토 10포" in saved["note"] and "석회고토 3포" in saved["note"]

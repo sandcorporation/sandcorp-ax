@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from statistics import median
 from typing import Any, cast
@@ -156,7 +156,7 @@ def confirm(
     """
     message = Message.objects.select_for_update().select_related("paste").get(pk=message_id)
     check_card(message, post)
-    _check_missed(message, post)
+    check_missed([message], post)
     result = flows.of(message).confirm(message, post, by)
     message.state, message.decided_at, message.decided_by_id = (
         Message.State.CONFIRMED,
@@ -188,16 +188,27 @@ def confirm(
     return result
 
 
-def _check_missed(message: Message, post: QueryDict | None) -> None:
-    """이 건으로 묶음이 끝나는데 빠진 건일 수 있는 줄이 남았으면, 화면이 보인 그 줄들을 봤다는
-    값이 있어야 한다(#458). 줄이 달라졌으면 다시 보인다."""
-    Paste.objects.select_for_update().get(pk=message.paste_id)  # 마지막 두 건을 함께 끝내지 않게
-    others = Message.objects.filter(paste_id=message.paste_id, state__in=Message.OPEN)
-    if others.exclude(pk=message.pk).exists():
-        return
-    lines = flows.of(message).missed(message.paste)
-    seen = post.get(flows.SEEN_MISSED) if post is not None else None
-    if lines and seen != flows.digest(lines):
+def missed_at_end(closing: Sequence[Message]) -> list[str]:
+    """`closing` 을 한꺼번에 끝내면 묶음이 끝나는 글들의, 빠진 건일 수 있는 줄(#458·#460).
+    다른 열린 건이 남는 글은 빼고 본다."""
+    ids = [m.pk for m in closing]
+    ended = {m.paste_id: m for m in closing}
+    lines: list[str] = []
+    for paste in Paste.objects.filter(pk__in=ended).order_by("pasted_at", "pk"):
+        if not Message.objects.filter(paste=paste, state__in=Message.OPEN).exclude(pk__in=ids):
+            lines += flows.of(ended[paste.pk]).missed(paste)
+    return lines
+
+
+def check_missed(closing: Sequence[Message], post: QueryDict | None) -> None:
+    """이 건들로 묶음이 끝나는데 빠진 건일 수 있는 줄이 남았으면, 화면이 보인 그 줄들을 봤다는
+    값이 있어야 한다. 줄이 달라졌으면 다시 보인다."""
+    pastes = Paste.objects.select_for_update().filter(pk__in=[m.paste_id for m in closing])
+    list(pastes.order_by("pk"))  # 마지막 두 건을 함께 끝내지 않게
+    lines = missed_at_end(closing)
+    # 카드의 거래처 폼에는 주문 폼의 같은 칸이 함께 실려 온다(ax.js) — 하나라도 맞으면 봤다
+    seen = post.getlist(flows.SEEN_MISSED) if post is not None else []
+    if lines and flows.digest(lines) not in seen:
         raise flows.Missing([{"field": flows.SEEN_MISSED, "msg": "남은 줄 확인"}])
 
 
@@ -209,7 +220,7 @@ def _step(
     to: str,
     action: str,
     post: QueryDict | None = None,
-    closing: bool = False,  # 직원이 건을 끝낸다 — `_check_missed` 를 지난다
+    closing: bool = False,  # 직원이 건을 끝낸다 — `check_missed` 를 지난다
 ) -> None:
     if to == Message.State.SKIPPED:  # 버리기도 확인과 같은 차례(흐름의 제안 → 건)로 잠근다
         peek = Message.objects.select_related("paste").get(pk=message_id)
@@ -220,7 +231,7 @@ def _step(
     if message.reading in Message.BUSY:  # 읽는 중인 카드는 손으로 채우기 말고는 잠긴다
         raise flows.Stale
     if closing:
-        _check_missed(message, post)
+        check_missed([message], post)
     decided = to in (Message.State.CONFIRMED, Message.State.SKIPPED)
     message.state = to
     message.decided_at, message.decided_by_id = (now(), by.pk) if decided else (None, None)

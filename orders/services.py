@@ -168,6 +168,7 @@ class LineEdit:
     qty: Number | None
     unit: str | None
     at: int  # 화면에 그린 초안의 몇째 줄인가(초안보다 크면 새 줄)
+    auto: str = ""  # 화면이 품목을 따라 채운 단위 — 다시 그릴 때만 쓴다
 
 
 @dataclass(frozen=True)

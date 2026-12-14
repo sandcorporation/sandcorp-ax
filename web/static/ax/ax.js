@@ -36,6 +36,11 @@ document.addEventListener("change", (event) => {
   }
 });
 
+// 버리기의 「남은 줄 확인함」에서 Enter 는 보내지 않는다 — 이 폼의 첫 단추는 「장부에 쓰기」다(이슈 460)
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && event.target.matches?.('form.ax-cust [name="seen-missed"]')) event.preventDefault();
+});
+
 // 거래처 단추는 옆의 주문 칸 값도 함께 보낸다 — 고친 것이 되돌아가지 않게(이슈 378)
 document.addEventListener("formdata", (event) => {
   const form = event.target;
@@ -106,19 +111,23 @@ document.addEventListener("change", (event) => {
 });
 
 // 빈 단위 칸은 고른 품목의 단위로 채운다. 읽었거나 직원이 적은 단위는 덮지 않는다 — 「4롤」이 「4포」가 된다(이슈 432).
+// 채웠다는 표시는 폼의 `auto-` 칸에 싣는다 — 다시 그린 화면에서도 품목을 따라간다(이슈 465).
+const autoMark = (unit) => unit.form?.elements.namedItem(unit.name.replace("unit-", "auto-"));
 document.addEventListener("change", (event) => {
   const select = event.target;
   if (!(select instanceof HTMLSelectElement) || !select.name.startsWith("code-")) return;
   const unit = select.form?.elements.namedItem(select.name.replace("code-", "unit-"));
-  if (!unit) return;
+  const mark = unit && autoMark(unit);
+  if (!mark) return;
   const own = [...select.options].find((o) => o.value === select.value && o.dataset.unit)?.dataset.unit ?? "";
   // 되살리기(이슈 422)가 다시 넣은 값이 그 품목의 단위면 채운 값으로 본다 — 품목을 또 바꾸면 따라간다
-  if (!event.isTrusted && unit.value === own && unit.value !== unit.defaultValue) unit.dataset.auto = own;
-  if (unit.value && unit.value !== unit.dataset.auto) return;
-  unit.value = unit.dataset.auto = own;
+  if (!event.isTrusted && unit.value === own && unit.value !== unit.defaultValue) mark.value = own;
+  if (unit.value && unit.value !== mark.value) return;
+  unit.value = mark.value = own;
 });
 document.addEventListener("input", (event) => {
-  if (event.target.name?.startsWith("unit-")) delete event.target.dataset.auto;
+  const mark = event.target.name?.startsWith("unit-") && autoMark(event.target);
+  if (mark) mark.value = "";
 });
 
 // 거래처를 고르면 「기존 주문」 후보를 그 거래처의 것으로 바로 바꾼다(고르기 전엔 거래처 후보들).
@@ -642,14 +651,13 @@ window.addEventListener("pageshow", () => {
     return el.value !== (options.findLast((o) => o.defaultSelected) ?? options[0])?.value;
   };
 
-  // 품목 줄 칸은 화면 줄 번호가 아니라 초안 줄 번호(`at-*`)에 묶는다 — 막힌 화면은 뺀 줄 없이 다시 그려 번호가 당겨진다.
+  // 품목 줄 칸은 초안 줄 번호(`at-*`)에 묶는다.
   const LINE = /^(code|qty|unit|drop|dup)-(\d+)$/;
   const field = (form, el) => {
     const [, name, i] = el.name.match(LINE) ?? [];
     return name ? { name, line: Number(form.elements[`at-${i}`]?.value ?? i) } : { name: el.name };
   };
-  const goneLines = () => forms().card?.elements.lines?.dataset.gone?.split(" ").map(Number) ?? [];
-  const lineCount = () => Number(forms().card?.elements.lines?.value ?? 0) + goneLines().length;
+  const lineCount = () => Number(forms().card?.elements.lines?.value ?? 0);
 
   const save = () => {
     const items = [];
@@ -661,8 +669,6 @@ window.addEventListener("pageshow", () => {
         items.push({ form, ...field(element, el), of: checkable(el) ? el.value : "", value: value(el) });
       }
     }
-    // 막힌 화면에 없는 초안 줄은 뺀 줄이다.
-    for (const line of goneLines()) items.push({ form: "card", name: "drop", line, of: "1", value: true });
     const { seen, customer } = box.dataset;
     store((s) =>
       items.length
