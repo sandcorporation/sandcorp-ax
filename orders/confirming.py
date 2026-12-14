@@ -89,15 +89,20 @@ def set_kind(ref: Reference, draft: Draft, kind: Kind, ledger: Sequence[Row]) ->
     return refresh_links(ref, draft, ledger)
 
 
+def dropped_part(kept: Sequence[Line], line: Line) -> str:
+    """뺀 줄 하나가 비고에 싣는 말. 원문이 없으면 빈 글."""
+    shared = line.line_text in {x.line_text for x in kept}
+    text = line.raw if shared else line.line_text or line.raw
+    return f"뺀 줄: {text}" if text else ""
+
+
 def keep_dropped(draft: Draft, dropped: Sequence[Line]) -> None:
     """사람이 뺀 줄의 원문은 「뺀 줄: …」로 비고 끝에 싣는다 — 어떤 꼴이든 잃지 않는다(#374).
 
     글 줄의 다른 품목이 남으면 뺀 조각만 적는다(줄 전체는 남는 줄의 「받은 품목 글」에 있다).
     """
-    kept = {line.line_text for line in draft.lines}
-    cut = [line.raw if line.line_text in kept else line.line_text or line.raw for line in dropped]
-    for part in dict.fromkeys(f"뺀 줄: {text}" for text in cut if text):
-        if f" / {part} / " not in f" / {draft.note} / ":
+    for part in dict.fromkeys(dropped_part(draft.lines, line) for line in dropped):
+        if part and f" / {part} / " not in f" / {draft.note} / ":
             draft.note = " / ".join(filter(None, [draft.note, part]))
 
 

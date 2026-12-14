@@ -60,12 +60,13 @@
 </div>{% endif %}
 {% endif %}
 
-<input type="hidden" name="lines" value="{{ d.lines|length }}"{% if card.extra.gone %} data-gone="{{ card.extra.gone|join:' ' }}"{% endif %}>
-{% if d.kind == "order" or d.kind == "change" or d.lines %}
+{% with shown=card.extra.shown.lines %}
+<input type="hidden" name="lines" value="{{ shown|length }}">
+{% if d.kind == "order" or d.kind == "change" or shown %}
 <fieldset class="ax-lines">
 <legend class="sc-field-label">품목</legend>
-{% if not d.lines %}<p class="ax-empty-slot">품목 없음{% if d.past_orders %} · 지난 주문 후보를 고르세요{% endif %}</p>{% endif %}
-{% for line in d.lines %}{% with i=forloop.counter0 ai_line=m.ai.lines|get:forloop.counter0 miss=card.extra.line_miss|get:forloop.counter0 %}
+{% if not shown %}<p class="ax-empty-slot">품목 없음{% if d.past_orders %} · 지난 주문 후보를 고르세요{% endif %}</p>{% endif %}
+{% for line in shown %}{% with i=forloop.counter0 saved=card.extra.at|get:forloop.counter0|default_if_none:forloop.counter0 miss=card.extra.line_miss|get:forloop.counter0 %}{% with ai_line=m.ai.lines|get:saved %}
 <div role="group" aria-label="품목 {{ forloop.counter }}" class="ax-line{% if ai_line %} ax-line--ai{% endif %}">
 <div class="ax-line-grid">
 <div class="sc-field"><label class="sc-field-label" for="{{ m.id }}-code-{{ i }}">품목 <span class="ax-req" aria-hidden="true">*</span></label>
@@ -86,7 +87,7 @@
 {% include "orders/_basis.html" with mark=line.marks.qty quotes=line.evidence|quote_of:"qty" %}
 {% if line.unit_flag %}<span class="sc-field-hint sc-tone-warning">{{ line.unit_flag }}</span>{% endif %}</div>
 <div class="sc-field"><label class="sc-field-label" for="{{ m.id }}-unit-{{ i }}">단위</label>
-<input id="{{ m.id }}-unit-{{ i }}" name="unit-{{ i }}" class="sc-input" value="{{ line.unit|default_if_none:'' }}"{% if "unit" in miss %} aria-invalid="true"{% endif %}></div>
+<input id="{{ m.id }}-unit-{{ i }}" name="unit-{{ i }}" class="sc-input" value="{{ line.unit|default_if_none:'' }}"{% if "unit" in miss %} aria-invalid="true"{% endif %}>{% with auto=card.extra.auto|get:i %}<input type="hidden" name="auto-{{ i }}" value="{% if auto and auto == line.unit %}{{ auto }}{% endif %}">{% endwith %}</div>
 </div>
 {% for q in line.questions %}<div class="ax-ask" role="group" aria-label="품목 {{ forloop.parentloop.counter }} {% if q.name == "code" %}품목{% else %}수량{% endif %} 물음">
 <p class="ax-ask-q">{{ q.text }}</p>
@@ -104,18 +105,18 @@
 {% with dups=card.extra.duplicates|get:i %}{% if dups %}
 {% for r in dups %}{% if line.code %}<label class="ax-check"><input type="checkbox" name="dup-{{ i }}" value="{{ r.id }}"{% if r.id in line.dup_ok %} checked{% endif %}{% if "dup" in miss %} aria-invalid="true"{% endif %}><span><strong title="같은 주문이 장부에 이미 있어도 이 건을 한 줄 더 넣습니다">장부에 같은 주문 · 따로 넣기</strong> — {{ r.summary }} ({{ r.origin }})</span></label>{% else %}<p class="sc-tone-warning"><strong>중복 의심</strong> — {{ r.summary }} ({{ r.origin }})</p>{% endif %}{% endfor %}
 {% endif %}{% endwith %}
-{% if d.lines|length > 1 %}<label class="ax-check"><input type="checkbox" name="drop-{{ i }}" value="1"><span>{{ forloop.counter }}줄 빼기</span></label>{% endif %}
-{% if card.extra.at %}<input type="hidden" name="at-{{ i }}" value="{{ card.extra.at|get:i }}">{% endif %}
+{% if shown|length > 1 %}<label class="ax-check"><input type="checkbox" name="drop-{{ i }}" value="1"{% if i in card.extra.cut %} checked{% endif %}><span>{{ forloop.counter }}줄 빼기</span></label>{% endif %}
+{% with cut=card.extra.cut|get:i %}{% if cut %}<p class="ax-muted ax-cut">{{ cut }}</p>{% endif %}{% endwith %}
+{% if card.extra.at %}<input type="hidden" name="at-{{ i }}" value="{{ saved }}">{% endif %}
 </div>
-{% endwith %}{% endfor %}
+{% endwith %}{% endwith %}{% endfor %}
 </fieldset>
 {% endif %}
+{% endwith %}
 {% if d.unused %}<div class="ax-box ax-unused" role="group" aria-label="쓰이지 않은 원문">
 <p class="sc-field-label">쓰이지 않은 원문</p>
 <ul>{% for u in d.unused %}<li><span{% if not u.why|quiet %} class="sc-tone-warning"{% endif %}>「{{ u.text }}」</span> <span class="ax-muted">{{ u.why|default:"까닭 없음" }}</span></li>{% endfor %}</ul>
 </div>{% endif %}
-{% if card.extra.gone_note %}<p class="ax-muted">{{ card.extra.gone_note }}</p>{% endif %}
-{% for g in card.extra.gone %}<input type="hidden" name="gone" value="{{ g }}">{% endfor %}
 
 {% with ask=d.places_ask %}{% if ask %}
 <fieldset class="ax-box" data-kinds="order change"{% if d.kind != "order" and d.kind != "change" %} hidden disabled{% endif %}{% if "ask.places" in card.missing %} aria-invalid="true"{% endif %}>

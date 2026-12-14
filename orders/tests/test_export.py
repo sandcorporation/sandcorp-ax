@@ -322,14 +322,13 @@ def test_a_dropped_line_survives_a_blocked_confirm() -> None:
     blocked = who.client.post(url, data | {"drop-1": "1"})  # 셋째 줄은 수량이 비어 막힌다
     assert blocked.status_code == 400
     card = blocked.content.decode()
-    # 막힌 화면이 다시 보내는 값: 남은 두 줄, 원래 줄 번호와 옮겨 적은 비고
+    # 배포 전에 그린 막힌 화면이 보내는 값: 남은 두 줄, 원래 줄 번호와 뺀 줄 번호(`gone`)
     again = {k: v for k, v in data.items() if not k.endswith(("-0", "-1", "-2"))} | {"lines": "2"}
     for i, src in enumerate((0, 2)):
         again |= {f"{key}-{i}": data[f"{key}-{src}"] for key in ("code", "qty", "unit")}
-    again |= {k: v for k, v in re.findall(r'name="(at-\d)" value="(\d)"', card)}
-    again |= {"qty-1": "2", "unit-1": "포"}
+    again |= {"at-0": "0", "at-1": "2", "qty-1": "2", "unit-1": "포"}
     again["note"] = re.findall(r'name="note" class="sc-input" value="([^"]*)"', card)[0]
-    again["gone"] = re.findall(r'name="gone" value="(\d+)"', card)  # 뺀 줄은 번호로 간다(#432)
+    again["gone"] = ["1"]
     with use_clock(FixedClock(T0 + timedelta(seconds=40))):
         assert who.client.post(url, again).status_code == 303
 
