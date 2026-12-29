@@ -25,9 +25,8 @@ from sandcorp_kit.slack import drawing, fake, interaction, posting, service
 from sandcorp_kit.slack.models import SlackCard
 
 from accounts.testing import Seat, seat
-from connector import writes
 from connector.models import Job, Write
-from intake import flows, services, slack_cases
+from intake import flows, services, slack_cases, writes
 from intake import slack_expiry as expiry
 from intake.models import FlowDef, FlowSettings, Message, Paste
 from orders import reference

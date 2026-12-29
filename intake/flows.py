@@ -519,3 +519,14 @@ def label_of(message: Message) -> str:
 
 def for_sheet(sheet: str) -> list[Flow]:
     return [f for f in available() if sheet in f.sheets]
+
+
+def row_problem(sheet: str, key: str, values: Mapping[str, Any]) -> str:
+    """그 사본을 쓰는 업무들이 올린 파일의 줄에 대는 까닭(첫 것). 없으면 빈 글."""
+    return next((p for f in for_sheet(sheet) if (p := f.row_problem(sheet, key, values))), "")
+
+
+def copied(sheet: str, rows: list[dict[str, Any]]) -> None:
+    """사본을 새로 받았다 — 그 사본을 쓰는 업무마다 `on_snapshot`."""
+    for f in for_sheet(sheet):
+        f.on_snapshot(sheet, rows)

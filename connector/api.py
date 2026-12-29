@@ -17,7 +17,7 @@ from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.errors import InvalidArgs, NotPermitted
 from sandcorp_kit.perm.check import current_principal, require
 
-from connector import clients, headers, jobs, mapping, snapshots, writes
+from connector import clients, headers, jobs, mapping, snapshots
 from connector.models import Helper, Job
 
 type View = Callable[..., HttpResponse]
@@ -87,7 +87,7 @@ def do_result(job_id: str, data: dict[str, Any]) -> dict[str, Any]:
     outcome = data.get("outcome") or ("done" if data.get("ok") else "failed")
     job = jobs.report(job_id, int(data.get("attempt", -1)), str(outcome), data.get("result") or {})
     if job.kind == Job.Kind.WRITE:
-        writes.follow(job)
+        jobs.write_reported(job)
     elif job.kind == Job.Kind.HEADER:
         headers.follow(job)
     return {"id": job.id, "status": job.status}

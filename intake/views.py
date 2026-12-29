@@ -21,7 +21,6 @@ from sandcorp_kit.documents.errors import RenderFailed
 from sandcorp_kit.perm.check import current_principal
 
 from accounts.access import member_api, member_page
-from connector import replies, writes
 from connector.jobs import held_sheets
 from connector.models import Job, Write
 from intake import (
@@ -29,10 +28,12 @@ from intake import (
     confirming,
     flows,
     mail_settings,
+    replies,
     report,
     retention,
     services,
     shell,
+    writes,
 )
 from intake.config_flow import ConfigFlow
 from intake.models import FlowSettings, Handoff, LedgerEntry, MailHead, Message, Paste
@@ -624,7 +625,7 @@ WRITE_STATES = {
     "changed": ("바뀜", "neutral"),
     "manual": ("닫힘", "neutral"),
 }
-# 메일 답장 업무의 쓰기 상태 순서(`connector.replies`).
+# 메일 답장 업무의 쓰기 상태 순서(`intake.replies`).
 REPLY_STATES = {
     "failed": ("실패", "danger"),
     "bounced": ("반송", "danger"),

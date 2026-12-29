@@ -26,8 +26,8 @@ from sandcorp_kit.mailbox import service
 from sandcorp_kit.mailbox.models import MailConnection
 from sandcorp_kit.perm.check import current_principal
 
-from connector import replies
 from connector.mailbox_out import reads
+from intake import replies
 from intake.models import MailboxAlert, MailboxPoll
 from intake.slack_cases import person
 

@@ -8,8 +8,7 @@ class OrdersConfig(AppConfig):
     def ready(self) -> None:
         from sandcorp_kit.core import outbox
 
-        from connector import writes
-        from intake import flows
+        from intake import flows, writes
         from orders import intake_read, ledger_writes, suggest
         from orders.flow import OrderFlow
 

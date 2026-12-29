@@ -20,8 +20,7 @@ from sandcorp_kit.core.context import current_tenant
 from sandcorp_kit.mailbox import conf
 
 from accounts.access import member_page
-from connector import replies
-from intake import korean, mailbox_link, shell
+from intake import korean, mailbox_link, replies, shell
 from intake.mailbox_link import Connection, Outcome
 from intake.models import FlowDef, FlowSettings
 from mailgate.service import INLET_LABELS, OUTLET_LABELS

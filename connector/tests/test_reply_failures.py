@@ -24,9 +24,9 @@ from sandcorp_kit.core.models import Outbox
 from sandcorp_kit.jobs import registry, runner
 
 from accounts.testing import Seat, seat
-from connector import replies
 from connector.models import Write
 from connector.tests.test_reply_mail import _case, _confirm, _write
+from intake import replies
 from intake.tests import test_mail_in
 from intake.tests.test_mail_in import CUSTOMER, KEY, T0, _cases, _mail, _post
 from mailgate import fake

@@ -20,10 +20,10 @@ from sandcorp_kit.core.context import current_tenant
 from sandcorp_kit.core.principal import Principal
 
 from axhelper.loop import norm
-from connector import snapshots, writes
+from connector import snapshots
 from connector.cells import uncomma
 from connector.models import Job
-from intake import flows, shell
+from intake import flows, shell, writes
 from intake.models import Message, Paste
 from orders import (
     confirming,

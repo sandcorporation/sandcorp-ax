@@ -114,7 +114,7 @@ def test_staff_line_when_only_waiting_replies_are_left_on_the_cut_line(
         def exists(self) -> bool:
             return True
 
-    monkeypatch.setattr("connector.replies.waiting", lambda _id: _Held())
+    monkeypatch.setattr("intake.replies.waiting", lambda _id: _Held())
     assert STAFF_LINE in _page(staff)
 
 

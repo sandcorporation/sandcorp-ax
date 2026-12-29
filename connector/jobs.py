@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import timedelta
 from typing import Any
 
@@ -25,11 +26,25 @@ from sandcorp_kit.core.transitions import (
     Edge,
     StateMachine,
 )
-from sandcorp_kit.jobs.registry import JobContext, periodic
 
 from connector import mapping
 from connector.common_model import KINDS
 from connector.models import Job, LedgerFile, Snapshot
+
+# 쓰기 일감의 결과 보고를 건에 반영하는 일 — 위 앱이 등록한다.
+_write_reports: list[Callable[[Job], None]] = []
+
+
+def on_write_report(hook: Callable[[Job], None]) -> None:
+    _write_reports.append(hook)
+
+
+def write_reported(job: Job) -> None:
+    if not _write_reports:
+        raise RuntimeError("쓰기 결과를 받는 일이 등록되지 않았습니다")
+    for hook in _write_reports:
+        hook(job)
+
 
 LEASE = timedelta(minutes=2)
 BATCH = 20
@@ -211,14 +226,3 @@ def close(job_id: str, by_hand: bool = False) -> bool:
     if by_hand:
         fields["result"] = {"manual": True}
     return bool(MACHINE.transition(Job.objects, job_id, "close", **fields))
-
-
-@periodic("connector.look_unknown", cron="*/10 * * * *", scope="global", missed="skip", retries=1)
-def look_unknown(run: JobContext) -> dict[str, int]:
-    """알 수 없는 답장을 10분마다 서비스에 묻는다(`connector.replies.look_unknown`, 빌 때까지)."""
-    from connector import replies  # replies 가 intake·mailgate 를 끌어온다 — 작업 등록만 먼저
-
-    looked = 0
-    while n := replies.look_unknown():  # 물은 답장은 `looked_at` 이 지금이라 다음 묶음에서 빠진다
-        looked += n
-    return {"looked": looked}

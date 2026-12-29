@@ -38,7 +38,6 @@ from axhelper.excel import (
 from connector import cells, mapping, snapshots
 from connector.common_model import KINDS
 from connector.models import LedgerFile, SheetBinding, SheetHeader, Snapshot, SnapshotRow
-from intake import flows
 
 MAX_BYTES = snapshots.MAX_BYTES
 MAX_ROWS = snapshots.MAX_ROWS  # 탭마다 머리 줄 아래 자료 줄
@@ -318,9 +317,8 @@ def _copy(
             if len(key) > key_max:
                 raise cells.Unreadable(f"코드: {key_max}자를 넘는 값")
             values = cells.from_file(kind, sent)
-            for flow in flows.for_sheet(kind):
-                if problem := flow.row_problem(kind, key, values):
-                    raise cells.Unreadable(problem)
+            if problem := snapshots.row_problem(kind, key, values):
+                raise cells.Unreadable(problem)
         except cells.Unreadable as e:
             bad.append(f"{n}번째 줄 {e}")
             continue

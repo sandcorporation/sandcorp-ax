@@ -13,8 +13,9 @@ from datetime import date
 
 from django.db import transaction
 
-from connector import jobs, mapping, snapshots, writes
+from connector import jobs, mapping, snapshots
 from connector.models import Helper, Job
+from intake import writes
 from orders import flow, reference, services
 from orders.catalog import short_customer_label
 from orders.draft import number

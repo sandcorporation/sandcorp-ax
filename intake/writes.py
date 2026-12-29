@@ -16,10 +16,10 @@ from django.db.models import Q
 from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.errors import Conflict
 
-from connector import jobs, replies, snapshots
+from connector import jobs, snapshots
 from connector.common_model import KINDS
 from connector.models import Helper, Job, Snapshot, Write
-from intake import flows
+from intake import flows, replies
 from intake.card_hooks import card_changed
 from intake.config_flow import ConfigFlow
 from intake.models import LedgerEntry, Message
