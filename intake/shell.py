@@ -298,6 +298,20 @@ def _my_tenants(request: HttpRequest) -> list[dict[str, Any]]:
     ]
 
 
+def _toast(request: HttpRequest) -> dict[str, Any] | None:
+    """알림(`accounts.notices.notify`)에 되살리기·되돌리기 주소를 붙인다."""
+    toast: dict[str, Any] | None = request.session.pop(NOTICE_KEY, None)
+    if toast is None:
+        return None
+    slug = current_tenant().slug
+    if toast["undo"]:
+        kwargs = {"slug": slug, "message_id": toast["undo"]}
+        toast["undo_url"] = reverse("intake:decide", kwargs=kwargs)
+    if toast["reopen"]:
+        toast["reopen_url"] = reverse("intake:handoffs", kwargs={"slug": slug})
+    return toast
+
+
 def context(request: HttpRequest, tab: str, title: str = "") -> dict[str, Any]:
     """공통 틀 문맥. `tab` 은 메뉴에서 지금 쪽, `title` 은 경로 끝 이름."""
     flow = flow_of(request)
@@ -344,5 +358,5 @@ def context(request: HttpRequest, tab: str, title: str = "") -> dict[str, Any]:
         "mail_cut": cut
         and tab != "mailbox"
         and (can(request, "flow.manage") or mail_cut_stops_work()),
-        "toast": request.session.pop(NOTICE_KEY, None),
+        "toast": _toast(request),
     }
