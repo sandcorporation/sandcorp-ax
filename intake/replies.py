@@ -36,9 +36,10 @@ from sandcorp_kit.core.models import Outbox
 from sandcorp_kit.mailbox.models import MailConnection
 from sandcorp_kit.mailbox.provider import DsnReport
 
+from accounts import korean
 from connector import mailbox_out
 from connector.models import ReplyMail, Write
-from intake import flows, korean
+from intake import flows
 from intake.config_flow import ConfigFlow, is_address
 from intake.models import FlowSettings, LedgerEntry, MailHead, Message
 from mailgate import service as mail

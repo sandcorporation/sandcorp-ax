@@ -12,9 +12,9 @@ from sandcorp_kit.usage.limits import effective
 from sandcorp_kit.usage.signals import limit_changed
 
 from accounts.models import Invite
+from accounts.money import LIMIT_STOPS
 from accounts.testing import Seat, seat
 from intake.models import LedgerEntry
-from intake.money import LIMIT_STOPS
 from orders.tests.test_confirm_box import _load
 from orders.tests.test_intake_read import SUN, _post, _sun_case, _two_lines, _work
 

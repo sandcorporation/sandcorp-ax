@@ -309,7 +309,7 @@ def not_forwarded(flow_key: str, settings: FlowSettings) -> bool:
 
 
 def focus_of(action: str, key: str) -> str:
-    """메일 칸 동작 뒤 초점 자리 이름(`shell.notify` 의 `focus`)."""
+    """메일 칸 동작 뒤 초점 자리 이름(`accounts.notices.notify` 의 `focus`)."""
     return f"{action}:{key}"
 
 

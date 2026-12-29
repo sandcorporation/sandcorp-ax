@@ -22,9 +22,10 @@ from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import current_tenant
 from sandcorp_kit.core.principal import Principal
 
+from accounts import korean
 from connector import mapping, snapshots
 from connector.models import Helper
-from intake import flows, korean, writes
+from intake import flows, writes
 from intake import services as intake_services
 from intake.card_hooks import card_changed
 from intake.models import Handoff, Message

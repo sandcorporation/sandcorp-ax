@@ -30,10 +30,10 @@ from sandcorp_kit.core.principal import Principal
 from sandcorp_kit.perm.models import RoleAssignment
 
 from accounts import mailing
+from accounts.money import LIMIT_STOPS, monthly_limit
 from intake import flows, report
 from intake.card_hooks import ai_limit, cases_ready
 from intake.models import FlowSettings, LedgerEntry, Message, Paste
-from intake.money import LIMIT_STOPS, monthly_limit
 
 ADMIN_ROLES = ("owner", "admin")
 TOPIC = "intake.ai.suggest"

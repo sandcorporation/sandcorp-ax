@@ -1,6 +1,6 @@
 import pytest
 
-from intake import korean
+from accounts import korean
 from intake.templatetags.intake_tags import euro
 
 

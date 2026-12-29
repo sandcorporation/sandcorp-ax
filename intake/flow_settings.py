@@ -14,6 +14,7 @@ from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect
 from django.shortcuts import render
 
 from accounts.access import member_page
+from accounts.notices import notify
 from intake import mail_settings, mailbox_link, mailbox_page, shell, slack_link
 from intake.mail_settings import MailPanel
 from intake.slack_link import Channel, ChannelsUnavailable, Connection, Saved
@@ -123,7 +124,7 @@ def _channels(request: HttpRequest, saved: Saved) -> HttpResponse:
     if any(f.error for f in panel.fields):
         return _page(request, saved, panel, status=400)
     slack_link.store().save({f.slot.attr: by_id.get(f.chosen) for f in panel.fields})
-    shell.notify(request, "채널을 저장했습니다", focus=FOCUS)
+    notify(request, "채널을 저장했습니다", focus=FOCUS)
     return HttpResponseRedirect(request.path, status=303)
 
 
@@ -131,18 +132,16 @@ def _reload(request: HttpRequest, saved: Saved) -> HttpResponse:
     try:
         n = sum(c.app for c in slack_link.link().channels(request))
     except ChannelsUnavailable:
-        shell.notify(request, UNREADABLE, focus=FOCUS)
+        notify(request, UNREADABLE, focus=FOCUS)
     else:
-        shell.notify(
-            request, f"채널 목록을 다시 읽었습니다. 앱이 있는 채널 {n}개", focus=FOCUS_CHANNELS
-        )
+        notify(request, f"채널 목록을 다시 읽었습니다. 앱이 있는 채널 {n}개", focus=FOCUS_CHANNELS)
     return HttpResponseRedirect(request.path, status=303)
 
 
 def _connect(request: HttpRequest, saved: Saved) -> HttpResponse:
     url = slack_link.link().start(request)
     if not url:
-        shell.notify(request, "Slack 연결을 쓸 수 없습니다.", focus=FOCUS)
+        notify(request, "Slack 연결을 쓸 수 없습니다.", focus=FOCUS)
         return HttpResponseRedirect(request.path, status=303)
     return HttpResponseRedirect(url, status=303)
 
@@ -150,7 +149,7 @@ def _connect(request: HttpRequest, saved: Saved) -> HttpResponse:
 def _disconnect(request: HttpRequest, saved: Saved) -> HttpResponse:
     slack_link.link().disconnect(request)
     slack_link.store().save({slot.attr: None for slot in SLOTS})
-    shell.notify(request, "Slack 연결을 끊었습니다. 알림 채널 설정을 비웠습니다.", focus=FOCUS)
+    notify(request, "Slack 연결을 끊었습니다. 알림 채널 설정을 비웠습니다.", focus=FOCUS)
     return HttpResponseRedirect(request.path, status=303)
 
 
@@ -191,7 +190,7 @@ def _mail_save(request: HttpRequest, saved: Saved) -> HttpResponse:
         mine.mailbox_folder_id, mine.mailbox_folder_name = folder.id, folder.name[:255]
         mine.mailbox_inquiry_only = "inquiry_only" in request.POST
     mine.save()
-    shell.notify(request, "저장했습니다", focus=mail_settings.focus_of("mail_save", d.key))
+    notify(request, "저장했습니다", focus=mail_settings.focus_of("mail_save", d.key))
     return HttpResponseRedirect(request.path, status=303)
 
 
@@ -205,7 +204,7 @@ def _mail_switch(request: HttpRequest, saved: Saved) -> HttpResponse:
     text = f"{d.name} {'켰습니다' if on else '껐습니다'}"
     if on and mail_settings.not_forwarded(d.key, mine):  # 켜기는 막지 않고 함께 말한다(#190)
         text += f" · {mail_settings.NOT_FORWARDED}"
-    shell.notify(
+    notify(
         request,
         text,
         focus=mail_settings.focus_of("mail_switch", d.key),
@@ -216,7 +215,7 @@ def _mail_switch(request: HttpRequest, saved: Saved) -> HttpResponse:
 def _mail_reissue(request: HttpRequest, saved: Saved) -> HttpResponse:
     d, _ = mail_settings.mail_flow(request.POST.get("flow", ""))
     new = inbound.reissue(d.key)
-    shell.notify(
+    notify(
         request,
         f"새 받는 주소를 발급했습니다. {new.address}",
         focus=mail_settings.focus_of("mail_reissue", d.key),
@@ -238,7 +237,7 @@ def _mailbox_read(request: HttpRequest, saved: Saved) -> HttpResponse:
     back = f"{request.path}?{urlencode(query)}"
     url = mailbox_link.start(request, c.provider, back=back, connection_id=c.id, read=True)
     if not url:
-        shell.notify(request, mailbox_page.NOT_AVAILABLE)
+        notify(request, mailbox_page.NOT_AVAILABLE)
         return HttpResponseRedirect(request.path, status=303)
     return HttpResponseRedirect(url, status=303)
 

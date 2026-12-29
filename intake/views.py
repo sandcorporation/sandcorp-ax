@@ -21,6 +21,7 @@ from sandcorp_kit.documents.errors import RenderFailed
 from sandcorp_kit.perm.check import current_principal
 
 from accounts.access import member_api, member_page
+from accounts.notices import notify
 from connector.jobs import held_sheets
 from connector.models import Job, Write
 from intake import (
@@ -394,7 +395,7 @@ def inbox(request: HttpRequest, slug: str, flow: str = "") -> HttpResponse:
             ai.queue(paste, current_principal(request))
         unread = chosen.reading_state  # 일감으로 읽는 업무는 아직 몇 건인지 모른다
         said = "붙여넣었습니다." if unread else f"{paste.messages.count()}건으로 나눴습니다."
-        shell.notify(request, said, focus=True)
+        notify(request, said, focus=True)
         return HttpResponseRedirect(request.path, status=303)
     return _page(request, form, status=400 if request.method == "POST" else 200)
 
@@ -455,7 +456,7 @@ def _reply_step(request: HttpRequest, message: Message, action: str) -> HttpResp
             return _writes_page(request, status=409, fix=fix)
         return _writes_page(request, status=409, notice=str(e))
     # 결과는 그 줄 제목(받는 이)의 설명으로 읽힌다(#193).
-    shell.notify(request, f"{write.reply.to} {REPLY_DONE[action]}", focus=f"w-{message.pk}")
+    notify(request, f"{write.reply.to} {REPLY_DONE[action]}", focus=f"w-{message.pk}")
     return HttpResponseRedirect(shell.flow_url("writes", request.ax_flow), status=303)  # type: ignore[attr-defined]
 
 
@@ -472,13 +473,13 @@ LATE = {
 def decided(request: HttpRequest, message: Message, text: str) -> HttpResponse:
     """알리고 그 건을 보여 준다(확인한 건은 건 읽기) — 다른 건으로 넘어가지 않는다."""
     message.refresh_from_db(fields=["state"])
-    shell.notify(request, text, focus=True)
+    notify(request, text, focus=True)
     return HttpResponseRedirect(shell.case_url(message), status=303)
 
 
 def stale(request: HttpRequest, message_id: str) -> HttpResponse:
     """옛 화면의 카드 폼: 저장하지 않았다고 알리고 지금 초안을 다시 그린다(`request.ax_flow`)."""
-    shell.notify(request, f"{STALE}.", focus=True)
+    notify(request, f"{STALE}.", focus=True)
     inbox = shell.flow_url("inbox", request.ax_flow)  # type: ignore[attr-defined]
     return HttpResponseRedirect(f"{inbox}?m={message_id}", status=303)
 
@@ -529,7 +530,7 @@ def decide(request: HttpRequest, slug: str, message_id: str) -> HttpResponse:
     message.refresh_from_db(fields=["draft", "ai"])  # 확인한 거래처로 알린다
     if action in ("", "confirm") and flows.of(message).write_held(message):
         done = f"{done} 거래처 대기 — 장부에 아직 안 감"
-    shell.notify(
+    notify(
         request,
         f"{flows.label_of(message)} {done}",
         undo=message.pk if action == "skip" else "",
@@ -596,7 +597,7 @@ class WriteRow:
 
     @property
     def spot(self) -> str:
-        """동작 뒤 초점 자리 이름(`shell.notify(focus=...)`) — 이 줄 제목."""
+        """동작 뒤 초점 자리 이름(`notify(focus=...)`) — 이 줄 제목."""
         return f"w-{self.write.message_id}"
 
     @property
@@ -918,7 +919,7 @@ def writes_close(request: HttpRequest, slug: str, flow: str) -> HttpResponse:
     text = f"{done.closed}건 직접 넣음으로 닫음"
     if done.busy:
         text += f" · {done.busy}건은 도우미가 쓰는 중"
-    shell.notify(request, text, focus=True)
+    notify(request, text, focus=True)
     return HttpResponseRedirect(back, status=303)
 
 
@@ -931,10 +932,10 @@ def handoffs(request: HttpRequest, slug: str) -> HttpResponse:
         who = f"{handoff.to} {handoff.customer}".strip()
         if request.POST.get("action") == "reopen":
             services.reopen_handoff(handoff.pk)
-            shell.notify(request, f"{who} 넘겼음 표시를 되돌렸습니다.")
+            notify(request, f"{who} 넘겼음 표시를 되돌렸습니다.")
         else:
             services.mark_handoff_done(handoff.pk, request.user)
-            shell.notify(request, f"{who} 넘겼음으로 표시했습니다.", reopen=handoff.pk)
+            notify(request, f"{who} 넘겼음으로 표시했습니다.", reopen=handoff.pk)
         return HttpResponseRedirect(request.path, status=303)
     shown = Handoff.objects.exclude(to=Handoff.ACK).select_related(
         "message", "message__paste", "message__decided_by", "done_by"

@@ -22,9 +22,10 @@ from sandcorp_kit.core.tenancy import session_principal
 from sandcorp_kit.perm.effective import with_scopes
 from sandcorp_kit.usage.limits import set_limit
 
+from accounts.notices import NOTICE_KEY
 from accounts.testing import Seat
 from intake import ai as intake_ai
-from intake import mail_settings, shell
+from intake import mail_settings
 from intake.models import FlowDef, FlowSettings, LedgerEntry, MailHead, Message, Paste
 from intake.views import REPLY_QUEUED
 from mailgate import inbound
@@ -284,7 +285,7 @@ def test_staff_forward_confirm_names_customer_not_staff(desk: tuple[Seat, Seat])
     for m, mail in ((fwd, "real@example.com"), (plain, CUSTOMER)):
         form = {"action": "confirm", "f1": "홍고객", "f2": mail, "f3": "견적", "f4": "네"}
         assert a.client.post(a.url(f"m/{m.pk}/"), form).status_code == 303
-        text = a.client.session[shell.NOTICE_KEY]["text"]
+        text = a.client.session[NOTICE_KEY]["text"]
         who = "real@example.com" if m == fwd else "김고객"
         assert text == f"1번 {who} {REPLY_QUEUED}"
     assert _staff(a) not in a.client.get(a.url(f"w/{KEY}/")).content.decode()

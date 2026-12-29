@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import TypedDict
 
-from intake import korean
+from accounts import korean
 from intake.text import norm
 from orders import catalog as parser
 

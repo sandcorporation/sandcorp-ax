@@ -12,9 +12,9 @@ from sandcorp_kit.core.clock import now
 from sandcorp_kit.documents import render
 from sandcorp_kit.documents.templates import wrap_html
 
+from accounts.money import monthly_limit
 from intake import services
 from intake.models import LedgerEntry, Paste
-from intake.money import monthly_limit
 
 A = LedgerEntry.Action
 

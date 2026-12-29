@@ -23,7 +23,7 @@ from typing import Any, Literal
 
 from django.utils import timezone
 
-from intake.money import LIMIT_STOPS
+from accounts.money import LIMIT_STOPS
 
 Button = Literal["confirm", "hold", "fill", "screen", "open", "same", "write"]
 Effect = Literal["confirm", "hold", "fill", "already"]
