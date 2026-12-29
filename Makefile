@@ -20,6 +20,7 @@ ci-lint:
 	python3 scripts/ci/check_timeouts.py
 	python3 scripts/ci/split-lint.py .
 	python3 scripts/ci/check_waits.py
+	python3 scripts/ci/check_direction.py
 	$(UV) python manage.py makemigrations --check --dry-run --settings=config.settings_test
 
 typecheck:
