@@ -19,6 +19,8 @@ from sandcorp_kit.auth.end_session import SOCIAL_PREFIX, enabled_providers, prov
 
 COOKIE = "ax_left"
 STATE_COOKIE = "ax_left_state"
+LOGGED_OUT_KEY = "ax_logged_out"
+"""이 브라우저에서 로그아웃했다는 세션 표시(#412)."""
 _SECONDS = 600  # 인증 서버를 다녀오는 동안
 
 _APP_ENDED = "AX 로그인은 이미 끝나 있었습니다."

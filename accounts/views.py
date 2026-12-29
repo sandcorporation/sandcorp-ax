@@ -8,7 +8,6 @@ from django.contrib.auth.models import User
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
-from sandcorp_kit.auth import session
 from sandcorp_kit.core.errors import NotFound
 from sandcorp_kit.core.models import Membership, Tenant
 from sandcorp_kit.perm.check import check, current_principal
@@ -17,7 +16,7 @@ from sandcorp_kit.usage.errors import LimitConflict
 from sandcorp_kit.usage.limits import MANAGE_SCOPE
 
 from accounts import korean, members, tenancy, tenants
-from accounts.access import LOGGED_OUT_KEY, ask_to_log_in, member_page, operator_page
+from accounts.access import ask_to_log_in, member_page, operator_page
 from accounts.models import Invite
 from accounts.money import LimitForm, limit_initial, set_monthly_limit, usd
 from accounts.notices import NOTICE_KEY, notify
@@ -51,18 +50,6 @@ def home(request: HttpRequest) -> HttpResponse:
         "notice": request.session.pop(NOTICE_KEY, None),
     }
     return render(request, "accounts/home.html", context)
-
-
-@require_POST
-def log_out(request: HttpRequest) -> HttpResponse:
-    """AX 세션을 지우고, 인증 서버의 세션도 끝낼 주소가 있으면 그리로, 없으면 첫 화면으로.
-    이미 나간 뒤(다른 탭·세션 만료)에 눌러도 인증 서버에는 묻고 온다.
-
-    인증 서버 주소에는 ID 토큰이 든다 — 응답의 Location 말고는 어디에도 남기지 않는다."""
-    was_logged_in = request.user.is_authenticated
-    end_session = session.logout(request) if was_logged_in else logout_notice.provider_url()
-    request.session[LOGGED_OUT_KEY] = True
-    return logout_notice.leave(end_session, "app" if was_logged_in else "ended")
 
 
 @require_POST
