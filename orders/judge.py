@@ -12,6 +12,7 @@ from datetime import date, timedelta
 from typing import TypedDict
 
 from intake import korean
+from intake.text import norm
 from orders import catalog as parser
 
 SENDER_MEMORY = timedelta(days=90)
@@ -68,7 +69,7 @@ _HONORIFIC = re.compile(r"(씨|님|사장님|사장)$")
 
 def name_key(name: str) -> str:
     """정규화 이름: 공백·대소문자·존칭을 지운다."""
-    return _HONORIFIC.sub("", parser.norm(name))[:100]
+    return _HONORIFIC.sub("", norm(name))[:100]
 
 
 def find_phone(text: str) -> str:

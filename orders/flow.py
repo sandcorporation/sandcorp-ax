@@ -13,8 +13,10 @@ from typing import Any
 
 from django.contrib.auth.base_user import AbstractBaseUser
 from django.http import HttpRequest, QueryDict
+from django.urls import reverse
 from django.utils import timezone
 from sandcorp_kit.core.clock import now
+from sandcorp_kit.core.context import current_tenant
 from sandcorp_kit.core.principal import Principal
 
 from axhelper.loop import norm
@@ -663,6 +665,10 @@ class OrderFlow(flows.Flow):
     def customer_named(self, name: str) -> str:
         codes = list(Customer.objects.filter(name=name).values_list("code", flat=True)[:2])
         return codes[0] if len(codes) == 1 else ""
+
+    def customer_url(self, code: str) -> str:
+        kwargs = {"slug": current_tenant().slug, "code": code}
+        return reverse("orders:customer_detail", kwargs=kwargs)
 
     def on_ready(self, message: Message) -> None:
         customers.consider(message)

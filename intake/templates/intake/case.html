@@ -2,7 +2,7 @@
 {% load intake_tags %}
 {% block main %}
 <section class="ax-view" aria-labelledby="case-h">
-<div class="sc-page-head"><div><h1 id="case-h" class="sc-page-head-title" tabindex="-1" data-focus>{{ no }}번 {{ name }}</h1><p class="sc-page-head-sub">{{ m.get_state_display }}{% if m.decided_at %} · <span class="ax-mono">{{ m.decided_at|date:"n/j H:i" }}</span>{% endif %}{% if m.customer_code %} · <a class="ax-link" href="{% url 'orders:customer_detail' slug=tenant.slug code=m.customer_code %}" aria-label="{{ name }} {{ m.customer_code }} 거래처 보기">거래처 보기</a>{% endif %}</p></div></div>
+<div class="sc-page-head"><div><h1 id="case-h" class="sc-page-head-title" tabindex="-1" data-focus>{{ no }}번 {{ name }}</h1><p class="sc-page-head-sub">{{ m.get_state_display }}{% if m.decided_at %} · <span class="ax-mono">{{ m.decided_at|date:"n/j H:i" }}</span>{% endif %}{% if m.customer_code %} · <a class="ax-link" href="{{ customer_url }}" aria-label="{{ name }} {{ m.customer_code }} 거래처 보기">거래처 보기</a>{% endif %}</p></div></div>
 {% case_steps m write reply %}
 <div class="sc-panel">
 <div class="sc-panel-section ax-dt-body">

@@ -11,6 +11,7 @@ from functools import cached_property
 from typing import Any
 
 from connector.common_model import EXTRA_PREFIX, OLD_COLUMNS
+from intake.text import norm
 
 
 @dataclass(frozen=True)
@@ -88,10 +89,6 @@ class Reference:
     def pack(self, code: str | None) -> Pack | None:
         found = self.product(code)
         return found.pack if found else None
-
-
-def norm(value: str | None) -> str:
-    return re.sub(r"\s+", "", value or "").lower()
 
 
 def customer_label(ref: Reference, c: Customer | None) -> str:

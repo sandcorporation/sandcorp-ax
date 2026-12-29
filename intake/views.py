@@ -341,6 +341,7 @@ def case_page(request: HttpRequest, slug: str, flow: str, message_id: str) -> Ht
         "m": message,
         "no": message.position + 1,
         "name": chosen.title(card),
+        "customer_url": flows.customer_url(message.customer_code) if message.customer_code else "",
         "purged": PURGED,
         "write": write,
         "reply": getattr(write, "reply", None) if write else None,
@@ -958,6 +959,7 @@ class HandoffRow:
     case_state: str
     erased: bool = False  # 보관 기한이 지나 건 내용을 지웠다(#131-19)
     by: str = ""  # 올린 사람 — 확인한 사람, 보류 넘길 일은 원장 보류 줄의 사람(#163-6)
+    customer_url: str = ""  # 거래처 코드를 아는 줄만
 
     @property
     def name(self) -> str:
@@ -993,6 +995,7 @@ def _handoff_row(h: Handoff) -> HandoffRow:
         m.get_state_display(),
         retention.expired(m.paste),
         person(by) if by else "",
+        flows.customer_url(h.customer_code) if h.customer_code else "",
     )
 
 

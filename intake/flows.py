@@ -294,6 +294,10 @@ class Flow:
         """이 흐름의 거래처 사본에 이름이 `name` 인 곳이 하나뿐이면 그 코드, 아니면 빈 글."""
         return ""
 
+    def customer_url(self, code: str) -> str:
+        """그 거래처의 상세 화면 주소. 거래처 화면이 없는 흐름은 빈 글."""
+        return ""
+
     def headline(self, message: Message) -> str:
         """초안 없이 원문만으로 한 줄(버린 건 목록 등). 무슨 건인지(누구·무엇)가 앞에 온다."""
         return message.text
@@ -489,6 +493,15 @@ def save_draft(message: Message, update_fields: Sequence[str] | None = None) -> 
 def customer_named(name: str) -> str:
     """거래처 사본을 가진 코드 업무에 묻는다. 이름이 정확히 한 곳일 때만 코드."""
     return next((code for f in _flows.values() if (code := f.customer_named(name))), "")
+
+
+def customer_url(code: str) -> str:
+    """거래처 코드(`customer_code`·`customer_named`)의 상세 화면 주소. 거래처 화면을 가진 코드
+    업무가 등록돼 있어야 한다."""
+    url = next((url for f in _flows.values() if (url := f.customer_url(code))), "")
+    if not url:
+        raise RuntimeError("거래처 화면을 가진 업무가 등록되지 않았습니다")
+    return url
 
 
 def mail_subject(message: Message) -> str:
