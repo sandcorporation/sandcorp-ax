@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from datetime import UTC, datetime
+
 import pytest
 from playwright.sync_api import Page, expect
 from pytest_django.live_server_helper import LiveServer
+from sandcorp_kit.core.clock import FixedClock, use_clock
 from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import seat
@@ -17,6 +21,13 @@ pytestmark = [
     pytest.mark.timeout(3, func_only=True),
     pytest.mark.usefixtures("recorded_drafts"),
 ]
+
+
+@pytest.fixture(autouse=True)
+def on_the_recorded_day() -> Iterator[None]:
+    """녹화한 초안은 그 날 밖에서 읽으면 날짜가 밀린다."""
+    with use_clock(FixedClock(datetime(2026, 12, 14, 3, 0, tzinfo=UTC))):
+        yield
 
 
 @pytest.mark.parametrize("width", [1280, 390])

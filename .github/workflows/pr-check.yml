@@ -90,7 +90,7 @@ jobs:
     env:
       TEST_CPU_LIMIT: "1.5"
       # make 를 거치지 않는 「바뀐 시험」도 같은 DB 로 붙는다.
-      DB_PORT: "45432"
+      DB_PORT: "15432"
       DB_PASSWORD: local-only
       TESTS: ${{ needs.plan.outputs.tests }}
     steps:
@@ -157,7 +157,7 @@ jobs:
     timeout-minutes: 10
     env:
       TEST_CPU_LIMIT: "1.5"
-      DB_PORT: "45432"
+      DB_PORT: "15432"
       DB_PASSWORD: local-only
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0

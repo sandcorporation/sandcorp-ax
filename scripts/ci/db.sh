@@ -14,7 +14,7 @@ sql() { docker exec -i "$name" psql -q -v ON_ERROR_STOP=1 -U ax "$@"; }
 
 case "${1:-}" in
   start)
-    (docker run -d --name "$name" --tmpfs /var/lib/postgresql -p 45432:5432 \
+    (docker run -d --name "$name" --tmpfs /var/lib/postgresql -p 15432:5432 \
       -e POSTGRES_USER=ax -e POSTGRES_PASSWORD=local-only -e POSTGRES_DB=ax \
       "$image" -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c jit=off \
       >"$log" 2>&1 &)
