@@ -18,10 +18,9 @@ from sandcorp_kit.usage.limits import REASON_MAX, effective, set_limit
 from sandcorp_kit.usage.models import UsageLimit
 
 from accounts.access import operator_page
-from intake import flow_defs, flows, report
+from intake import flow_defs, flows, report, slack_expiry
 from intake.models import FlowSettings
 from intake.money import limit_usd, monthly_limit, usd
-from slack import expiry
 
 SLACK_WINDOW = timedelta(hours=24)
 
@@ -123,7 +122,7 @@ def tenant_flow(request: HttpRequest, slug: str, flow: str = "") -> HttpResponse
             "chosen": chosen,
             "flows": flow_defs.flow_rows(),
             "limit_usd": monthly_limit(),
-            "slack_failed": expiry.dropped(now() - SLACK_WINDOW),
-            "slack_unfixed": expiry.unfixed(now() - SLACK_WINDOW),
+            "slack_failed": slack_expiry.dropped(now() - SLACK_WINDOW),
+            "slack_unfixed": slack_expiry.unfixed(now() - SLACK_WINDOW),
         }
         return render(request, "intake/ops_flow.html", context)

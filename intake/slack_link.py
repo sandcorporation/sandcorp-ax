@@ -1,12 +1,14 @@
-"""Slack 연결·채널 목록의 얇은 경계. 화면은 이것만 부른다.
+"""Slack 연결·채널 목록·고른 알림 채널의 얇은 경계. 화면은 이것만 부른다.
 
 실제 연결(OAuth·설치 줄·채널 목록·끊기)은 `slack.link.KitSlack` 이 kit `kit_slack` 으로 채운다
-(앱 ready 가 꽂는다). 시험은 `use()` 로 가짜를 꽂는다.
+(앱 ready 가 꽂는다). 시험은 `use()` 로 가짜를 꽂는다. 고른 채널은 `slack` 앱의 표에 담기며
+`use_store()` 로 꽂는다.
 모든 함수는 지금 테넌트 문맥에서 부른다.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal, Protocol
@@ -14,6 +16,7 @@ from typing import Literal, Protocol
 from django.http import HttpRequest
 
 type State = Literal["none", "on", "revoked"]
+type Saved = Mapping[str, tuple[str, str]]  # 자리(`work_channel`·`admin_channel`) → (id, 이름)
 
 
 @dataclass(frozen=True)
@@ -54,6 +57,16 @@ class SlackLink(Protocol):
         ...
 
 
+class ChannelStore(Protocol):
+    """고른 알림 채널을 담아 두는 곳."""
+
+    def saved(self) -> Saved: ...
+
+    def save(self, chosen: Mapping[str, Channel | None]) -> None:
+        """자리마다 고른 채널(없으면 None)을 저장한다. 이름은 고를 때 본 그대로."""
+        ...
+
+
 class NotConnected:
     def connection(self) -> Connection:
         return Connection("none")
@@ -80,3 +93,17 @@ def use(new: SlackLink) -> SlackLink:
     global _link
     old, _link = _link, new
     return old
+
+
+_store: ChannelStore | None = None
+
+
+def store() -> ChannelStore:
+    if _store is None:
+        raise RuntimeError("Slack 채널 저장소가 등록되지 않았습니다")
+    return _store
+
+
+def use_store(new: ChannelStore) -> None:
+    global _store
+    _store = new

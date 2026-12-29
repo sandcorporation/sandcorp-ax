@@ -28,10 +28,11 @@ from accounts.testing import Seat, seat
 from connector import writes
 from connector.models import Job, Write
 from intake import flows, services, slack_cases
+from intake import slack_expiry as expiry
 from intake.models import FlowDef, FlowSettings, Message, Paste
 from orders import reference
 from orders.tests.test_intake_read import _answer, _case, _line, _quote
-from slack import cards, expiry
+from slack import cards
 from slack.cards import CASE, WRITE
 from slack.models import SlackChannels
 
