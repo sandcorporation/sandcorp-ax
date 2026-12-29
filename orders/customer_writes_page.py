@@ -18,6 +18,7 @@ from django.utils import timezone
 from sandcorp_kit.core.clock import now
 
 from accounts.access import member_page
+from accounts.notices import notify
 from connector import mapping
 from connector.models import Job, Write
 from intake import flows, shell
@@ -381,5 +382,5 @@ def customer_writes(request: HttpRequest, slug: str) -> HttpResponse:
     else:
         proposal.refresh_from_db()
         text = f"{name} {DONE[act]} · {State(proposal.state).label}"
-    shell.notify(request, text, focus=proposal.pk)
+    notify(request, text, focus=proposal.pk)
     return HttpResponseRedirect(request.path, status=303)

@@ -220,8 +220,8 @@ class Helper(TenantScoped):
 class Write(TenantScoped):
     """확인한 건 하나의 쓰기 상태 — 보내는 곳(`target`)이 엑셀이면 일감, 메일 답장이면 `ReplyMail`.
 
-    엑셀 쓰기는 일감이 끝날 때마다(`connector.writes`), 답장은 `mailgate.reply.reply_next` 로만
-    상태가 바뀐다(`connector.replies`). 답장의 대기·실패는 엑셀과 같은 값을 쓴다.
+    엑셀 쓰기는 일감이 끝날 때마다(`intake.writes`), 답장은 `mailgate.reply.reply_next` 로만
+    상태가 바뀐다(`intake.replies`). 답장의 대기·실패는 엑셀과 같은 값을 쓴다.
     """
 
     class Target(models.TextChoices):

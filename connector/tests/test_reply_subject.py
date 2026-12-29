@@ -5,7 +5,7 @@ from typing import Any, cast
 
 import pytest
 
-from connector.replies import _subject
+from intake.replies import _subject
 
 
 @pytest.mark.parametrize(

@@ -27,8 +27,7 @@ from sandcorp_kit.mailbox import service
 from sandcorp_kit.mailbox.models import MailConnection
 from sandcorp_kit.mailbox.provider import MessageHead
 
-from connector import replies
-from intake import flows
+from intake import flows, replies
 from intake.mail_in import Via, context, dedupe_key, receive_mail
 from intake.mailbox_link import broke_at, days_down
 from intake.models import FlowSettings, MailboxPoll, MailHead

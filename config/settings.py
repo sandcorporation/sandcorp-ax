@@ -188,10 +188,10 @@ AX_MAIL_FROM = env.text("MAIL_FROM")
 # 보낸 이 해시(HMAC) 키. 비우면 `SECRET_KEY` 에서 파생한다.
 AX_MAIL_SENDER_HASH_KEY = env.text("MAIL_SENDER_HASH_KEY")
 # 웹훅 다음 단계: 인바운드는 받는 주소 → 테넌트 → 거름 → 건(`intake.mail_in`), 반송·수신 거부는
-# 답장 상태·막힌 주소(`connector.replies`).
+# 답장 상태·막힌 주소(`intake.replies`).
 AX_MAIL_HOOKS = {
     "inbound": "intake.mail_in.receive",
-    "delivery": "connector.replies.on_delivery",
+    "delivery": "intake.replies.on_delivery",
 }
 _MAIL_SLOTS = {"mailgate.service": AX_MAIL_SERVICE} if AX_MAIL_SERVICE else {}
 _MAIL_ADAPTERS = (

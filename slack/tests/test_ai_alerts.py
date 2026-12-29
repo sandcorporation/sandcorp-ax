@@ -31,10 +31,10 @@ from sandcorp_kit.slack import fake, service
 from sandcorp_kit.slack.models import SlackCard
 from sandcorp_kit.usage.limits import set_limit
 
+from accounts.money import LIMIT_STOPS
 from accounts.testing import Seat, seat
 from intake import ai as intake_ai
 from intake.models import LedgerEntry
-from intake.money import LIMIT_STOPS
 from orders import reference
 from slack import cards
 from slack.cards import LIMIT

@@ -19,9 +19,10 @@ from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import current_tenant
 from sandcorp_kit.mailbox import conf
 
+from accounts import korean
 from accounts.access import member_page
-from connector import replies
-from intake import korean, mailbox_link, shell
+from accounts.notices import notify
+from intake import mailbox_link, replies, shell
 from intake.mailbox_link import Connection, Outcome
 from intake.models import FlowDef, FlowSettings
 from mailgate.service import INLET_LABELS, OUTLET_LABELS
@@ -214,7 +215,7 @@ class Card:
 
 def _start(request: HttpRequest, url: str) -> HttpResponse:
     if not url:
-        shell.notify(request, NOT_AVAILABLE)
+        notify(request, NOT_AVAILABLE)
         return HttpResponseRedirect(request.path, status=303)
     return HttpResponseRedirect(url, status=303)
 
@@ -325,7 +326,7 @@ def _disconnect(request: HttpRequest) -> HttpResponse:
         mailbox_link.disconnect(request, c.id)
         done = release(c.id)
     said = " ".join([f"연결을 끊었습니다: {c.address}.", *tell(done, done=True)])
-    shell.notify(request, said, focus=True)
+    notify(request, said, focus=True)
     return HttpResponseRedirect(request.path, status=303)
 
 

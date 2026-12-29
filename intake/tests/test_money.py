@@ -4,7 +4,7 @@ import re
 from decimal import Decimal
 from pathlib import Path
 
-from intake.money import usd
+from accounts.money import usd
 
 ROOT = Path(__file__).parents[2]
 

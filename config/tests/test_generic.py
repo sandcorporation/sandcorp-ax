@@ -14,7 +14,7 @@ NEW = [
     "connector/migrations/0011_snapshot_source.py",
     "connector/migrations/0012_sheetbinding_from_csv.py",
     "orders/export.py",
-    "web/templates/web/_copy_origin.html",
+    "intake/templates/intake/_copy_origin.html",
 ]
 # 농자재 낱말·단위(수량 뒤의 「포」, 따옴표 속 단위)와 옛 고정 거래처 칸.
 FARM_ONLY = re.compile(

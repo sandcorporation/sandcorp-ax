@@ -21,6 +21,7 @@ from sandcorp_kit.core.context import current_tenant
 from sandcorp_kit.perm.check import current_principal
 
 from accounts.access import member_page
+from accounts.notices import notify
 from axhelper.excel import col_index
 from connector import files, headers, jobs, mapping
 from connector.common_model import (
@@ -425,7 +426,7 @@ def _confirm(request: HttpRequest) -> HttpResponse:
         f"판 {version} 그대로 확인됨 · 역할 저장됨" if version == before else f"판 {version} 확인됨"
     )
     copies = files.copy_mapped()
-    shell.notify(request, " · ".join([said, *copies.results]))
+    notify(request, " · ".join([said, *copies.results]))
     if copies.errors:
         return _render(request, sections(), errors=copies.errors, error_title=NOT_COPIED)
     return _back()
@@ -776,7 +777,7 @@ def ledger_upload(request: HttpRequest, slug: str) -> HttpResponse:
         said.append(f"새로 맞출 구역: {', '.join(todo)}")
         tab, i = next(iter(todo.items()))
         link = (f"{tab} 맞추기", f"#lm-{i}-h")  # 새 구역은 화면 밖에 생긴다
-    shell.notify(request, " · ".join(said), link=link)
+    notify(request, " · ".join(said), link=link)
     if done.copies.errors:
         _restore(request, shown, bool(_reading()))
         return _render(request, shown, errors=done.copies.errors, error_title=NOT_COPIED)

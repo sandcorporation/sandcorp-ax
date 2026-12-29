@@ -22,8 +22,7 @@ from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.core.ops import system_principal
 
 from accounts import tenants
-from connector import replies
-from intake import ai, flows, services
+from intake import ai, flows, replies, services
 from intake.config_flow import ConfigFlow
 from intake.models import FlowSettings, MailHead, Paste
 from mailgate import inbound

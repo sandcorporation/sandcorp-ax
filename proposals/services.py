@@ -16,9 +16,9 @@ from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.errors import NotFound
 from sandcorp_kit.core.scopes import has_scope
 
+from accounts import korean
 from connector import jobs
 from connector.models import Job, SnapshotRow
-from intake import korean
 from intake.models import LedgerEntry, Message
 from proposals.models import CustomerProposal, ProposalMessage
 from proposals.transitions import (

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -15,7 +16,6 @@ from sandcorp_kit.core.errors import InvalidArgs
 
 from connector import cells, mapping
 from connector.models import LedgerFile, Snapshot, SnapshotRow
-from intake import flows
 
 MAX_ROWS = 50_000
 MAX_BYTES = 5 * 1024 * 1024
@@ -26,6 +26,33 @@ class Received:
     snapshot: Snapshot
     unchanged: bool
     mismatches: list[str]
+
+
+# 사본을 받을 때 업무가 하는 일 — 위 앱이 등록한다.
+_row_checks: list[Callable[[str, str, Mapping[str, Any]], str]] = []
+_copy_hooks: list[Callable[[str, list[dict[str, Any]]], None]] = []
+
+
+def on_row_check(hook: Callable[[str, str, Mapping[str, Any]], str]) -> None:
+    """`hook(시트, 키, 값)` 이 낸 글이 그 줄을 거절하는 까닭이다. 빈 글이면 받는다."""
+    _row_checks.append(hook)
+
+
+def row_problem(sheet: str, key: str, values: Mapping[str, Any]) -> str:
+    if not _row_checks:
+        raise RuntimeError("올린 파일의 줄 검사가 등록되지 않았습니다")
+    return next((p for check in _row_checks if (p := check(sheet, key, values))), "")
+
+
+def on_copy(hook: Callable[[str, list[dict[str, Any]]], None]) -> None:
+    _copy_hooks.append(hook)
+
+
+def copied(sheet: str, rows: list[dict[str, Any]]) -> None:
+    if not _copy_hooks:
+        raise RuntimeError("사본을 받는 일이 등록되지 않았습니다")
+    for hook in _copy_hooks:
+        hook(sheet, rows)
 
 
 def _rows(raw: object) -> list[tuple[int, str, dict[str, Any]]]:
@@ -90,8 +117,7 @@ def receive(
     )
     clean = [kept | {"code": key} for _, key, kept in rows if key and counts[key] == 1]
     try:
-        for flow in flows.for_sheet(sheet):
-            flow.on_snapshot(sheet, clean)
+        copied(sheet, clean)
     except (KeyError, TypeError, ValueError) as e:  # 필요한 칸이 빠진 줄
         raise InvalidArgs(f"{sheet} 줄에 빠진 칸이 있다: {e}") from e
     return Received(snapshot, False, _mismatches(snapshot))

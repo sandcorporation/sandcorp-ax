@@ -12,7 +12,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 
-from intake import korean
+from accounts import korean
 
 
 class State(StrEnum):

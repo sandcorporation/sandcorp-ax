@@ -14,10 +14,10 @@ from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.core.errors import NotFound
 from sandcorp_kit.core.models import Tenant
 
+from accounts import korean
 from accounts.testing import Seat
 from connector import jobs
 from connector.models import Job, Snapshot, SnapshotRow
-from intake import korean
 from intake.models import LedgerEntry, Message, Paste
 from proposals import services
 from proposals.models import CustomerProposal

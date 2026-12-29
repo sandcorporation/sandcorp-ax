@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from contextlib import suppress
 
 from django.contrib.auth import get_user_model
@@ -17,7 +18,7 @@ from sandcorp_kit.slack import install, posting, service
 from sandcorp_kit.slack.models import SlackInstallation
 
 from intake.slack_cases import person
-from intake.slack_link import Channel, ChannelsUnavailable, Connection, State
+from intake.slack_link import Channel, ChannelsUnavailable, Connection, Saved, State
 from slack import cards
 from slack.models import SlackChannels
 
@@ -39,6 +40,24 @@ def started_slugs(request: HttpRequest) -> list[str]:
     """돌아올 곳으로 적어 둔 업무 공간 — 옛 세션 값이 글 하나여도 목록으로 읽는다."""
     raw = request.session.get(BACK_KEY, [])
     return [str(x) for x in ([raw] if isinstance(raw, str) else raw)]
+
+
+class ChannelRows:
+    """`intake.slack_link.ChannelStore` — 문맥 테넌트의 `SlackChannels` 줄."""
+
+    def saved(self) -> Saved:
+        row = SlackChannels.current()
+        return {
+            "work_channel": (row.work_channel_id, row.work_channel_name),
+            "admin_channel": (row.admin_channel_id, row.admin_channel_name),
+        }
+
+    def save(self, chosen: Mapping[str, Channel | None]) -> None:
+        row = SlackChannels.current()
+        for slot, channel in chosen.items():
+            setattr(row, f"{slot}_id", channel.id if channel else "")
+            setattr(row, f"{slot}_name", channel.name if channel else "")
+        row.save()
 
 
 class KitSlack:

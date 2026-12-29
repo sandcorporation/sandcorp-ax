@@ -11,6 +11,7 @@ from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect
 from django.shortcuts import render
 
 from accounts.access import member_page
+from accounts.notices import notify
 from intake import flows, shell
 from orders import wordmap
 from orders.draft import key_of
@@ -114,10 +115,10 @@ def words(request: HttpRequest, slug: str) -> HttpResponse:
             at = ids.index(row.pk) if row.pk in ids else len(ids)
             wordmap.remove(row.pk)
             spot = next((f"w-{x}" for x in ids[at + 1 : at + 2]), "words")
-            shell.notify(request, f"「{row.word}」 지움", focus=spot)
+            notify(request, f"「{row.word}」 지움", focus=spot)
         elif act == "promote" and wordmap.can_promote(row):
             wordmap.promote(row)
-            shell.notify(request, f"「{row.word}」 전체로 올림", focus=f"w-{row.pk}")
+            notify(request, f"「{row.word}」 전체로 올림", focus=f"w-{row.pk}")
         elif act == "edit":
             typed = {k: request.POST.get(k, "").replace("\x00", "") for k in ("word", "code")}
             typed["ratio"] = request.POST.get("ratio", "")[:32]
@@ -128,7 +129,7 @@ def words(request: HttpRequest, slug: str) -> HttpResponse:
             except wordmap.Invalid as e:
                 errors, picked = {e.field: str(e)}, row.pk
             else:
-                shell.notify(request, f"「{typed['word'].strip()}」 고침", focus=f"w-{kept_id}")
+                notify(request, f"「{typed['word'].strip()}」 고침", focus=f"w-{kept_id}")
         else:
             raise Http404
         if not errors:

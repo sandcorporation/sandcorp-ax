@@ -13,10 +13,12 @@ from django.utils import timezone
 from sandcorp_kit.core.clock import now
 from sandcorp_kit.perm.check import current_principal
 
+from accounts import korean
 from accounts.access import member_page
+from accounts.notices import notify
 from connector import snapshots
 from connector.models import Snapshot
-from intake import flows, korean, shell
+from intake import flows, shell
 from intake import services as intake_services
 from intake import views as intake_views
 from intake.models import LedgerEntry, Message, Printout
@@ -76,7 +78,7 @@ def _customer_step(request: HttpRequest, message_id: str) -> HttpResponse:
     def done(text: str, url: str = back, focus: bool | str = True) -> HttpResponse:
         if late:  # 고친 값이 안 들어갔다 — 알리고 그 건을 보여 준다
             return intake_views.decided(request, message, f"{text.rstrip('.')} · {late}")
-        shell.notify(request, text, focus=focus)
+        notify(request, text, focus=focus)
         return HttpResponseRedirect(url, status=303)
 
     def accepted() -> None:
@@ -190,7 +192,7 @@ def _price_taken(
     at = next((i for i, x in enumerate(before) if x.id == line_id), len(before))
     label = "".join(f"{x.customer} · {x.item} " for x in before[at : at + 1])
     spot = next((f"p-{x.id}" for x in before[at + 1 :] if x.sending is None), "prices")
-    shell.notify(request, f"{label}단가 {price:,}원 넣음", focus=spot)
+    notify(request, f"{label}단가 {price:,}원 넣음", focus=spot)
 
 
 @member_page("intake.paste")
@@ -276,7 +278,7 @@ def dispatch_board(request: HttpRequest, slug: str) -> HttpResponse:
                     p = dispatch.print_round(day, action.removeprefix("print:"), request.user)
                     to = reverse("orders:printout", kwargs={"slug": slug, "printout_id": p.pk})
                     if saved.missing:
-                        shell.notify(request, _missing_text(saved.missing))
+                        notify(request, _missing_text(saved.missing))
                     return HttpResponseRedirect(to, status=303)
         except dispatch.NotARound:
             return HttpResponse(status=400)
@@ -286,7 +288,7 @@ def dispatch_board(request: HttpRequest, slug: str) -> HttpResponse:
             query = urlencode({"day": day.isoformat(), "round": str(empty), "empty": str(empty)})
             return HttpResponseRedirect(f"{back}?{query}", status=303)
         back = reverse("orders:dispatch", kwargs={"slug": slug})
-        shell.notify(request, _saved_text(saved))
+        notify(request, _saved_text(saved))
         query = f"day={day.isoformat()}&round={request.POST.get('round', '')}"
         return HttpResponseRedirect(f"{back}?{query}", status=303)
     board = dispatch.board(day)

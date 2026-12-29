@@ -16,8 +16,9 @@ from connector import mapping
 from connector.models import ColumnMap, Snapshot
 from intake import flows, shell
 from intake.models import Handoff, Message
+from intake.text import norm
 from orders import customers, reference, services
-from orders.catalog import md, norm
+from orders.catalog import md
 from orders.flow import qty_text
 from orders.ledger import row_item_label
 from orders.models import Customer

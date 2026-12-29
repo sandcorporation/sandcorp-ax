@@ -12,7 +12,7 @@ from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.core.models import Tenant
 from sandcorp_kit.slack.models import SlackInstallation
 
-from intake import shell
+from accounts.notices import notify
 from intake.flow_settings import FOCUS
 from slack import cards
 from slack.link import BACK_KEY, started_slugs
@@ -55,13 +55,13 @@ def back(request: HttpRequest) -> HttpResponse:
         return HttpResponseRedirect("/", status=303)
     started = started_slugs(request)
     if not started:
-        shell.notify(request, NOT_STARTED)
+        notify(request, NOT_STARTED)
         return HttpResponseRedirect("/", status=303)
     slug = _which(started, request.GET.get("slack") == "connected")
     request.session[BACK_KEY] = [x for x in started if x != slug]
     tenant = Tenant.objects.filter(slug=slug).first()
     if tenant is None:
-        shell.notify(request, NOT_STARTED)
+        notify(request, NOT_STARTED)
         return HttpResponseRedirect("/", status=303)
     if request.GET.get("slack") == "error":
         text = REFUSED.get(request.GET.get("reason", ""), SLACK_ERROR)
@@ -74,7 +74,7 @@ def back(request: HttpRequest) -> HttpResponse:
             channels.connected_by = request.user
             channels.save()
             cards.post_backlog()  # 끊긴 동안 온 확인 대기 건
-    shell.notify(request, text, focus=FOCUS)
+    notify(request, text, focus=FOCUS)
     return HttpResponseRedirect(
         reverse("intake:flow_settings", kwargs={"slug": tenant.slug}), status=303
     )

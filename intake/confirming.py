@@ -18,8 +18,7 @@ from django.contrib.auth.models import AbstractBaseUser
 from django.db import transaction
 from django.http import QueryDict
 
-from connector import writes
-from intake import flows, services
+from intake import flows, services, writes
 from intake.card_hooks import CARD_HOOKS, card_changed, on_card_change
 from intake.models import Message
 

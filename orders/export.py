@@ -17,9 +17,10 @@ from openpyxl import Workbook
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 
 from axhelper.excel import col_index
-from connector import mapping, snapshots, writes
+from connector import mapping, snapshots
 from connector.common_model import FIELDS
 from connector.models import ColumnMap
+from intake import writes
 from orders import flow, ledger, services
 from orders.models import OrderLine
 

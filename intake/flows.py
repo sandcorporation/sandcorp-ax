@@ -294,6 +294,10 @@ class Flow:
         """이 흐름의 거래처 사본에 이름이 `name` 인 곳이 하나뿐이면 그 코드, 아니면 빈 글."""
         return ""
 
+    def customer_url(self, code: str) -> str:
+        """그 거래처의 상세 화면 주소. 거래처 화면이 없는 흐름은 빈 글."""
+        return ""
+
     def headline(self, message: Message) -> str:
         """초안 없이 원문만으로 한 줄(버린 건 목록 등). 무슨 건인지(누구·무엇)가 앞에 온다."""
         return message.text
@@ -491,6 +495,15 @@ def customer_named(name: str) -> str:
     return next((code for f in _flows.values() if (code := f.customer_named(name))), "")
 
 
+def customer_url(code: str) -> str:
+    """거래처 코드(`customer_code`·`customer_named`)의 상세 화면 주소. 거래처 화면을 가진 코드
+    업무가 등록돼 있어야 한다."""
+    url = next((url for f in _flows.values() if (url := f.customer_url(code))), "")
+    if not url:
+        raise RuntimeError("거래처 화면을 가진 업무가 등록되지 않았습니다")
+    return url
+
+
 def mail_subject(message: Message) -> str:
     """메일로 받은 건의 메일 제목(메일이 아니거나 제목이 없으면 빈 글)."""
     draft = message.draft if isinstance(message.draft, Mapping) else {}
@@ -506,3 +519,14 @@ def label_of(message: Message) -> str:
 
 def for_sheet(sheet: str) -> list[Flow]:
     return [f for f in available() if sheet in f.sheets]
+
+
+def row_problem(sheet: str, key: str, values: Mapping[str, Any]) -> str:
+    """그 사본을 쓰는 업무들이 올린 파일의 줄에 대는 까닭(첫 것). 없으면 빈 글."""
+    return next((p for f in for_sheet(sheet) if (p := f.row_problem(sheet, key, values))), "")
+
+
+def copied(sheet: str, rows: list[dict[str, Any]]) -> None:
+    """사본을 새로 받았다 — 그 사본을 쓰는 업무마다 `on_snapshot`."""
+    for f in for_sheet(sheet):
+        f.on_snapshot(sheet, rows)

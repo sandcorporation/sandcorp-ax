@@ -16,9 +16,9 @@ from sandcorp_kit.core.clock import FixedClock, use_clock
 from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat, assert_closed, assert_isolated, seat
-from connector import jobs, snapshots, writes
+from connector import jobs, snapshots
 from connector.models import ColumnMap, Helper, Job, Write
-from intake import flows
+from intake import flows, writes
 from intake.models import LedgerEntry, Message
 from intake.tests.test_ledger_copy import (
     DAY,

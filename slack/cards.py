@@ -52,11 +52,11 @@ from sandcorp_kit.slack.cards import (
 from sandcorp_kit.slack.models import SlackCard, SlackInstallation
 
 from accounts import tenants
+from accounts.money import monthly_limit, usd
 from connector.models import Write
 from intake import confirming, report, retention, services, shell, slack_card, slack_cases
 from intake.card_hooks import Percent
 from intake.models import Message
-from intake.money import monthly_limit, usd
 from slack import customer
 from slack.models import AlreadyShown, SlackChannels
 

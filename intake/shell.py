@@ -21,14 +21,14 @@ from sandcorp_kit.mailbox.models import MailConnection
 from sandcorp_kit.perm.check import Allowed, check, current_principal
 from sandcorp_kit.usage.models import UsageLimit
 
-from connector import replies, snapshots, writes
+from accounts.money import LIMIT_STOPS, monthly_limit
+from accounts.notices import NOTICE_KEY
+from connector import snapshots
 from connector.models import Helper, Write
-from intake import flows, report, slack_link
+from intake import flows, replies, report, slack_link, writes
 from intake.models import FlowSettings, LedgerEntry, Message
-from intake.money import LIMIT_STOPS, monthly_limit
 
 HELPER_STALE = timedelta(minutes=2)  # 도우미는 5초마다 온다 — 2분 안 오면 꺼짐
-NOTICE_KEY = "ax_notice"
 ADMIN_TABS = ("settings", "flow_settings", "mailbox", "ledger_map", "report")
 
 
@@ -70,26 +70,6 @@ class HelperState:
 
 def can(request: HttpRequest, scope: str) -> bool:
     return isinstance(check(current_principal(request), scope), Allowed)
-
-
-def notify(
-    request: HttpRequest,
-    text: str,
-    undo: str = "",
-    focus: bool | str = False,
-    reopen: int = 0,
-    link: tuple[str, str] | None = None,
-) -> None:
-    """다음 화면에 한 번 띄울 알림. `undo` 는 되살릴 건 id, `reopen` 은 처리함을 되돌릴 넘길 일 id,
-    `link` 는 (글, 주소)로 알림에 붙는 길, `focus` 면 다음 화면이 초점을 옮긴다
-    (글이면 옮길 자리 이름 — 화면이 `data-focus` 를 단다)."""
-    request.session[NOTICE_KEY] = {
-        "text": text,
-        "undo": undo,
-        "focus": focus,
-        "reopen": reopen,
-        "link": link,
-    }
 
 
 @dataclass(frozen=True)
@@ -318,6 +298,20 @@ def _my_tenants(request: HttpRequest) -> list[dict[str, Any]]:
     ]
 
 
+def _toast(request: HttpRequest) -> dict[str, Any] | None:
+    """알림(`accounts.notices.notify`)에 되살리기·되돌리기 주소를 붙인다."""
+    toast: dict[str, Any] | None = request.session.pop(NOTICE_KEY, None)
+    if toast is None:
+        return None
+    slug = current_tenant().slug
+    if toast["undo"]:
+        kwargs = {"slug": slug, "message_id": toast["undo"]}
+        toast["undo_url"] = reverse("intake:decide", kwargs=kwargs)
+    if toast["reopen"]:
+        toast["reopen_url"] = reverse("intake:handoffs", kwargs={"slug": slug})
+    return toast
+
+
 def context(request: HttpRequest, tab: str, title: str = "") -> dict[str, Any]:
     """공통 틀 문맥. `tab` 은 메뉴에서 지금 쪽, `title` 은 경로 끝 이름."""
     flow = flow_of(request)
@@ -364,5 +358,5 @@ def context(request: HttpRequest, tab: str, title: str = "") -> dict[str, Any]:
         "mail_cut": cut
         and tab != "mailbox"
         and (can(request, "flow.manage") or mail_cut_stops_work()),
-        "toast": request.session.pop(NOTICE_KEY, None),
+        "toast": _toast(request),
     }

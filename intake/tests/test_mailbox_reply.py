@@ -32,9 +32,8 @@ from sandcorp_kit.mailbox.outbound import use_network
 from sandcorp_kit.mailbox.testing import RECORDED, FakeProviders
 
 from accounts.testing import Seat, seat
-from connector import replies
 from connector.models import Write
-from intake import mailbox_alert, mailbox_page
+from intake import mailbox_alert, mailbox_page, replies
 from intake.mail_settings import REPLY_TO_HINT
 from intake.models import FlowDef, FlowSettings, MailHead, Message
 from intake.tests.mailbox_kit import ASK, FLOW, HELP, INBOX, PAGE, SALES, go

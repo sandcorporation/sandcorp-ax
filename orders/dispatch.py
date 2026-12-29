@@ -10,8 +10,7 @@ from typing import Any, TypedDict
 from django.contrib.auth.models import AbstractBaseUser
 from django.db import transaction
 
-from connector import writes
-from intake import printing
+from intake import printing, writes
 from intake.models import Printout
 from orders import reference, services
 from orders.catalog import Reference, apart

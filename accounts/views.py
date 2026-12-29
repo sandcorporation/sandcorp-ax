@@ -8,7 +8,6 @@ from django.contrib.auth.models import User
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
-from sandcorp_kit.auth import session
 from sandcorp_kit.core.errors import NotFound
 from sandcorp_kit.core.models import Membership, Tenant
 from sandcorp_kit.perm.check import check, current_principal
@@ -16,12 +15,12 @@ from sandcorp_kit.perm.roles import RoleProtected, find_membership
 from sandcorp_kit.usage.errors import LimitConflict
 from sandcorp_kit.usage.limits import MANAGE_SCOPE
 
-from accounts import members, tenancy, tenants
-from accounts.access import LOGGED_OUT_KEY, ask_to_log_in, member_page, operator_page
+from accounts import korean, members, tenancy, tenants
+from accounts.access import ask_to_log_in, member_page, operator_page
 from accounts.models import Invite
-from intake import korean, shell
-from intake.money import usd
-from intake.ops import NOT_AI, LimitForm, flow_summary, limit_initial, set_monthly_limit
+from accounts.money import LimitForm, limit_initial, set_monthly_limit, usd
+from accounts.notices import NOTICE_KEY, notify
+from accounts.screens import NOT_AI, screens
 from web import logout_notice
 
 # 키트 소셜 콜백은 시작 때 `next` 가 없으면 JSON 을 돌려준다 — 화면 링크는 늘 돌아갈 곳을 준다.
@@ -43,26 +42,14 @@ def home(request: HttpRequest) -> HttpResponse:
     invites = members.open_invites(user.email)
     operator = members.is_operator(user)
     if len(joined) == 1 and not invites and not operator:
-        return redirect("intake:inbox", slug=joined[0].slug)
+        return redirect(screens().home_url(joined[0].slug))
     context = {
-        "tenants": joined,
+        "tenants": [(t, screens().home_url(t.slug)) for t in joined],
         "invites": invites,
         "operator": operator,
-        "notice": request.session.pop(shell.NOTICE_KEY, None),
+        "notice": request.session.pop(NOTICE_KEY, None),
     }
     return render(request, "accounts/home.html", context)
-
-
-@require_POST
-def log_out(request: HttpRequest) -> HttpResponse:
-    """AX 세션을 지우고, 인증 서버의 세션도 끝낼 주소가 있으면 그리로, 없으면 첫 화면으로.
-    이미 나간 뒤(다른 탭·세션 만료)에 눌러도 인증 서버에는 묻고 온다.
-
-    인증 서버 주소에는 ID 토큰이 든다 — 응답의 Location 말고는 어디에도 남기지 않는다."""
-    was_logged_in = request.user.is_authenticated
-    end_session = session.logout(request) if was_logged_in else logout_notice.provider_url()
-    request.session[LOGGED_OUT_KEY] = True
-    return logout_notice.leave(end_session, "app" if was_logged_in else "ended")
 
 
 @require_POST
@@ -75,7 +62,7 @@ def accept_invite(request: HttpRequest, invite_id: int) -> HttpResponse:
     if invite is None:
         raise Http404
     # 회사가 하나면 처리함의 알림으로, 여럿이면 첫 화면의 알림으로 뜬다
-    shell.notify(request, f"{invite.tenant.name} 초대를 받아들였습니다.")
+    notify(request, f"{invite.tenant.name} 초대를 받아들였습니다.")
     return HttpResponseRedirect("/", status=303)
 
 
@@ -159,7 +146,15 @@ def _ops_page(
     occupied = tenants.occupied(found)
     context = {
         "form": form,
-        "tenants": [(t, members.first_admin_invite(t), t.pk not in occupied) for t in found],
+        "tenants": [
+            (
+                t,
+                members.first_admin_invite(t),
+                t.pk not in occupied,
+                screens().operator_url(t.slug),
+            )
+            for t in found
+        ],
         "mail_notice": _notice(request),
         "notice": request.session.pop(OPS_NOTICE, None),
         "error": error,
@@ -336,11 +331,12 @@ def tenant_members(request: HttpRequest, slug: str) -> HttpResponse:
             _mailed(request, sent, made, email=made.email)
             return HttpResponseRedirect(request.path, status=303)
     rows = members.roster(request.user.pk)
-    summary = flow_summary()
+    summary = screens().flow_summary()
     can_limit = bool(check(current_principal(request), MANAGE_SCOPE))
     if can_limit and limit_form is None:
         limit_form = LimitForm(initial=limit_initial())
-    context = shell.context(request, "settings") | {
+    context = screens().context(request, "settings") | {
+        "flow_settings_url": screens().flow_settings_url(slug),
         "form": form,
         "limit_form": limit_form if can_limit else None,
         "notice": request.session.pop(NOTICE, None),
@@ -375,9 +371,10 @@ def tenant_roles(request: HttpRequest, slug: str) -> HttpResponse:
         else:
             email = find_membership(membership_id).user.email
             word = "줌" if allowed else "거둠"
-            shell.notify(request, f"{email} · 거래처 장부 쓰기 {word}", focus=_spot(membership_id))
+            notify(request, f"{email} · 거래처 장부 쓰기 {word}", focus=_spot(membership_id))
             return HttpResponseRedirect(request.path, status=303)
-    context = shell.context(request, "settings") | {
+    context = screens().context(request, "settings") | {
+        "flow_settings_url": screens().flow_settings_url(slug),
         "staff": [(s, _spot(s.membership_id)) for s in members.ledger_staff()],
         "error": error,
     }

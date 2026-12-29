@@ -5,8 +5,8 @@ from datetime import UTC, datetime
 
 import pytest
 
+from accounts.money import LIMIT_STOPS
 from intake import slack_card as sc
-from intake.money import LIMIT_STOPS
 from intake.slack_card import Button, Case, Shape
 
 RECEIVED = datetime(2026, 4, 13, 20, 50, tzinfo=UTC)  # 서울 04-14 05:50

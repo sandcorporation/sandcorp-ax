@@ -4,8 +4,8 @@ from typing import Any
 
 from django import template
 
+from accounts import korean, money
 from connector.models import Write
-from intake import korean, money
 from intake.slack_cases import person as _person
 
 register = template.Library()

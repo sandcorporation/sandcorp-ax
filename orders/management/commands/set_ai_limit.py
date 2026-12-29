@@ -12,7 +12,7 @@ from sandcorp_kit.core.models import Tenant
 from sandcorp_kit.core.ops import system_principal, trusted_entry
 from sandcorp_kit.usage.limits import set_limit
 
-from intake import money
+from accounts import money
 
 
 class Command(BaseCommand):

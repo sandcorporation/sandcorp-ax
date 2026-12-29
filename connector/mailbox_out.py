@@ -4,7 +4,7 @@
 메시지의 공급자 id 를 `reply_to` 로 넘겨 Graph `reply` 로 같은 스레드에 답하고, 전달로 받은 건은
 새 메일(Graph `sendMail`·Gmail `messages.send`)에 `In-Reply-To`·`References` 를 단다.
 
-키트 오류는 `mailgate.service` 의 보내기 오류로 옮긴다 — 처리기(`connector.replies.ReplyHandler`)가
+키트 오류는 `mailgate.service` 의 보내기 오류로 옮긴다 — 처리기(`intake.replies.ReplyHandler`)가
 우리 발송 길과 같은 갈래로 다룬다. 연결 상태 둘만 따로: 다시 연결해야 하면 `Reconnect`(일시 실패),
 끊었으면 `Disconnected`(받지 않음).
 

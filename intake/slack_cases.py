@@ -11,9 +11,8 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from connector import writes
 from connector.models import Write
-from intake import flows, slack_card
+from intake import flows, slack_card, writes
 from intake.models import LedgerEntry, Message
 
 EXCEL = Write.Target.EXCEL  # 답장(`MAIL_REPLY`) 쓰기는 엑셀 쓰기 카드에 그리지 않는다

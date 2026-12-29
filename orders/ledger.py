@@ -7,7 +7,8 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 
-from orders.catalog import Reference, md, norm, short_customer_label
+from intake.text import norm
+from orders.catalog import Reference, md, short_customer_label
 from orders.draft import (
     Draft,
     Line,

@@ -14,9 +14,9 @@ from sandcorp_kit.perm.models import Role, RoleAssignment
 from sandcorp_kit.slack import fake, signing
 from sandcorp_kit.slack.models import SlackCard, SlackInstallation
 
+from accounts.notices import NOTICE_KEY
 from accounts.testing import Seat, seat
 from intake.models import Message
-from intake.shell import NOTICE_KEY
 from orders import reference
 from orders.tests.test_confirm_box import BATCH, DATA, _form
 from slack.cards import CASE

@@ -27,8 +27,7 @@ from sandcorp_kit.mailbox.testing import FakeProviders
 from accounts import members
 from accounts.models import Invite
 from accounts.testing import Seat, seat
-from connector import replies
-from intake import mail_settings, mailbox_link, mailbox_page
+from intake import mail_settings, mailbox_link, mailbox_page, replies
 from intake.models import FlowDef, FlowSettings, MailboxAlert, MailboxPoll
 from intake.tests.mailbox_kit import (
     ASK,

@@ -12,11 +12,9 @@ from sandcorp_kit.core.errors import Unauthenticated
 from sandcorp_kit.perm.check import current_principal, require
 
 from accounts import members
+from web.logout_notice import LOGGED_OUT_KEY
 
 type View[**P] = Callable[Concatenate[HttpRequest, P], HttpResponse]
-
-LOGGED_OUT_KEY = "ax_logged_out"
-"""이 브라우저에서 로그아웃했다는 세션 표시(#412)."""
 
 
 def ask_to_log_in(request: HttpRequest, back: str) -> HttpResponse:

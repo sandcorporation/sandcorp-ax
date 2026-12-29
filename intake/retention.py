@@ -6,9 +6,8 @@
 비우고, 넘길 일은 고객·본문을 비운다. 걸러낸 줄은 7일, 전달 확인 메일은 보관
 기한이 지나면 줄째 지운다. 주기 작업은 `intake.jobs.mail_retention`.
 
-새 거래처 제안은 끝 상태에 들어간 지 보관 기한이 지나면 전화·근거 문장·후보의 근거와 초안의
-전화·주소를 비운다(이름·코드·상태는 남는다). 거래처 쓰기 일감에 실린 전화·주소는 일감이 끝난 지
-보관 기한이 지나면 비운다. 열린 제안과 기한 안에 끝난 제안이 든 일감은 그대로다.
+새 거래처 제안과 거래처 쓰기 일감의 전화·주소는 위 앱이 `on_purge_proposals` 로 등록해 같은
+트랜잭션에서 비운다(`proposals.retention`).
 
 이번에 비운 건마다 지우기 트랜잭션이 끝난 뒤 `card_hooks.case_purged` 를 부른다 — Slack 카드를
 지운 꼴로 고치는 일(kit Outbox 다시 그리기·재시도·dead)이 실패해도 지우기는 되돌아가지 않는다.
@@ -17,6 +16,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 
@@ -26,15 +26,12 @@ from django.db.models.functions import Coalesce
 from sandcorp_kit.ai.models import AiRun
 from sandcorp_kit.core.clock import now
 
-from connector.models import Job, ReplyMail, Write
+from connector.models import ReplyMail, Write
 from intake import card_hooks
 from intake.mail_settings import KEEP_DAYS
 from intake.models import Handoff, LedgerEntry, MailHead, Message, Paste
 from mailgate.inbound import RECENT
 from mailgate.models import FilteredMail, ForwardingConfirmation
-from proposals.models import CustomerProposal
-from proposals.services import SHEET as CUSTOMER_SHEET
-from proposals.transitions import OPEN, TERMINAL
 
 log = logging.getLogger(__name__)
 KEEP = timedelta(days=KEEP_DAYS)
@@ -48,9 +45,12 @@ LEDGER_SCRUB = (L.CONFIRMED, L.AI_SUGGESTED, L.REPLY_RESENT)
 LEDGER_KEEP = frozenset(
     {"kind", "writes", "done", "via", "run", "status", "cost_usd", "asked", "edition", "read"}
 )
-# 새 거래처 초안·거래처 쓰기 일감에서 지우는 칸.
-CONTACT = ("phone", "address")
-FINISHED = (Job.Status.DONE, Job.Status.FAILED, Job.Status.MISMATCH, Job.Status.CLOSED)
+# 새 거래처 제안을 비우는 일 — 비우는 때(cutoff)를 받아 비운 제안 수를 준다.
+_proposal_purges: list[Callable[[datetime], int]] = []
+
+
+def on_purge_proposals(hook: Callable[[datetime], int]) -> None:
+    _proposal_purges.append(hook)
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +73,8 @@ def expired(paste: Paste) -> bool:
 
 def purge() -> Purged:
     """보관 기한이 지난 것을 비운다. 다시 돌아도 같은 결과(이미 빈 줄은 건너뛴다)."""
+    if not _proposal_purges:
+        raise RuntimeError("새 거래처 제안을 비우는 일이 등록되지 않았습니다")
     at = now()
     cutoff = at - KEEP
     with transaction.atomic():
@@ -94,8 +96,7 @@ def purge() -> Purged:
         )
         filtered, _ = FilteredMail.objects.filter(at__lt=at - RECENT).delete()
         confirmations, _ = ForwardingConfirmation.objects.filter(at__lt=cutoff).delete()
-        proposals = _proposals(cutoff)
-        _customer_jobs(cutoff)
+        proposals = sum(purge(cutoff) for purge in _proposal_purges)
     _purged(scrubbed)
     return Purged(pastes, heads, replies, filtered, confirmations, proposals)
 
@@ -146,45 +147,3 @@ def _ledger(old: QuerySet[Paste]) -> None:
             data["handoffs"] = [{"to": h.get("to", "")} for h in e.data["handoffs"]]
         if data != e.data:
             LedgerEntry.objects.filter(pk=e.pk).update(data=data)
-
-
-def _proposals(cutoff: datetime) -> int:
-    """끝난 새 거래처 제안의 전화·근거. 후보의 근거에는 전화번호가 들어간다. 비운 제안 수.
-
-    끝 상태는 어떤 사건도 받지 않으므로 `updated_at` 이 끝난 때다.
-    """
-    held = ~Q(phone="") | ~Q(evidence=[]) | Q(draft__has_any_keys=list(CONTACT))
-    old = CustomerProposal.objects.filter(held, state__in=TERMINAL, updated_at__lt=cutoff)
-    count = 0
-    for p in old.only("pk", "draft", "candidates"):
-        count += CustomerProposal.objects.filter(pk=p.pk).update(
-            phone="",
-            evidence=[],
-            candidates=[{**c, "reasons": []} for c in p.candidates],
-            draft={k: v for k, v in p.draft.items() if k not in CONTACT},
-        )
-    return count
-
-
-def _customer_jobs(cutoff: datetime) -> None:
-    """끝난 거래처 쓰기 일감의 전화·주소 칸. 다시 보내기로 제안이 놓은 일감도 여기서 비운다."""
-    in_use = CustomerProposal.objects.filter(
-        Q(state__in=OPEN) | Q(updated_at__gte=cutoff), job__isnull=False
-    ).values("job_id")
-    old = (
-        Job.objects.annotate(since=Coalesce("done_at", "created_at"))
-        .filter(
-            kind=Job.Kind.WRITE,
-            status__in=FINISHED,
-            payload__sheet=CUSTOMER_SHEET,
-            since__lt=cutoff,
-        )
-        .exclude(pk__in=in_use)
-    )
-    for job in old.only("pk", "payload"):
-        lines = [
-            {**x, "cells": {k: v for k, v in x["cells"].items() if k not in CONTACT}}
-            for x in job.payload["lines"]
-        ]
-        if lines != job.payload["lines"]:
-            Job.objects.filter(pk=job.pk).update(payload={**job.payload, "lines": lines})

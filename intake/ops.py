@@ -4,24 +4,19 @@
 from __future__ import annotations
 
 from datetime import timedelta
-from decimal import Decimal
 
 from django import forms
 from django.http import Http404, HttpRequest, HttpResponse, HttpResponseRedirect
 from django.shortcuts import get_object_or_404, render
-from sandcorp_kit.ai.usage import MONTHLY_COST_RULE
 from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.core.models import Tenant
-from sandcorp_kit.core.principal import Principal
-from sandcorp_kit.usage.limits import REASON_MAX, effective, set_limit
-from sandcorp_kit.usage.models import UsageLimit
 
 from accounts.access import operator_page
-from intake import flow_defs, flows, report
+from accounts.money import monthly_limit, usd
+from accounts.screens import NOT_AI
+from intake import flow_defs, flows, report, slack_expiry
 from intake.models import FlowSettings
-from intake.money import limit_usd, monthly_limit, usd
-from slack import expiry
 
 SLACK_WINDOW = timedelta(hours=24)
 
@@ -42,9 +37,6 @@ class FlowForm(forms.Form):
         self.fields["ai_skip"].choices = skip  # type: ignore[attr-defined]
 
 
-NOT_AI = "AI가 하지 않는 일"
-
-
 def flow_summary() -> list[tuple[str, str]]:
     """지금 테넌트의 첫 켜진 업무·한도 값 — 고객사 관리자에게는 읽기 전용으로 보인다."""
     chosen = flows.current()
@@ -61,36 +53,6 @@ def flow_summary() -> list[tuple[str, str]]:
 
 
 FLOW_SAVED_KEY = "ax_ops_flow_saved"
-
-
-# 고객사 관리자는 설정 화면(LimitForm), 운영자는 kit #331 전까지 관리 명령 set_ai_limit.
-class LimitForm(forms.Form):
-    """설정 화면의 월 AI 한도 바꾸기 — 값은 키트 `set_limit`(스코프 `usage.manage`)이 쓴다."""
-
-    usd = forms.DecimalField(
-        label="월 AI 한도 (USD)", min_value=Decimal(0), max_digits=12, decimal_places=2
-    )
-    reason = forms.CharField(label="바꾼 까닭", max_length=REASON_MAX, strip=True)
-    version = forms.IntegerField(min_value=0, widget=forms.HiddenInput)
-
-
-def limit_initial() -> dict[str, object]:
-    """폼 첫 값 — 지금 한도와 읽은 판(행이 없으면 0)."""
-    row = UsageLimit.objects.filter(rule_key=MONTHLY_COST_RULE).only("version").first()
-    return {"usd": limit_usd(), "version": 0 if row is None else row.version}
-
-
-def set_monthly_limit(principal: Principal, form: LimitForm) -> None:
-    """한도를 바꾼다. 켜짐·모드는 지금 값 그대로, 그새 남이 바꿨으면 `LimitConflict`."""
-    data = form.cleaned_data
-    set_limit(
-        principal,
-        MONTHLY_COST_RULE,
-        limit=int(data["usd"] * 1_000_000),
-        enabled=effective(MONTHLY_COST_RULE).enabled,
-        reason=data["reason"],
-        version=data["version"],
-    )
 
 
 @operator_page
@@ -123,7 +85,7 @@ def tenant_flow(request: HttpRequest, slug: str, flow: str = "") -> HttpResponse
             "chosen": chosen,
             "flows": flow_defs.flow_rows(),
             "limit_usd": monthly_limit(),
-            "slack_failed": expiry.dropped(now() - SLACK_WINDOW),
-            "slack_unfixed": expiry.unfixed(now() - SLACK_WINDOW),
+            "slack_failed": slack_expiry.dropped(now() - SLACK_WINDOW),
+            "slack_unfixed": slack_expiry.unfixed(now() - SLACK_WINDOW),
         }
         return render(request, "intake/ops_flow.html", context)

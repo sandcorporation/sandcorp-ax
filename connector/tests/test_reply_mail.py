@@ -14,8 +14,8 @@ from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.core.models import Outbox
 
 from accounts.testing import Seat
-from connector import replies
 from connector.models import ReplyMail, Write
+from intake import replies
 from intake.models import FlowSettings, MailHead, Message
 from intake.tests import test_mail_in
 from intake.tests.test_mail_in import (
