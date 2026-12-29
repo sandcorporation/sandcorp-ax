@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# PR 이 문서만 바꿨나 — base…head 의 바뀐 파일을 본다. 「문서」의 정의는 이 파일에만 둔다.
+# PR 이 문서만 바꿨나, 어느 시험을 돌리나 — base…head 의 바뀐 파일을 본다. 「문서」의 정의는 이 파일에만 둔다.
 #   bash scripts/ci/changed.sh <base> <head>   →  docs_only=true|false
-#                                                 tests=all|none|<시험 경로 …>   (초안 PR 이 돌릴 시험)
-# 바뀐 파일이 없으면 false(전체). git 이 실패하면 종료코드가 0 이 아니다. head 가 체크아웃돼 있어야 한다.
-# 앱은 뿌리 아래 `apps.py` 가 있는 폴더, 시험은 그 앱의 `tests/` 에 있다.
+#                                                 tests=all|none|<시험 경로 …>   (test 잡)
+#                                                 e2e=all|none|<시험 경로 …>     (e2e 잡)
+# 고르기는 scripts/ci/affected.py(바뀐 앱과 기대는 앱의 시험). 바뀐 파일이 없거나 고르다 실패하면 전체다.
+# git 이 실패하면 종료코드가 0 이 아니다. head 가 체크아웃돼 있어야 한다. `uv` 가 필요하다.
 set -euo pipefail
 [ "$#" = 2 ] || { echo "쓰는 법: changed.sh <base> <head>" >&2; exit 2; }
+here="$(cd "$(dirname "$0")" && pwd)"
 
 top() { printf '%s\n' "${1%%/*}"; }
 is_app() { [[ "$1" == */* ]] && [ -f "$(top "$1")/apps.py" ]; }
@@ -20,44 +22,30 @@ is_doc() {
   esac
 }
 
-# 파일 하나가 부르는 시험. 짝을 모르면 all.
-tests_of() {
-  # 셸에 낱말 하나로 넘기지 못할 이름은 all.
-  [[ "$1" =~ ^[A-Za-z0-9_./-]+$ ]] || { echo all; return; }
-  case "$1" in
-    # 워크플로·CI 스크립트는 lint 잡의 셸 시험과 설정 시험이 본다.
-    .github/* | scripts/ci/*) echo config/tests ;;
-    */tests/test_*.py) [ ! -f "$1" ] || echo "$1" ;;
-    # 공용 시험 도우미·마이그레이션은 전체.
-    */tests/* | */migrations/*) echo all ;;
-    *)
-      if is_app "$1"; then
-        if [ -d "$(top "$1")/tests" ]; then echo "$(top "$1")/tests"; else echo all; fi
-      else
-        is_doc "$1" || echo all
-      fi
-      ;;
-  esac
-}
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+# --no-renames: 지운 파일과 옮기기 전 경로도 바뀐 것이다.
+git diff -z --no-renames --name-only "$1...$2" >"$tmp/changed"
+count=0
+: >"$tmp/code"
+while IFS= read -r -d '' file; do
+  count=$((count + 1))
+  is_doc "$file" || printf '%s\0' "$file" >>"$tmp/code"
+done <"$tmp/changed"
 
-# --no-renames: 코드를 docs/ 로 옮긴 것은 지운 쪽 경로도 봐야 한다.
-files="$(git -c core.quotepath=false diff --no-renames --name-only "$1...$2")"
 docs_only=false
-if [ -n "$files" ]; then
+picked=$'tests=all\ne2e=all'
+if [ "$count" != 0 ] && [ ! -s "$tmp/code" ]; then
   docs_only=true
-  while IFS= read -r file; do
-    is_doc "$file" || docs_only=false
-  done <<<"$files"
+  picked=$'tests=none\ne2e=none'
+elif [ "$count" != 0 ]; then
+  # 저장소 코드와 같은 파이썬 판이어야 읽는다(러너의 python3 은 더 낡다).
+  if found="$(uv run --quiet --no-project --python 3.14 python "$here/affected.py" <"$tmp/code")" &&
+    [[ "$found" == tests=*$'\n'e2e=* ]]; then
+    picked="$found"
+  else
+    echo "::warning::시험을 고르지 못해 전체를 돌린다" >&2
+  fi
 fi
 echo "docs_only=$docs_only"
-
-tests=all
-if [ -n "$files" ]; then
-  picked="$(while IFS= read -r file; do tests_of "$file"; done <<<"$files" | tr ' ' '\n' | sed '/^$/d' | sort -u)"
-  case $'\n'"$picked"$'\n' in
-    *$'\n'all$'\n'*) ;;
-    $'\n\n') tests=none ;;
-    *) tests="${picked//$'\n'/ }" ;;
-  esac
-fi
-echo "tests=$tests"
+echo "$picked"

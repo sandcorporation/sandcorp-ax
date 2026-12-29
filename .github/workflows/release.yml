@@ -28,7 +28,7 @@ jobs:
       contents: read
     env:
       DB_HOST: 127.0.0.1
-      DB_PORT: "45432"
+      DB_PORT: "15432"
       DB_NAME: ax
       DB_USER: ax
       DB_PASSWORD: local-only
