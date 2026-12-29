@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
@@ -381,6 +382,13 @@ def test_the_staff_who_forwarded_a_mail_is_not_the_customer_clue() -> None:
     assert (sender(False), sender(True)) == ("선우길", "")
 
 
+@pytest.fixture
+def before_the_noted_day() -> Iterator[None]:
+    with use_clock(FixedClock(datetime(2026, 12, 14, 3, 0, tzinfo=UTC))):
+        yield
+
+
+@pytest.mark.usefixtures("before_the_noted_day")
 def test_a_date_in_the_note_is_written_beside_the_words_and_printed(
     two_tenants: tuple[Seat, Seat],
 ) -> None:

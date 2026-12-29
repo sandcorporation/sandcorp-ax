@@ -302,7 +302,8 @@ def test_scenario_10_auto_spam_loop_off_filtered_bad_signature_401(
     assert _post(_mail(a, subject="꺼진 뒤")) == 200
     assert _cases(a) == []
     assert _filtered(a) == sorted([Reason.AUTO_SUBMITTED, Reason.SPAM, Reason.LOOP, Reason.OFF])
-    page = a.client.get(a.url("settings/flow/")).content.decode()
+    with use_clock(FixedClock(T0)):  # 걸러낸 줄은 7일만 보인다
+        page = a.client.get(a.url("settings/flow/")).content.decode()
     assert "걸러낸 메일 4" in page
 
 
