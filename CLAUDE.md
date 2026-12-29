@@ -13,7 +13,7 @@ AX 서비스(업무 AI 전환, 멀티테넌트). Django + PostgreSQL + `sandcorp
 - `make check` — lint·CI 규칙·typecheck·시험(PR 검사와 같은 묶음). `make db` 로 로컬 PostgreSQL 을 띄워 시험 DB 템플릿을 만들고 `make down` 으로 내린다.
 - `uv run pytest -q <앱>/tests/<파일>` — 바꾼 부분만(먼저 `make db`. 접속 변수는 붙이지 않아도 된다).
 - `uv run pytest -q -m e2e` — 브라우저 스모크(설치된 Chrome, `channel="chrome"`).
-- 시험 묶음 전체는 PR 검사(Actions `pr-check`)에 맡긴다.
+- 시험 묶음 전체는 CI(Actions `pr-check`·`release`)에 맡긴다.
 
 ## 시험
 
@@ -29,8 +29,8 @@ AX 서비스(업무 AI 전환, 멀티테넌트). Django + PostgreSQL + `sandcorp
 
 ## CI·배포
 
-- PR → `pr-check`(plan → lint·test·e2e → 판정 잡 `pr-check`, main 으로 가는 PR 만) → 병합 → `release`(검사 ∥ 이미지 amd64·arm64 → `production` fast-forward) → Jenkins 가 `production` push 로 배포(`Jenkinsfile` + `deploy/deploy.sh`, compose 는 `docker-compose.prod.yml`).
-- 문서만 바꾼 PR 은 무거운 잡을 건너뛴다(`scripts/ci/changed.sh`). PR 검사가 전체를 통과한 트리는 release 가 다시 시험하지 않는다(`scripts/ci/tested.sh`).
+- PR → `pr-check`(plan → lint·test·e2e → 판정 잡 `pr-check`, main 으로 가는 PR 만. test·e2e 는 바뀐 파일에 기대는 시험 파일만 — `scripts/ci/affected.py`) → 병합 → `release`(검사 ∥ 이미지 amd64·arm64 → `production` fast-forward) → Jenkins 가 `production` push 로 배포(`Jenkinsfile` + `deploy/deploy.sh`, compose 는 `docker-compose.prod.yml`).
+- 문서만 바꾼 PR 은 무거운 잡을 건너뛴다(`scripts/ci/changed.sh`). PR 검사가 전체를 통과한 트리는 release 가 다시 시험하지 않고, 일부만 돌린 것은 release 가 전체를 돈 뒤 승격한다(`scripts/ci/tested.sh`).
 - 캐시는 release 의 `cache` 잡만 저장하고 PR 은 복원만 한다.
 - 새 환경 변수는 `.env.example` 에 이름만 더한다(`config/tests/test_deploy.py` 가 대조한다).
 

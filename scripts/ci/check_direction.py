@@ -20,7 +20,7 @@ from __future__ import annotations
 import ast
 import re
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator, Set
 from pathlib import Path
 
 ORDER = (
@@ -49,6 +49,7 @@ KEPT: dict[tuple[str, str], str] = {
 TAG = re.compile(r"{%-?\s*(url|extends|include|load)\s+(.*?)-?%}", re.DOTALL)
 QUOTED = re.compile(r"""^\s*['"]([^'"]+)['"]""")
 BY_STRING = frozenset({"import_module", "import_string", "get_model", "__import__"})
+KNOWN = frozenset(ORDER) | frozenset(LABELS)
 
 
 def app_dirs(root: Path) -> list[str]:
@@ -101,10 +102,21 @@ def called(node: ast.Call) -> str:
     return func.id if isinstance(func, ast.Name) else ""
 
 
-def python_refs(path: Path, urls: dict[str, str]) -> Iterator[tuple[int, str, str]]:
-    """(줄, 가리키는 앱, 적힌 것)."""
-    apps = set(ORDER) | set(LABELS)
-    for node in ast.walk(ast.parse(path.read_text(), str(path))):
+def template_libraries(root: Path, apps: Iterable[str]) -> dict[str, str]:
+    """`{% load 이름 %}` 의 이름 → 그 태그 모듈이 있는 앱."""
+    return {
+        p.stem: app
+        for app in apps
+        for p in (root / app / "templatetags").glob("*.py")
+        if p.stem != "__init__"
+    }
+
+
+def python_refs(
+    tree: ast.AST, urls: dict[str, str], apps: Set[str] = KNOWN
+) -> Iterator[tuple[int, str, str]]:
+    """(줄, 가리키는 앱, 적힌 것). `scripts/ci/affected.py`(시험 고르기)도 쓴다."""
+    for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 yield node.lineno, alias.name.split(".")[0], f"import {alias.name}"
@@ -163,17 +175,15 @@ def violations(root: Path) -> tuple[list[tuple[str, int, str, str]], list[str]]:
     unknown = [a for a in apps if a not in ORDER]
     rank = {app: n for n, app in enumerate(ORDER)}
     urls = url_names(root)
-    libraries = {
-        p.stem: app
-        for app in apps
-        for p in (root / app / "templatetags").glob("*.py")
-        if p.stem != "__init__"
-    }
+    libraries = template_libraries(root, apps)
     found = []
     for app in apps:
         if app not in rank:
             continue
-        refs = [(p, python_refs(p, urls)) for p in sources(root, app, "*.py")]
+        refs = [
+            (p, python_refs(ast.parse(p.read_text(), str(p)), urls))
+            for p in sources(root, app, "*.py")
+        ]
         refs += [(p, template_refs(p, urls, libraries)) for p in sources(root, app, "*.html")]
         for path, each in refs:
             for line, target, what in each:
