@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # main 의 커밋이 PR 검사에서 이미 전체 시험을 통과한 내용인가 — release 가 다시 돌리지 않으려고 본다.
 #   bash scripts/ci/tested.sh <sha>   →  tested=true|false
-# 증거: PR 검사의 pr-check 잡은 lint·전체 시험·전체 e2e 가 통과한 PR 실행에서만, 시험한 병합 커밋의 트리를
+# 증거: PR 검사의 pr-check 잡은 lint·전체 시험이 통과한 PR 실행에서만, 시험한 병합 커밋의 트리를
 # 이름에 넣은 artifact `pr-check-passed-<트리>` 를 올린다. sha 의 트리가 같으면 파일이 하나도 다르지 않다.
 # artifact 이름은 아무 워크플로나 지을 수 있으므로 만든 실행이 이 저장소 브랜치(포크 아님)의
 # pr-check.yml pull_request 실행이고 success 인지 본다. 하나라도 확인 못 하면 false(시험을 돌린다).
