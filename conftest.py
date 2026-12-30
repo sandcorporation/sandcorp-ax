@@ -140,6 +140,8 @@ def django_db_modify_db_settings(django_db_modify_db_settings_parallel_suffix: N
 # Django 는 `transaction=True`·`live_server` 시험 뒤에 모든 표를 TRUNCATE 하고 post_migrate 를 다시
 # 돈다. 여기서는 마이그레이션 직후의 표 내용과 견줘 달라진 표만 비운다. 처음부터 행이 있던 표
 # (ContentType·권한 등)가 달라졌으면 Django 의 전체 flush 로 돌아간다 — 끝 상태는 늘 같다.
+# `TRUNCATE … CASCADE` 는 쓰지 않는다: 테넌트·사용자를 참조하는 표의 마이그레이션 행까지 지워
+# 모든 시험이 전체 flush 로 떨어진다(#480). FK 가 모두 커밋 때 검사라 한 트랜잭션의 DELETE 면 된다.
 
 
 def _fingerprints(tables: list[str]) -> dict[str, str]:
@@ -156,20 +158,34 @@ def _fingerprints(tables: list[str]) -> dict[str, str]:
         return dict(cursor.fetchall())
 
 
-def _flush_written(baseline: dict[str, str]) -> bool:
-    """달라진 표를 비워 마이그레이션 직후로 되돌렸으면 True."""
+def _changed(baseline: dict[str, str]) -> list[str]:
+    """마이그레이션 직후와 달라진 표. 비어 있던 표는 행이 생겼는지만 본다(md5 보다 몇 배 싸다)."""
     from django.db import connection
 
-    now = _fingerprints(list(baseline))
-    dirty = [table for table, value in now.items() if value != baseline[table]]
+    quote = connection.ops.quote_name
+    empty = [table for table, value in baseline.items() if not value]
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT " + ", ".join(f"EXISTS(SELECT 1 FROM {quote(t)})" for t in empty))
+        dirty = [table for table, filled in zip(empty, cursor.fetchone(), strict=True) if filled]
+    now = _fingerprints([table for table, value in baseline.items() if value])
+    return dirty + [table for table, value in now.items() if value != baseline[table]]
+
+
+def _flush_written(baseline: dict[str, str]) -> bool:
+    """달라진 표를 비워 마이그레이션 직후로 되돌렸으면 True."""
+    from django.db import connection, transaction
+
+    dirty = _changed(baseline)
     if any(baseline[table] for table in dirty):
         return False
     if not dirty:
         return True
-    names = ", ".join(connection.ops.quote_name(table) for table in dirty)
-    with connection.cursor() as cursor:
-        cursor.execute(f"TRUNCATE {names} CASCADE")
-    return _fingerprints(list(baseline)) == baseline
+    quote = connection.ops.quote_name
+    with transaction.atomic(), connection.cursor() as cursor:
+        # 아직 도는 요청(live_server)의 쓰기는 TRUNCATE 처럼 기다렸다가 지운다.
+        cursor.execute(f"LOCK TABLE {', '.join(map(quote, dirty))} IN EXCLUSIVE MODE")
+        cursor.execute("; ".join(f"DELETE FROM {quote(table)}" for table in dirty))
+    return not _changed(baseline)
 
 
 _baseline: dict[str, str] = {}
