@@ -13,6 +13,7 @@ from sandcorp_kit.core.clock import now
 from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.core.models import Tenant
 
+from conftest import Executor
 from connector.models import ColumnMap, SheetBinding, Snapshot, SnapshotRow
 from orders.models import Customer
 
@@ -31,19 +32,6 @@ CODED = [*MOVED, ("intake", "0018_customer_code")]  # 건·넘길 일의 거래�
 LONG = "영업 담당자 이름" * 8  # 58자를 넘는 장부 머리
 
 
-class _Executor(MigrationExecutor):
-    """되돌릴 판을 전체 계획의 뒤에 둔다.
-
-    Django 는 첫 되돌릴 판 뒤의 판을 모두(되돌리지 않는 앱·kit 까지) 모형을 그린 채 다시 재생한다.
-    되돌릴 판에는 남는 판이 기대지 않으므로 뒤로 보내도 순서가 맞다.
-    """
-
-    def _migrate_all_backwards(self, plan: Any, full_plan: Any, fake: bool) -> Any:
-        undone = {migration for migration, _ in plan}
-        late = sorted(full_plan, key=lambda step: step[0] in undone)
-        return super()._migrate_all_backwards(plan, late, fake)  # type: ignore[misc]
-
-
 def _migrate(executor: MigrationExecutor, targets: list[tuple[str, str]] | None = None) -> None:
     executor.loader.build_graph()
     executor.migrate(targets or executor.loader.graph.leaf_nodes())
@@ -51,7 +39,7 @@ def _migrate(executor: MigrationExecutor, targets: list[tuple[str, str]] | None 
 
 @pytest.fixture
 def executor(transactional_db: None) -> Generator[MigrationExecutor]:
-    run = _Executor(connection)
+    run = Executor(connection)
     yield run
     _migrate(run)  # 마지막 판까지(뒤 시험의 표)
 

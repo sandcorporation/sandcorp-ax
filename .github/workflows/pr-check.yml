@@ -129,15 +129,24 @@ jobs:
           echo "TEST_DB_TEMPLATE=ax_template" >>"$GITHUB_ENV"
       - name: 전체 시험
         if: env.TESTS == 'all'
-        run: make test PYTEST_ARGS="-m 'not e2e' --assert=plain --random-order --durations=10 --junitxml=junit.xml"
+        run: make test PYTEST_ARGS="-m 'not e2e' --assert=plain --random-order --durations=0 --durations-min=0.05 --junitxml=junit.xml"
       - name: 바뀐 시험(초안 PR)
         if: env.TESTS != 'all' && env.TESTS != 'none'
         run: |
           read -ra files <<<"$TESTS"
-          uv run --locked pytest -q -m "not e2e" --assert=plain --junitxml=junit.xml "${files[@]}"
+          uv run --locked pytest -q -m "not e2e" --assert=plain --durations=0 --durations-min=0.05 --junitxml=junit.xml "${files[@]}"
       - name: 느린 시험 요약
         if: always() && env.TESTS != 'none'
         run: python3 scripts/ci/junit_report.py junit.xml | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: junit 올리기
+        if: always() && env.TESTS != 'none'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: junit-test
+          path: junit.xml
+          if-no-files-found: ignore
+          retention-days: 7
+          overwrite: true
       - name: 실패 자료 올리기
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -186,10 +195,19 @@ jobs:
           bash scripts/ci/db.sh restore .ci-cache/pgtpl.sql
           echo "TEST_DB_TEMPLATE=ax_template" >>"$GITHUB_ENV"
       - name: e2e(Playwright)
-        run: uv run --locked pytest -q -m e2e --assert=plain --junitxml=junit.xml
+        run: uv run --locked pytest -q -m e2e --assert=plain --durations=0 --durations-min=0.05 --junitxml=junit.xml
       - name: e2e 요약
         if: always()
         run: python3 scripts/ci/junit_report.py junit.xml | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: junit 올리기
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: junit-e2e
+          path: junit.xml
+          if-no-files-found: ignore
+          retention-days: 7
+          overwrite: true
       - name: 실패 자료 올리기(추적 파일)
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

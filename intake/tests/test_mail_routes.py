@@ -16,6 +16,7 @@ from sandcorp_kit.core.models import Tenant
 from sandcorp_kit.mailbox.testing import FakeProviders
 
 from accounts.testing import Seat, seat
+from conftest import Executor
 from intake import slack_link
 from intake.models import FlowDef, FlowSettings
 from intake.tests.mailbox_kit import ASK, connect, line, providers, with_read
@@ -176,9 +177,8 @@ def at_0013(transactional_db: None) -> Generator[MigrationExecutor]:
         )  # fmt: skip
         FlowDef.objects.create(key="p", name="p", inlets=["forward"], fields=[])
         FlowSettings.objects.create(flow="m", mail_route="mailbox", reply_route="customer")
+    Executor(connection).migrate([("intake", "0013_mail_routes")])
     executor = MigrationExecutor(connection)
-    executor.migrate([("intake", "0013_mail_routes")])
-    executor.loader.build_graph()
     yield executor
     executor.loader.build_graph()
     executor.migrate(executor.loader.graph.leaf_nodes())  # 마지막 판까지(뒤 시험의 표)

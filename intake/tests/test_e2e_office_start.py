@@ -61,7 +61,9 @@ def test_admin_uploads_the_office_file_and_confirms_the_columns(
     admin = seat("alpha", role="admin")
     _as(page, live_server, admin, "settings/ledger-map/")
     page.get_by_label("장부 파일").set_input_files(OFFICE)
-    page.get_by_role("button", name="올리기").click()
+    # 종류를 고르면 코드 열이 켜지는 것은 defer 스크립트 몫이다 — 새 화면이 다 뜬 뒤에 고른다.
+    with page.expect_navigation():
+        page.get_by_role("button", name="올리기").click()
     for tab, (kind, id_col, columns) in MAP.items():
         sheet = page.get_by_role("region", name=tab, exact=True)
         sheet.get_by_label("종류").select_option(kind)

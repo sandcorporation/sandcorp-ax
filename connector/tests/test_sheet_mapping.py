@@ -14,6 +14,7 @@ from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.core.errors import InvalidArgs
 
 from accounts.testing import Seat
+from conftest import Executor
 from connector import mapping, snapshots
 from connector.models import ColumnMap, SheetBinding, SnapshotRow
 from orders import reference
@@ -203,9 +204,8 @@ def _sheet_width() -> int:
 @pytest.fixture
 def executor(transactional_db: None) -> Generator[MigrationExecutor]:
     """뒤 마이그레이션(0008~) 왕복은 준비·뒷정리다 — 본문은 시험할 0006·0007 만 오간다."""
+    Executor(connection).migrate([("connector", "0007_header_job")])
     run = MigrationExecutor(connection)
-    run.migrate([("connector", "0007_header_job")])
-    run.loader.build_graph()
     yield run
     run.loader.build_graph()
     run.migrate(run.loader.graph.leaf_nodes())  # 마지막 판까지(뒤 시험의 표)

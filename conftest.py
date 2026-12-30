@@ -15,12 +15,20 @@ import time
 from collections.abc import Generator
 from datetime import date, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import pytest
 from django.db import connections
+from django.db.migrations.executor import MigrationExecutor
 from django.test import TransactionTestCase
-from playwright.sync_api import Browser, BrowserContext, Page, Route, sync_playwright
+from playwright.sync_api import (
+    Browser,
+    BrowserContext,
+    Page,
+    Playwright,
+    Route,
+    sync_playwright,
+)
 from pytest_django import DjangoDbBlocker
 from pytest_django.live_server_helper import LiveServer
 
@@ -140,6 +148,8 @@ def django_db_modify_db_settings(django_db_modify_db_settings_parallel_suffix: N
 # Django 는 `transaction=True`·`live_server` 시험 뒤에 모든 표를 TRUNCATE 하고 post_migrate 를 다시
 # 돈다. 여기서는 마이그레이션 직후의 표 내용과 견줘 달라진 표만 비운다. 처음부터 행이 있던 표
 # (ContentType·권한 등)가 달라졌으면 Django 의 전체 flush 로 돌아간다 — 끝 상태는 늘 같다.
+# `TRUNCATE … CASCADE` 는 쓰지 않는다: 테넌트·사용자를 참조하는 표의 마이그레이션 행까지 지워
+# 모든 시험이 전체 flush 로 떨어진다(#480). FK 가 모두 커밋 때 검사라 한 트랜잭션의 DELETE 면 된다.
 
 
 def _fingerprints(tables: list[str]) -> dict[str, str]:
@@ -156,20 +166,34 @@ def _fingerprints(tables: list[str]) -> dict[str, str]:
         return dict(cursor.fetchall())
 
 
-def _flush_written(baseline: dict[str, str]) -> bool:
-    """달라진 표를 비워 마이그레이션 직후로 되돌렸으면 True."""
+def _changed(baseline: dict[str, str]) -> list[str]:
+    """마이그레이션 직후와 달라진 표. 비어 있던 표는 행이 생겼는지만 본다(md5 보다 몇 배 싸다)."""
     from django.db import connection
 
-    now = _fingerprints(list(baseline))
-    dirty = [table for table, value in now.items() if value != baseline[table]]
+    quote = connection.ops.quote_name
+    empty = [table for table, value in baseline.items() if not value]
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT " + ", ".join(f"EXISTS(SELECT 1 FROM {quote(t)})" for t in empty))
+        dirty = [table for table, filled in zip(empty, cursor.fetchone(), strict=True) if filled]
+    now = _fingerprints([table for table, value in baseline.items() if value])
+    return dirty + [table for table, value in now.items() if value != baseline[table]]
+
+
+def _flush_written(baseline: dict[str, str]) -> bool:
+    """달라진 표를 비워 마이그레이션 직후로 되돌렸으면 True."""
+    from django.db import connection, transaction
+
+    dirty = _changed(baseline)
     if any(baseline[table] for table in dirty):
         return False
     if not dirty:
         return True
-    names = ", ".join(connection.ops.quote_name(table) for table in dirty)
-    with connection.cursor() as cursor:
-        cursor.execute(f"TRUNCATE {names} CASCADE")
-    return _fingerprints(list(baseline)) == baseline
+    quote = connection.ops.quote_name
+    with transaction.atomic(), connection.cursor() as cursor:
+        # 아직 도는 요청(live_server)의 쓰기는 TRUNCATE 처럼 기다렸다가 지운다.
+        cursor.execute(f"LOCK TABLE {', '.join(map(quote, dirty))} IN EXCLUSIVE MODE")
+        cursor.execute("; ".join(f"DELETE FROM {quote(table)}" for table in dirty))
+    return not _changed(baseline)
 
 
 _baseline: dict[str, str] = {}
@@ -209,6 +233,23 @@ def _remember_migrated_tables(request: pytest.FixtureRequest) -> None:
             )
 
 
+# ── 마이그레이션 왕복 시험 ────────────────────────────────────────────────────────────
+
+
+class Executor(MigrationExecutor):
+    """되돌릴 판을 전체 계획의 뒤에 둔다. 되돌리는 DB 작업은 그대로다. 마지막 판에서 옛 판까지 가는
+    준비에 쓴다 — 판 한둘만 되돌릴 때는 모든 앱의 모형을 그린 뒤 시작해 오히려 CPU 가 더 든다.
+
+    Django 는 첫 되돌릴 판 뒤의 판을 모두(되돌리지 않는 앱·kit 까지) 모형을 그린 채 다시 재생한다.
+    되돌릴 판에는 남는 판이 기대지 않으므로 뒤로 보내도 순서가 맞다.
+    """
+
+    def _migrate_all_backwards(self, plan: Any, full_plan: Any, fake: bool) -> Any:
+        undone = {migration for migration, _ in plan}
+        late = sorted(full_plan, key=lambda step: step[0] in undone)
+        return super()._migrate_all_backwards(plan, late, fake)  # type: ignore[misc]
+
+
 # ── 테넌트 둘(격리 시험의 틀) ────────────────────────────────────────────────────────────
 
 
@@ -222,26 +263,39 @@ def two_tenants(db: None) -> tuple[Seat, Seat]:
 # ── e2e: 설치된 Chrome 과 띄운 서버 ──────────────────────────────────────────────────────
 
 
-@pytest.fixture(scope="module")
-def browser(
+def _e2e_scope(fixture_name: str, config: pytest.Config) -> Literal["session", "module"]:
+    """e2e 만 도는 실행(`-m e2e`)은 Playwright·Chrome 을 끝까지 쓴다 — 시험마다 새 문맥이라 상태가
+    남지 않는다. 다른 시험과 섞이면 모듈마다 내린다(동기 API 의 이벤트 루프가 뒤 시험에 남는다)."""
+    return "session" if config.getoption("markexpr") == "e2e" else "module"
+
+
+@pytest.fixture(scope=_e2e_scope)
+def playwright(
     django_db_setup: None, django_db_blocker: DjangoDbBlocker, live_server: LiveServer
-) -> Generator[Browser]:
+) -> Generator[Playwright]:
     # Playwright 동기 API 는 이 스레드에 이벤트 루프를 둔다. 시험 DB 는 루프 전에 만들고
-    # 루프 안의 연결은 여기서 닫는다.
+    # 루프 안의 연결은 여기서 닫는다. `sync_playwright()` 는 겹쳐 띄울 수 없어 모두 이것을 쓴다.
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("DJANGO_ALLOW_ASYNC_UNSAFE", "1")
-        with sync_playwright() as playwright:
-            chrome = playwright.chromium.launch(
-                channel="chrome",
-                # 시험은 바깥에 나가지 않는다 — 브라우저 스스로의 요청도 이름을 못 푼다.
-                args=["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost"],
-            )
-            with django_db_blocker.unblock():
-                _warm_up(chrome, live_server.url)
-            yield chrome
-            chrome.close()
+        with sync_playwright() as started:
+            yield started
             with django_db_blocker.unblock():
                 connections.close_all()
+
+
+@pytest.fixture(scope=_e2e_scope)
+def browser(
+    playwright: Playwright, django_db_blocker: DjangoDbBlocker, live_server: LiveServer
+) -> Generator[Browser]:
+    chrome = playwright.chromium.launch(
+        channel="chrome",
+        # 시험은 바깥에 나가지 않는다 — 브라우저 스스로의 요청도 이름을 못 푼다.
+        args=["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost"],
+    )
+    with django_db_blocker.unblock():
+        _warm_up(chrome, live_server.url)
+    yield chrome
+    chrome.close()
 
 
 def _new_context(browser: Browser, url: str, *, touch: bool = False) -> BrowserContext:

@@ -12,6 +12,7 @@ from django.db.migrations.executor import MigrationExecutor
 from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.core.models import Tenant
 
+from conftest import Executor
 from intake.models import Handoff, Message
 
 BEFORE = [("intake", "0017_proposal_ledger"), ("orders", "0003_drop_customer_columns")]
@@ -25,7 +26,7 @@ def _migrate(executor: MigrationExecutor, targets: list[tuple[str, str]] | None 
 
 @pytest.fixture
 def executor(transactional_db: None) -> Generator[MigrationExecutor]:
-    run = MigrationExecutor(connection)
+    run = Executor(connection)
     yield run
     _migrate(run)  # 마지막 판까지(뒤 시험의 표)
 
