@@ -92,6 +92,15 @@ if (window.BroadcastChannel && !document.cookie.split("; ").some((c) => c.starts
 {% endif %}<link rel="stylesheet" href="{% design 'fonts.css' %}">
 <link rel="stylesheet" href="{% design 'sandcorp.css' %}">
 <link rel="stylesheet" href="/assets/ax/ax.css">
+<script>
+// ax.js(defer)는 늦게 올 수 있다 — 그 전에 사람이 한 일을 남겨 뜬 뒤에 본다(이슈 484).
+// committed: 값이 굳은 칸(change 가 났고 그 뒤 더 치지 않았다). key: 마지막 손길이 글쇠였던 칸 이름.
+window.axEarly = { committed: new WeakSet(), key: "" };
+addEventListener("change", (event) => event.isTrusted && axEarly.committed.add(event.target), true);
+addEventListener("input", (event) => axEarly.committed.delete(event.target), true);
+addEventListener("keydown", (event) => { axEarly.key = event.target.name; }, true);
+addEventListener("pointerdown", () => { axEarly.key = ""; }, true);
+</script>
 <script src="/assets/ax/ax.js" defer></script>
 </head>
 <body class="ax-root">
