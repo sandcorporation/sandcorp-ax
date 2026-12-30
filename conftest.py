@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 import pytest
 from django.db import connections
+from django.db.migrations.executor import MigrationExecutor
 from django.test import TransactionTestCase
 from playwright.sync_api import (
     Browser,
@@ -230,6 +231,23 @@ def _remember_migrated_tables(request: pytest.FixtureRequest) -> None:
             _baseline.update(
                 _fingerprints(connection.introspection.django_table_names(only_existing=True))
             )
+
+
+# ── 마이그레이션 왕복 시험 ────────────────────────────────────────────────────────────
+
+
+class Executor(MigrationExecutor):
+    """되돌릴 판을 전체 계획의 뒤에 둔다. 되돌리는 DB 작업은 그대로다. 마지막 판에서 옛 판까지 가는
+    준비에 쓴다 — 판 한둘만 되돌릴 때는 모든 앱의 모형을 그린 뒤 시작해 오히려 CPU 가 더 든다.
+
+    Django 는 첫 되돌릴 판 뒤의 판을 모두(되돌리지 않는 앱·kit 까지) 모형을 그린 채 다시 재생한다.
+    되돌릴 판에는 남는 판이 기대지 않으므로 뒤로 보내도 순서가 맞다.
+    """
+
+    def _migrate_all_backwards(self, plan: Any, full_plan: Any, fake: bool) -> Any:
+        undone = {migration for migration, _ in plan}
+        late = sorted(full_plan, key=lambda step: step[0] in undone)
+        return super()._migrate_all_backwards(plan, late, fake)  # type: ignore[misc]
 
 
 # ── 테넌트 둘(격리 시험의 틀) ────────────────────────────────────────────────────────────

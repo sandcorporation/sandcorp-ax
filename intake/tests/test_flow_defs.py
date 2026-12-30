@@ -12,6 +12,7 @@ from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.core.models import Tenant
 
 from accounts.testing import Seat
+from conftest import Executor
 from intake import flows
 from intake.models import FlowDef, FlowSettings, Message
 from mailgate.models import InboundAddress
@@ -163,9 +164,8 @@ def at_0008(transactional_db: None) -> Generator[MigrationExecutor]:
     with with_tenant(tenant):
         FlowSettings.objects.create(flow="quotes", enabled=False)
         FlowSettings.objects.create(flow="orders", enabled=True)
+    Executor(connection).migrate([("intake", "0008_flow_settings_flow_unique")])
     executor = MigrationExecutor(connection)
-    executor.migrate([("intake", "0008_flow_settings_flow_unique")])
-    executor.loader.build_graph()
     yield executor
     executor.loader.build_graph()
     executor.migrate(executor.loader.graph.leaf_nodes())  # 마지막 판까지(뒤 시험의 표)
