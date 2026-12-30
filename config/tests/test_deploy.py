@@ -219,14 +219,15 @@ def test_template_cache_is_saved_under_the_looked_up_key() -> None:
     assert saved and saved[1] == "${{ steps.pgtpl.outputs.cache-primary-key }}"
 
 
-def test_template_cache_key_is_the_same_in_pr_check_and_release() -> None:
+def test_template_cache_key_is_the_same_in_every_workflow() -> None:
     pattern = r"key: (pgtpl-\$\{\{ hashFiles\(.+\) \}\})"
     keys = {
         name: re.findall(pattern, (_ROOT / ".github/workflows" / name).read_text())
-        for name in ("pr-check.yml", "release.yml")
+        for name in ("pr-check.yml", "release.yml", "clock-ahead.yml")
     }
     assert len(keys["release.yml"]) == 1
-    assert keys["pr-check.yml"] and set(keys["pr-check.yml"]) == set(keys["release.yml"])
+    for name in ("pr-check.yml", "clock-ahead.yml"):
+        assert keys[name] and set(keys[name]) == set(keys["release.yml"]), name
 
 
 def test_workflows_pin_actions_and_drop_checkout_credentials() -> None:

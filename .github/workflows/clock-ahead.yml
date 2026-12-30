@@ -1,0 +1,116 @@
+name: clock-ahead
+
+# 러너의 시계를 60일 앞당겨 전체 시험과 e2e 를 돌린다 — 날짜가 지나야 드러나는 실패를 미리 본다(#492).
+# 매월·수동 실행뿐이다. 필수 검사와 배포에 걸지 않는다.
+
+on:
+  schedule:
+    - cron: "23 18 1 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # 옮긴 시계에서 첫 실행 비용이 몰려 PR 검사의 1.5 로는 모자란다. 이 워크플로에만 둔다.
+  TEST_CPU_LIMIT: "5"
+  DB_PORT: "15432"
+  DB_PASSWORD: local-only
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: DB 띄우기(백그라운드)와 시험 마감
+        run: |
+          echo "TEST_DEADLINE=$(($(date +%s) + 570))" >>"$GITHUB_ENV" # 잡 한도 10분보다 앞
+          bash scripts/ci/db.sh start
+      - name: PDF 렌더 라이브러리
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 >/dev/null
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          enable-cache: true
+          save-cache: false
+      - id: pgtpl
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ci-cache/pgtpl.sql
+          key: pgtpl-${{ hashFiles('uv.lock', '*/migrations/**', 'config/settings.py', 'config/settings_test.py') }}
+      - name: DB 기다리기와 설정 확인
+        run: bash scripts/ci/db.sh wait
+      - name: 템플릿 DB 되살리기
+        if: steps.pgtpl.outputs.cache-hit == 'true'
+        run: |
+          bash scripts/ci/db.sh restore .ci-cache/pgtpl.sql
+          echo "TEST_DB_TEMPLATE=ax_template" >>"$GITHUB_ENV"
+      - name: 의존성 설치
+        run: uv sync --locked
+      - name: 전체 시험(시계 +60일)
+        run: bash scripts/ci/clock_ahead.sh run make test PYTEST_ARGS="-m 'not e2e' --random-order --assert=plain --durations=0 --durations-min=0.05 --junitxml=junit.xml"
+      - name: 시계 되돌리기(남았으면)
+        if: always()
+        run: bash scripts/ci/clock_ahead.sh restore
+      - name: 요약
+        if: always()
+        run: python3 scripts/ci/junit_report.py junit.xml | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: junit 올리기
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: junit-test
+          path: junit.xml
+          if-no-files-found: ignore
+          retention-days: 7
+          overwrite: true
+
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: DB·Chrome 띄우기(백그라운드)와 시험 마감
+        run: |
+          echo "TEST_DEADLINE=$(($(date +%s) + 570))" >>"$GITHUB_ENV" # 잡 한도 10분보다 앞
+          bash scripts/ci/db.sh start
+          (timeout 40 google-chrome --headless=new --disable-gpu --dump-dom about:blank >/dev/null 2>&1 &)
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          enable-cache: true
+          save-cache: false
+      - id: pgtpl
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ci-cache/pgtpl.sql
+          key: pgtpl-${{ hashFiles('uv.lock', '*/migrations/**', 'config/settings.py', 'config/settings_test.py') }}
+      - name: DB 기다리기와 설정 확인
+        run: bash scripts/ci/db.sh wait
+      - name: 템플릿 DB 되살리기
+        if: steps.pgtpl.outputs.cache-hit == 'true'
+        run: |
+          bash scripts/ci/db.sh restore .ci-cache/pgtpl.sql
+          echo "TEST_DB_TEMPLATE=ax_template" >>"$GITHUB_ENV"
+      - name: 의존성 설치
+        run: uv sync --locked
+      - name: e2e(시계 +60일)
+        run: bash scripts/ci/clock_ahead.sh run uv run --locked pytest -q -m e2e --assert=plain --durations=0 --durations-min=0.05 --junitxml=junit.xml
+      - name: 시계 되돌리기(남았으면)
+        if: always()
+        run: bash scripts/ci/clock_ahead.sh restore
+      - name: 요약
+        if: always()
+        run: python3 scripts/ci/junit_report.py junit.xml | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: junit 올리기
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: junit-e2e
+          path: junit.xml
+          if-no-files-found: ignore
+          retention-days: 7
+          overwrite: true
