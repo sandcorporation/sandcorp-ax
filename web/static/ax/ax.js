@@ -119,31 +119,36 @@ document.addEventListener("click", (event) => {
 });
 
 // 품목을 바꾸면 그 줄의 단가(참고)를 단가표 값으로 바꾼다.
-document.addEventListener("change", (event) => {
-  const select = event.target;
-  if (!(select instanceof HTMLSelectElement) || !select.name.startsWith("code-")) return;
+const isCode = (el) => el instanceof HTMLSelectElement && el.name.startsWith("code-");
+const showPrice = (select) => {
   const out = select.closest(".ax-line")?.querySelector("[data-list-price]");
   if (!out) return;
   const price = [...select.options].find((o) => o.value === select.value && o.dataset.price)?.dataset.price;
   out.textContent = price || "없음";
   out.parentElement.className = price ? "ax-muted" : "sc-tone-warning";
+};
+document.addEventListener("change", (event) => {
+  if (isCode(event.target)) showPrice(event.target);
 });
+onEarlyPick('select[name^="code-"]', showPrice);
 
 // 빈 단위 칸은 고른 품목의 단위로 채운다. 읽었거나 직원이 적은 단위는 덮지 않는다 — 「4롤」이 「4포」가 된다(이슈 432).
 // 채웠다는 표시는 폼의 `auto-` 칸에 싣는다 — 다시 그린 화면에서도 품목을 따라간다(이슈 465).
 const autoMark = (unit) => unit.form?.elements.namedItem(unit.name.replace("unit-", "auto-"));
-document.addEventListener("change", (event) => {
-  const select = event.target;
-  if (!(select instanceof HTMLSelectElement) || !select.name.startsWith("code-")) return;
+const fillUnit = (select, restored = false) => {
   const unit = select.form?.elements.namedItem(select.name.replace("code-", "unit-"));
   const mark = unit && autoMark(unit);
   if (!mark) return;
   const own = [...select.options].find((o) => o.value === select.value && o.dataset.unit)?.dataset.unit ?? "";
   // 되살리기(이슈 422)가 다시 넣은 값이 그 품목의 단위면 채운 값으로 본다 — 품목을 또 바꾸면 따라간다
-  if (!event.isTrusted && unit.value === own && unit.value !== unit.defaultValue) mark.value = own;
+  if (restored && unit.value === own && unit.value !== unit.defaultValue) mark.value = own;
   if (unit.value && unit.value !== mark.value) return;
   unit.value = mark.value = own;
+};
+document.addEventListener("change", (event) => {
+  if (isCode(event.target)) fillUnit(event.target, !event.isTrusted);
 });
+onEarlyPick('select[name^="code-"]', fillUnit);
 document.addEventListener("input", (event) => {
   const mark = event.target.name?.startsWith("unit-") && autoMark(event.target);
   if (mark) mark.value = "";
@@ -502,6 +507,22 @@ function ledgerKind(select) {
   sheet.querySelector("[data-id]").disabled = !select.value;
 }
 
+// 머리 줄 번호를 바꾼 시트를 한 번에 다시 읽게 한다 — 요청은 폼 전체를 싣는다.
+const rowMoved = (el) => Boolean(el.value) && el.value !== el.dataset.row;
+async function ledgerReread(form, sheets) {
+  const body = new FormData(form);
+  body.set("action", "reread");
+  const response = await fetch(ledgerUrl(form), { method: "POST", body, headers: { Accept: "application/json" } });
+  if (!response.ok) return;
+  const result = await response.json();
+  form.querySelector("[data-reading-text]").textContent = result.errors.join(" ") || result.status;
+  form.querySelector("[data-reading-again]").hidden = Boolean(result.errors.length);
+  if (result.errors.length) return;
+  for (const sheet of sheets) sheet.querySelector("[data-read-at]").textContent = "다시 읽는 중";
+  ledgerReading = true;
+  ledgerPoll(form);
+}
+
 // 판 번호의 바탕은 서버가 그린 값이다 — 이 파일이 뜨기 전에 고른 값이 바탕이 되지 않게 한다.
 document.addEventListener("DOMContentLoaded", () => {
   const form = document.querySelector("form[data-ledger-map]");
@@ -510,9 +531,12 @@ document.addEventListener("DOMContentLoaded", () => {
   for (const select of form.querySelectorAll("[data-kind]")) if (changed(select)) ledgerKind(select);
   for (const select of form.querySelectorAll("[data-field]")) if (changed(select)) ledgerSource(select);
   ledgerVersion(form);
+  // 뜨기 전에 바꾼 머리 줄 번호(이슈 484). 아직 치는 중인 칸은 곧 올 change 에 맡긴다.
+  const moved = [...form.querySelectorAll("[data-row]")].filter((el) => window.axEarly?.committed.has(el) && rowMoved(el));
+  if (moved.length) ledgerReread(form, moved.map((el) => el.closest("[data-sheet]")));
 });
 
-document.addEventListener("change", async (event) => {
+document.addEventListener("change", (event) => {
   const input = event.target;
   const form = input.form;
   if (!form || !form.hasAttribute("data-ledger-map")) return;
@@ -525,18 +549,8 @@ document.addEventListener("change", async (event) => {
   } else if (input.hasAttribute("data-role")) {
     input.removeAttribute("aria-invalid");
     input.removeAttribute("aria-describedby");
-  } else if (input.hasAttribute("data-row") && input.value && input.value !== input.dataset.row) {
-    const body = new FormData(form);
-    body.set("action", "reread");
-    const response = await fetch(ledgerUrl(form), { method: "POST", body, headers: { Accept: "application/json" } });
-    if (!response.ok) return;
-    const result = await response.json();
-    form.querySelector("[data-reading-text]").textContent = result.errors.join(" ") || result.status;
-    form.querySelector("[data-reading-again]").hidden = Boolean(result.errors.length);
-    if (result.errors.length) return;
-    sheet.querySelector("[data-read-at]").textContent = "다시 읽는 중";
-    ledgerReading = true;
-    ledgerPoll(form);
+  } else if (input.hasAttribute("data-row") && rowMoved(input)) {
+    ledgerReread(form, [sheet]);
   }
 });
 
@@ -623,6 +637,16 @@ window.addEventListener("pageshow", () => {
   document.addEventListener("focusout", (event) => {
     const form = formOf(event);
     if (form && arrowing && event.relatedTarget?.name !== event.target.name) send(form);
+  });
+  // 뜨기 전에 사람이 고른 거래처(이슈 484). window 의 DOMContentLoaded 는 되살리기(아래)보다 뒤라
+  // 고치던 값이 함께 실린다. 글쇠로 고르는 중이면 지금처럼 Enter 나 칸을 벗어날 때 보낸다.
+  addEventListener("DOMContentLoaded", () => {
+    const picks = document.querySelectorAll('form[data-reread] :is([name="customer"], [name="customer_other"])');
+    const picked = [...picks].find((el) => window.axEarly?.committed.has(el));
+    if (!picked) return;
+    const at = document.activeElement;
+    if (at && isPick(at) && at.name === window.axEarly.key) arrowing = true;
+    else send(picked.form);
   });
 })();
 
@@ -756,7 +780,9 @@ window.addEventListener("pageshow", () => {
         else if (item.value) lost = true;
       }
     }
-    if (picks.length) {
+    // 뜨기 전에 거래처를 골랐으면 그것이 남겨 둔 것보다 나중이다(이슈 484)
+    const early = controls(forms().card).some((el) => el.name.startsWith("customer") && window.axEarly?.committed.has(el));
+    if (picks.length && !early) {
       // 「다른 거래처」가 후보 고르기보다 먼저다(서버와 같다).
       const chosen =
         picks.find((p) => p.name === "customer_other" && p.value) ?? picks.find((p) => p.of && p.value);

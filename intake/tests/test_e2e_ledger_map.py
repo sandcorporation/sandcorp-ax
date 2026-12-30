@@ -287,6 +287,7 @@ def test_a_saved_map_is_untouched_when_the_script_arrives_late(
         'form[data-ledger-map] :is(input:not([type=file]), select, [data-source], [data-version])'
     )].map((e) => [e.name, e.value, e.disabled, e.closest('[hidden]') !== null, e.textContent])"""
     drawn = page.evaluate(shown)
+    posts = _posts(page)
     slow_js.release()
     page.wait_for_load_state()  # ax.js 가 돈 뒤다
 
@@ -294,3 +295,51 @@ def test_a_saved_map_is_untouched_when_the_script_arrives_late(
     expect(page.get_by_role("combobox", name="메모 역할")).to_have_value("twin")
     expect(page.get_by_role("combobox", name="상호 앱 칸")).to_have_value("name")
     expect(page.get_by_label("코드 열")).to_have_value("A")
+    assert posts == []
+
+
+def _posts(page: Page) -> list[str]:
+    sent: list[str] = []
+    page.on("request", lambda r: sent.append(r.method) if r.method == "POST" else None)
+    return sent
+
+
+def _row_jobs(who: Seat) -> list[dict[str, object]]:
+    with with_tenant(who.tenant):
+        return [j.payload for j in Job.objects.all() if "header_row" in j.payload]
+
+
+def test_a_row_number_changed_before_the_script_rereads_once(
+    page: Page, live_server: LiveServer, admin: Seat, slow_js: HeldScript
+) -> None:
+    with with_tenant(admin.tenant):
+        Helper.objects.create(client_id="helper", seen_at=now())
+    _open_before_script(page, live_server, admin, slow_js)
+    posts = _posts(page)
+    number = page.get_by_label("머리 줄 번호")
+    number.press("ArrowUp")  # 화살표는 초점을 둔 채 값이 굳는다
+    expect(number).to_have_value("2")
+    slow_js.release()
+
+    expect(page.get_by_text("다시 읽는 중")).to_be_visible()
+    number.press("Tab")
+    assert posts == ["POST"]
+    assert _row_jobs(admin) == [{"tab": "거래처", "header_row": 2}]
+
+
+def test_a_row_number_still_being_typed_is_sent_when_it_is_done(
+    page: Page, live_server: LiveServer, admin: Seat, slow_js: HeldScript
+) -> None:
+    with with_tenant(admin.tenant):
+        Helper.objects.create(client_id="helper", seen_at=now())
+    _open_before_script(page, live_server, admin, slow_js)
+    posts = _posts(page)
+    number = page.get_by_label("머리 줄 번호")
+    number.fill("2")
+    slow_js.release()
+    page.wait_for_load_state()
+    assert posts == []
+
+    number.press("Tab")
+    expect(page.get_by_text("다시 읽는 중")).to_be_visible()
+    assert posts == ["POST"]
