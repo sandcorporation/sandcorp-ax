@@ -19,9 +19,8 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import pytest
 from django.conf import settings
-from django.db import connections
 from django.test import Client, override_settings
-from playwright.sync_api import Browser, Locator, Page, expect, sync_playwright
+from playwright.sync_api import Browser, Locator, Page, Playwright, expect
 from pytest_django import DjangoDbBlocker
 from pytest_django.live_server_helper import LiveServer
 from sandcorp_kit.auth.discovery import clear_discovery_cache
@@ -73,32 +72,25 @@ NAVIGATION = "performance.getEntriesByType('navigation')[0].type"
 
 @pytest.fixture(scope="module")
 def chromes(
-    django_db_setup: None, django_db_blocker: DjangoDbBlocker, live_server: LiveServer
+    playwright: Playwright, django_db_blocker: DjangoDbBlocker, live_server: LiveServer
 ) -> Generator[dict[str, Browser]]:
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setenv("DJANGO_ALLOW_ASYNC_UNSAFE", "1")
-        with sync_playwright() as playwright:
-            # 127.0.0.1 은 가짜 인증 서버 — 앱(localhost)과 출처·사이트가 다르다.
-            rules = "MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1"
-            args = [f"--host-resolver-rules={rules}"]
-            launched = {
-                "bfcache": playwright.chromium.launch(
-                    channel="chrome",
-                    args=args,
-                    ignore_default_args=["--disable-back-forward-cache"],
-                ),
-                "http-cache": playwright.chromium.launch(channel="chrome", args=args),
-            }
-            with django_db_blocker.unblock():
-                for chrome in launched.values():
-                    warm = chrome.new_page(base_url=live_server.url)
-                    warm.goto("/warm-up")
-                    warm.close()
-            yield launched
-            for chrome in launched.values():
-                chrome.close()
-            with django_db_blocker.unblock():
-                connections.close_all()
+    # 127.0.0.1 은 가짜 인증 서버 — 앱(localhost)과 출처·사이트가 다르다.
+    rules = "MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1"
+    args = [f"--host-resolver-rules={rules}"]
+    launched = {
+        "bfcache": playwright.chromium.launch(
+            channel="chrome", args=args, ignore_default_args=["--disable-back-forward-cache"]
+        ),
+        "http-cache": playwright.chromium.launch(channel="chrome", args=args),
+    }
+    with django_db_blocker.unblock():
+        for chrome in launched.values():
+            warm = chrome.new_page(base_url=live_server.url)
+            warm.goto("/warm-up")
+            warm.close()
+    yield launched
+    for chrome in launched.values():
+        chrome.close()
 
 
 @dataclass

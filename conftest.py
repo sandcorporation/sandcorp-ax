@@ -15,12 +15,19 @@ import time
 from collections.abc import Generator
 from datetime import date, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import pytest
 from django.db import connections
 from django.test import TransactionTestCase
-from playwright.sync_api import Browser, BrowserContext, Page, Route, sync_playwright
+from playwright.sync_api import (
+    Browser,
+    BrowserContext,
+    Page,
+    Playwright,
+    Route,
+    sync_playwright,
+)
 from pytest_django import DjangoDbBlocker
 from pytest_django.live_server_helper import LiveServer
 
@@ -238,26 +245,39 @@ def two_tenants(db: None) -> tuple[Seat, Seat]:
 # ── e2e: 설치된 Chrome 과 띄운 서버 ──────────────────────────────────────────────────────
 
 
-@pytest.fixture(scope="module")
-def browser(
+def _e2e_scope(fixture_name: str, config: pytest.Config) -> Literal["session", "module"]:
+    """e2e 만 도는 실행(`-m e2e`)은 Playwright·Chrome 을 끝까지 쓴다 — 시험마다 새 문맥이라 상태가
+    남지 않는다. 다른 시험과 섞이면 모듈마다 내린다(동기 API 의 이벤트 루프가 뒤 시험에 남는다)."""
+    return "session" if config.getoption("markexpr") == "e2e" else "module"
+
+
+@pytest.fixture(scope=_e2e_scope)
+def playwright(
     django_db_setup: None, django_db_blocker: DjangoDbBlocker, live_server: LiveServer
-) -> Generator[Browser]:
+) -> Generator[Playwright]:
     # Playwright 동기 API 는 이 스레드에 이벤트 루프를 둔다. 시험 DB 는 루프 전에 만들고
-    # 루프 안의 연결은 여기서 닫는다.
+    # 루프 안의 연결은 여기서 닫는다. `sync_playwright()` 는 겹쳐 띄울 수 없어 모두 이것을 쓴다.
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("DJANGO_ALLOW_ASYNC_UNSAFE", "1")
-        with sync_playwright() as playwright:
-            chrome = playwright.chromium.launch(
-                channel="chrome",
-                # 시험은 바깥에 나가지 않는다 — 브라우저 스스로의 요청도 이름을 못 푼다.
-                args=["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost"],
-            )
-            with django_db_blocker.unblock():
-                _warm_up(chrome, live_server.url)
-            yield chrome
-            chrome.close()
+        with sync_playwright() as started:
+            yield started
             with django_db_blocker.unblock():
                 connections.close_all()
+
+
+@pytest.fixture(scope=_e2e_scope)
+def browser(
+    playwright: Playwright, django_db_blocker: DjangoDbBlocker, live_server: LiveServer
+) -> Generator[Browser]:
+    chrome = playwright.chromium.launch(
+        channel="chrome",
+        # 시험은 바깥에 나가지 않는다 — 브라우저 스스로의 요청도 이름을 못 푼다.
+        args=["--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost"],
+    )
+    with django_db_blocker.unblock():
+        _warm_up(chrome, live_server.url)
+    yield chrome
+    chrome.close()
 
 
 def _new_context(browser: Browser, url: str, *, touch: bool = False) -> BrowserContext:
