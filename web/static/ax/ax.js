@@ -8,6 +8,21 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
+// 서버가 그린 값과 지금 값이 다른가 — 저장한 것과 다르게 사람(또는 되살리기)이 고친 칸이다.
+const drawnValue = (el) => {
+  if (el.tagName !== "SELECT") return el.defaultValue;
+  const options = [...el.options];
+  return (options.findLast((o) => o.defaultSelected) ?? options[0])?.value ?? "";
+};
+const changed = (el) =>
+  el.type === "checkbox" || el.type === "radio" ? el.checked !== el.defaultChecked : el.value !== drawnValue(el);
+// 이 파일은 늦게 올 수 있어 그 전에 고른 칸은 change 가 이미 지나갔다(이슈 482). 고친 칸만 한 번 맞춘다 —
+// 안 고친 칸까지 부르면 저장된 값이 지워진다. 사건은 보내지 않는다(남겨 둔 값을 덮지 않게).
+const onEarlyPick = (selector, apply) =>
+  document.addEventListener("DOMContentLoaded", () => {
+    for (const el of document.querySelectorAll(selector)) if (changed(el)) apply(el);
+  });
+
 // 동작 뒤 초점은 web/base.html 끝의 인라인 스크립트가 옮긴다 — 이 파일은 늦게 올 수 있다(이슈 202).
 
 // 주문 카드 폼에는 옆 거래처 패널에서 고른 곳을 `panel-` 이름으로 함께 보낸다 — 「확인」이 비우지 않게(이슈 432)
@@ -53,9 +68,8 @@ document.addEventListener("formdata", (event) => {
 });
 
 // 처리를 바꾸면 그 처리에만 쓰는 칸(data-kinds)을 바로 보이거나 숨긴다.
-document.addEventListener("change", (event) => {
-  const select = event.target;
-  if (!(select instanceof HTMLSelectElement) || select.name !== "kind" || !select.form) return;
+const showKind = (select) => {
+  if (!select.form) return;
   for (const box of select.form.querySelectorAll("[data-kinds]")) {
     box.hidden = box.disabled = !box.dataset.kinds.split(" ").includes(select.value);
   }
@@ -66,7 +80,12 @@ document.addEventListener("change", (event) => {
   if (!date) return;
   if (select.value === "order") date.value ||= date.dataset.guessed;
   else if (date.value === date.dataset.guessed) date.value = "";
+};
+document.addEventListener("change", (event) => {
+  const select = event.target;
+  if (select instanceof HTMLSelectElement && select.name === "kind") showKind(select);
 });
+onEarlyPick('select[name="kind"]', showKind);
 
 // 배송일 물음에서 고른 날은 날짜 칸에 적고, 날짜 칸을 고치면 고른 표시를 맞춘다.
 document.addEventListener("change", (event) => {
@@ -131,10 +150,9 @@ document.addEventListener("input", (event) => {
 });
 
 // 거래처를 고르면 「기존 주문」 후보를 그 거래처의 것으로 바로 바꾼다(고르기 전엔 거래처 후보들).
-document.addEventListener("change", (event) => {
-  const input = event.target;
+const showLinks = (input) => {
   const form = input.form;
-  if (!form || !["customer", "customer_other"].includes(input.name)) return;
+  if (!form) return;
   const box = form.querySelector("[data-links]");
   if (!box) return;
   const other = form.querySelector('[name="customer_other"]');
@@ -155,7 +173,11 @@ document.addEventListener("change", (event) => {
   }
   box.querySelector("[data-link-count]").textContent = shown ? ` · 후보 ${shown}건` : "";
   box.querySelector("[data-link-empty]").hidden = shown > 0;
+};
+document.addEventListener("change", (event) => {
+  if (["customer", "customer_other"].includes(event.target.name)) showLinks(event.target);
 });
+onEarlyPick('[name="customer"], [name="customer_other"]', showLinks);
 
 // 바꾸면 바로 저장하는 체크칸(data-submit).
 document.addEventListener("change", (event) => {
@@ -280,9 +302,8 @@ document.addEventListener("DOMContentLoaded", () => {
 // 연결 칸을 바꾸면 그 연결의 범위 글·폴더 칸(후보·받기 권한 단추)과 받기 경로 「연결 메일함」의
 // 꺼짐·까닭 글(`block`)을 바로 다시 그린다. 연결마다의 칸은 화면이 `.mb-inlet` 안 JSON 으로
 // 싣는다 — 저장 오류 뒤에도 새로고침 없이 고른다. 이미 골라 둔 경로는 끄지 않는다(서버와 같은 법).
-document.addEventListener("change", (event) => {
-  const select = event.target;
-  if (!(select instanceof HTMLSelectElement) || select.name !== "mailbox" || !select.form) return;
+const showMailbox = (select) => {
+  if (!select.form) return;
   const box = select.form.querySelector(".mb-inlet");
   const scope = document.getElementById(select.getAttribute("aria-describedby"));
   const data = box && JSON.parse(box.querySelector('script[type="application/json"]').textContent);
@@ -318,7 +339,12 @@ document.addEventListener("change", (event) => {
   note.removeAttribute("role");
   note.textContent = view.hint;
   box.querySelector("[data-truncated]").hidden = !view.truncated;
+};
+document.addEventListener("change", (event) => {
+  const select = event.target;
+  if (select instanceof HTMLSelectElement && select.name === "mailbox") showMailbox(select);
 });
+onEarlyPick('select[name="mailbox"]', showMailbox);
 
 // 장부 칸 맞추기: 종류를 바꾸면 그 시트의 모형 칸 후보를 바꾸고 고른 것을 비운다. 모형 칸을 고르면
 // 출처가 「관리자」가 된다. 머리 줄 번호를 바꾸면 그 시트를 다시 읽게 한다(고른 것·초점은 그대로).
@@ -447,10 +473,10 @@ function ledgerExtra(select) {
 }
 
 // 확인 전 판 번호 — 확인된 맞춤과 같게 읽으면 지금 판(역할만 바꿀 때), 칸을 바꾸면 다음 판.
-function ledgerSignature(form) {
+function ledgerSignature(form, valueOf = (el) => el.value) {
   const parts = [];
   for (const el of form.querySelectorAll("select, input")) {
-    if (el.name && el.type !== "file" && !el.name.startsWith("role_") && el.name !== "action") parts.push(el.name + "=" + el.value);
+    if (el.name && el.type !== "file" && !el.name.startsWith("role_") && el.name !== "action") parts.push(el.name + "=" + valueOf(el));
   }
   return parts.join("&");
 }
@@ -463,9 +489,27 @@ function ledgerVersion(form) {
   shown.textContent = ledgerSignature(form) === form.ledgerBase ? now : now + 1;
 }
 
+function ledgerKind(select) {
+  const sheet = select.closest("[data-sheet]");
+  const fields = JSON.parse(document.getElementById("lm-model").textContent)[select.value] || [];
+  for (const field of sheet.querySelectorAll("[data-field]")) {
+    field.replaceChildren(new Option("맞추지 않음", ""), ...fields.map(([name, label]) => new Option(label, name)));
+    ledgerSource(field);
+  }
+  for (const cell of sheet.querySelectorAll("[data-role-cell]")) cell.hidden = select.value !== "customers";
+  sheet.querySelector("[data-rows]").hidden = !select.value;
+  sheet.querySelector("[data-row]").disabled = !select.value;
+  sheet.querySelector("[data-id]").disabled = !select.value;
+}
+
+// 판 번호의 바탕은 서버가 그린 값이다 — 이 파일이 뜨기 전에 고른 값이 바탕이 되지 않게 한다.
 document.addEventListener("DOMContentLoaded", () => {
   const form = document.querySelector("form[data-ledger-map]");
-  if (form) form.ledgerBase = ledgerSignature(form);
+  if (!form) return;
+  form.ledgerBase = ledgerSignature(form, drawnValue);
+  for (const select of form.querySelectorAll("[data-kind]")) if (changed(select)) ledgerKind(select);
+  for (const select of form.querySelectorAll("[data-field]")) if (changed(select)) ledgerSource(select);
+  ledgerVersion(form);
 });
 
 document.addEventListener("change", async (event) => {
@@ -475,15 +519,7 @@ document.addEventListener("change", async (event) => {
   queueMicrotask(() => ledgerVersion(form));
   const sheet = input.closest("[data-sheet]");
   if (input.hasAttribute("data-kind")) {
-    const fields = JSON.parse(document.getElementById("lm-model").textContent)[input.value] || [];
-    for (const select of sheet.querySelectorAll("[data-field]")) {
-      select.replaceChildren(new Option("맞추지 않음", ""), ...fields.map(([name, label]) => new Option(label, name)));
-      ledgerSource(select);
-    }
-    for (const cell of sheet.querySelectorAll("[data-role-cell]")) cell.hidden = input.value !== "customers";
-    sheet.querySelector("[data-rows]").hidden = !input.value;
-    sheet.querySelector("[data-row]").disabled = !input.value;
-    sheet.querySelector("[data-id]").disabled = !input.value;
+    ledgerKind(input);
   } else if (input.hasAttribute("data-field")) {
     ledgerSource(input);
   } else if (input.hasAttribute("data-role")) {
@@ -644,12 +680,6 @@ window.addEventListener("pageshow", () => {
     );
   const checkable = (el) => el.type === "checkbox" || el.type === "radio";
   const value = (el) => (checkable(el) ? el.checked : el.value);
-  const changed = (el) => {
-    if (checkable(el)) return el.checked !== el.defaultChecked;
-    if (el.tagName !== "SELECT") return el.value !== el.defaultValue;
-    const options = [...el.options];
-    return el.value !== (options.findLast((o) => o.defaultSelected) ?? options[0])?.value;
-  };
 
   // 품목 줄 칸은 초안 줄 번호(`at-*`)에 묶는다.
   const LINE = /^(code|qty|unit|drop|dup)-(\d+)$/;

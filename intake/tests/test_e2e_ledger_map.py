@@ -11,6 +11,7 @@ from sandcorp_kit.core.context import with_tenant
 from accounts.testing import Seat, seat
 from axhelper.excel import FakeExcel, SheetMap
 from axhelper.loop import Helper as HelperLoop
+from conftest import HeldScript
 from connector import mapping
 from connector.api import do_map
 from connector.fake_helper import LocalServer
@@ -20,6 +21,7 @@ from intake.tests.test_ledger_map import (
     answer,
     answer_sheets,
     arrive,
+    post,
     read,
     sheet,
     suggest,
@@ -243,3 +245,52 @@ def test_the_answer_survives_a_rejected_upload(
     page.get_by_role("button", name="올리기").click()
     expect(page.get_by_text("거래처.csv 읽음")).to_be_visible()
     expect(phone).to_have_value("phone")
+
+
+def _open_before_script(page: Page, live_server: LiveServer, who: Seat, held: HeldScript) -> None:
+    page.context.add_cookies(
+        [{"name": "sessionid", "value": who.client.cookies["sessionid"].value,
+          "url": live_server.url}]
+    )  # fmt: skip
+    held.hold()
+    page.goto(live_server.url + who.url("settings/ledger-map/"), wait_until="commit")
+
+
+def test_kind_picked_before_the_script_opens_its_fields(
+    page: Page, live_server: LiveServer, transactional_db: None, slow_js: HeldScript
+) -> None:
+    who = seat("alpha", role="admin")
+    read(who)
+    _open_before_script(page, live_server, who, slow_js)
+    page.get_by_label("종류").select_option("customers")
+    expect(page.get_by_label("머리 줄 번호")).to_be_disabled()  # 아직 스크립트 전이다
+    slow_js.release()
+
+    expect(page.get_by_label("머리 줄 번호")).to_be_enabled()
+    expect(page.get_by_label("코드 열")).to_be_enabled()
+    expect(page.get_by_role("list", name="거래처 칸")).to_be_visible()
+    expect(page.get_by_role("combobox", name="메모 역할")).to_be_visible()
+    expect(page.locator("[data-version]")).to_have_text("1")  # 고른 것은 다음 판이다
+    page.get_by_role("combobox", name="메모 앱 칸").select_option("address")
+
+
+def test_a_saved_map_is_untouched_when_the_script_arrives_late(
+    page: Page, live_server: LiveServer, transactional_db: None, slow_js: HeldScript
+) -> None:
+    who = seat("alpha", role="admin")
+    read(who)
+    assert post(who, col_0_D="extra", role_0_D="twin").status_code == 302
+    _open_before_script(page, live_server, who, slow_js)
+    expect(page.get_by_role("button", name="확인")).to_be_visible()
+    # 값·꺼짐·숨김·출처 글을 스크립트 전후로 견준다
+    shown = """() => [...document.querySelectorAll(
+        'form[data-ledger-map] :is(input:not([type=file]), select, [data-source], [data-version])'
+    )].map((e) => [e.name, e.value, e.disabled, e.closest('[hidden]') !== null, e.textContent])"""
+    drawn = page.evaluate(shown)
+    slow_js.release()
+    page.wait_for_load_state()  # ax.js 가 돈 뒤다
+
+    assert page.evaluate(shown) == drawn
+    expect(page.get_by_role("combobox", name="메모 역할")).to_have_value("twin")
+    expect(page.get_by_role("combobox", name="상호 앱 칸")).to_have_value("name")
+    expect(page.get_by_label("코드 열")).to_have_value("A")

@@ -10,6 +10,7 @@ from pytest_django.live_server_helper import LiveServer
 from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat, seat
+from conftest import HeldScript
 from connector import snapshots
 from connector.testing import bind_all
 from intake.models import Message
@@ -509,3 +510,36 @@ def test_card_shows_the_price_list_price_of_the_picked_item(
     expect(price).to_have_text("5500")
     page.get_by_role("combobox", name="품목").select_option("")
     expect(price).to_have_text("없음")
+
+
+def test_kind_picked_before_the_script_shows_its_boxes(
+    page: Page, live_server: LiveServer, staff: Seat, slow_js: HeldScript
+) -> None:
+    staff.client.post(staff.url(), {"text": "[박말순] [오전 9:00] 석회고토 세포"})
+    _login(page, live_server, staff)
+    slow_js.hold()
+    page.goto(staff.url(), wait_until="commit")
+    card = page.get_by_role("form", name="초안")
+    existing = card.get_by_role("group", name=re.compile("^기존 주문"))
+    card.get_by_role("combobox", name="처리").select_option("change")
+    expect(existing).to_be_hidden()  # 아직 스크립트 전이다
+    slow_js.release()
+    expect(existing).to_be_visible()
+
+
+def test_customer_picked_before_the_script_shows_its_open_orders(
+    page: Page, live_server: LiveServer, staff: Seat, slow_js: HeldScript
+) -> None:
+    from orders.tests.test_dispatch import SHEET_ROW
+
+    with with_tenant(staff.tenant):
+        snapshots.receive("orders", "h", [{"row": 2, "id": "XL1", "values": SHEET_ROW}])
+    assert staff.client.post(staff.url(), {"text": "상토 사십포로 바꿔줘요"}).status_code == 303
+    _login(page, live_server, staff)
+    slow_js.hold()
+    page.goto(staff.url(), wait_until="commit")
+    links = page.get_by_role("group", name=re.compile("^기존 주문"))
+    page.get_by_role("combobox", name="거래처").select_option("C001")  # 박말순
+    expect(links.get_by_role("checkbox")).to_have_count(0)  # 아직 스크립트 전이다
+    slow_js.release()
+    expect(links.get_by_role("checkbox")).to_have_count(1)
