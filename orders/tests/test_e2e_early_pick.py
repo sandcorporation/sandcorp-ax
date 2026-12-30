@@ -1,19 +1,24 @@
-"""사람이 고른·고친 값: ax.js 가 뜨기 전에 한 것(#484·#486), 「다른 거래처」 뒤의 후보(#487)."""
+"""사람이 고른·고친 값: ax.js 뜨기 전(#484·#486·#489), 「다른 거래처」 뒤의 후보(#487·#490)."""
 
 from __future__ import annotations
 
+import re
 from urllib.parse import parse_qs
 
 import pytest
 from playwright.sync_api import Locator, Page, expect
 from pytest_django.live_server_helper import LiveServer
 from sandcorp_kit.ai.providers import FakeProvider
+from sandcorp_kit.core.context import with_tenant
 
 from accounts.testing import Seat, seat
 from conftest import HeldScript
 from intake.models import Message
+from orders.models import OrderLine
+from orders.tests import test_customers
 from orders.tests.test_card_draft import form
 from orders.tests.test_confirm_box import _load
+from orders.tests.test_e2e_keep_card import TWIN
 from orders.tests.test_intake_read import _one_case, _post, _two_lines, _work
 
 pytestmark = [pytest.mark.e2e, pytest.mark.timeout(3, func_only=True)]
@@ -334,3 +339,198 @@ def test_the_later_of_two_picks_wins_before_the_script(
 
     expect(page.get_by_role("button", name="손으로 채우기")).to_be_visible()
     assert _sent(posts) == (("C016", "") if last == "candidate" else ("C016", "C001"))
+
+
+def _press(page: Page, how: str, code: str) -> None:
+    """후보를 고른다(이미 눌린 후보면 다시 누른다)."""
+    radio = _radio(page, code)
+    if how == "mouse":
+        radio.click()
+    elif how == "label":
+        page.locator("label.ax-opt", has=radio).locator(".ax-opt-l").click()
+    elif how == "key":
+        radio.focus()
+        page.keyboard.press("Space")
+    else:  # 다른 후보에서 화살표로 건너온다
+        page.locator(f'input[name="customer"]:not([value="{code}"])').focus()
+        page.keyboard.press("ArrowDown")
+
+
+def _confirm(page: Page, who: Seat) -> str:
+    """「확인」을 누르고 저장된 거래처를 돌려준다."""
+    page.get_by_label("배송일", exact=True).fill("2026-04-20")
+    page.locator('button[value="confirm"]').click()
+    expect(page.get_by_text("확인했습니다")).to_be_visible()
+    with with_tenant(who.tenant):
+        [code] = {line.customer_code for line in OrderLine.objects.all()}
+    return code
+
+
+def _plain_card(page: Page, live_server: LiveServer, who: Seat) -> str:
+    """거래처를 골라도 다시 읽지 않는 카드 — AI 를 끈 동명 거래처(C011·C012)의 주문."""
+    test_customers._load(who)
+    (m,) = test_customers._paste(who, TWIN)
+    session = who.client.cookies["sessionid"].value
+    page.context.add_cookies([{"name": "sessionid", "value": session, "url": live_server.url}])
+    return live_server.url + who.url(f"?m={m.pk}")
+
+
+@pytest.mark.usefixtures("recorded_drafts")
+@pytest.mark.parametrize("how", ["mouse", "label", "key", "arrow"])
+def test_the_same_candidate_pressed_again_wins_over_the_other_customer(
+    page: Page, live_server: LiveServer, transactional_db: None, how: str
+) -> None:
+    who = seat("alpha")
+    page.goto(_plain_card(page, live_server, who))
+    expect(page.locator("form[data-reread]")).to_have_count(0)
+    _radio(page, "C012").click()
+    _pick_other(page, "C001")
+    _press(page, how, "C012")
+
+    assert _confirm(page, who) == "C012"
+
+
+@pytest.mark.usefixtures("recorded_drafts")
+def test_the_kept_values_and_past_orders_follow_the_candidate_pressed_again(
+    page: Page, live_server: LiveServer, transactional_db: None
+) -> None:
+    who = seat("alpha")
+    url = _plain_card(page, live_server, who)
+    for code in ("C012", "C001"):  # 두 거래처의 장부 주문
+        m = test_customers._paste(who, TWIN)[-1]
+        _save(who, m, "confirm", customer=code)
+    page.goto(url)
+    page.get_by_label("처리").select_option("change")
+    past = "() => [...new Set([...document.querySelectorAll('[data-links] label[data-customer]')]"
+    past += ".filter((x) => !x.hidden).map((x) => x.dataset.customer))]"
+    _radio(page, "C012").click()
+    _pick_other(page, "C001")
+    assert page.evaluate(past) == ["C001"]
+    _radio(page, "C012").click()
+    assert page.evaluate(past) == ["C012"]
+
+    _away(page, live_server, who)
+    page.goto(url)
+    expect(_radio(page, "C012")).to_be_checked()
+    expect(page.get_by_role("combobox", name="다른 거래처")).to_have_value("")
+
+
+@pytest.mark.usefixtures("recorded_drafts")
+def test_the_other_customer_picked_last_wins(
+    page: Page, live_server: LiveServer, transactional_db: None
+) -> None:
+    who = seat("alpha")
+    page.goto(_plain_card(page, live_server, who))
+    for _ in range(2):
+        _radio(page, "C012").click()
+        _pick_other(page, "C001")
+
+    assert _confirm(page, who) == "C001"
+
+
+@pytest.mark.parametrize("how", ["mouse", "label"])
+def test_a_kept_candidate_pressed_again_on_a_reread_card_wins(
+    page: Page, live_server: LiveServer, who: Seat, how: str
+) -> None:
+    """글쇠로 고르다 만 후보가 되살아난 카드 — 눌린 채지만 아직 보내지 않았다."""
+    _, url = _card(page, live_server, who)
+    page.goto(url)
+    page.locator('input[name="customer"][value="C004"]').focus()
+    page.keyboard.press("ArrowDown")
+    _away(page, live_server, who)
+    page.goto(url)
+    expect(page.locator("form[data-reread]")).to_have_count(1)
+    expect(_radio(page, "C016")).to_be_checked()
+    page.get_by_role("combobox", name="다른 거래처").focus()
+    page.keyboard.press("ArrowDown")  # 글쇠로 고르는 중이라 아직 보내지 않는다
+    posts = _posts(page)
+    _press(page, how, "C016")
+
+    assert _confirm(page, who) == "C016"
+    assert all("action=confirm" in sent for sent in posts)
+
+
+@pytest.mark.parametrize("how", ["mouse", "label", "key"])
+def test_the_same_candidate_pressed_again_before_the_script_wins(
+    page: Page, live_server: LiveServer, who: Seat, slow_js: HeldScript, how: str
+) -> None:
+    _, url = _card(page, live_server, who)
+    posts = _before_script(page, url, slow_js)
+    _press(page, how, "C016")
+    _pick_other(page, "C001")
+    _press(page, how, "C016")
+    slow_js.release()
+    if how == "key":  # 글쇠로 고르는 중이라 Enter 를 기다린다
+        page.wait_for_load_state()
+        page.keyboard.press("Enter")
+
+    expect(page.get_by_role("button", name="손으로 채우기")).to_be_visible()
+    assert _sent(posts) == ("C016", "")
+    _work(FakeProvider().script(_two_lines()))
+    page.reload()
+    assert _confirm(page, who) == "C016"
+
+
+def _menu(page: Page) -> None:
+    page.locator('.ax-nav a[href$="/prices/"]').click()
+    expect(page).to_have_url(re.compile("/prices/$"))
+
+
+@pytest.mark.parametrize("edit", ["text", "select", "typing"])
+def test_a_single_edit_made_before_the_script_is_kept(
+    page: Page, live_server: LiveServer, who: Seat, slow_js: HeldScript, edit: str
+) -> None:
+    _, url = _card(page, live_server, who)
+    _before_script(page, url, slow_js)
+    if edit == "select":
+        field, value = _code(page, 0), "M01"
+        _choose(page, field, value)
+    else:
+        field, value = _qty(page, 0), "9"
+        field.click()
+        page.keyboard.press("Control+a")
+        page.keyboard.type(value)
+        if edit == "text":
+            page.keyboard.press("Tab")  # 칸을 벗어나 값이 굳었다
+    slow_js.release()
+    page.wait_for_load_state()
+    _menu(page)
+    page.goto(url)
+
+    expect(field).to_have_value(value)
+    expect(page.get_by_text("저장하지 않은 값")).to_be_visible()
+
+
+def test_an_edit_before_the_script_is_kept_when_older_values_are_dropped(
+    page: Page, live_server: LiveServer, who: Seat, slow_js: HeldScript
+) -> None:
+    m, url = _card(page, live_server, who)
+    page.goto(url)
+    _qty(page, 0).fill("7")
+    _menu(page)
+    _save(who, m, **{"qty-1": "5"})  # 판이 바뀌었다
+    _before_script(page, url, slow_js)
+    _qty(page, 0).fill("9")
+    page.keyboard.press("Tab")
+    slow_js.release()
+    expect(page.get_by_text("그 사이 바뀌어")).to_be_visible()
+    _menu(page)
+    page.goto(url)
+
+    expect(_qty(page, 0)).to_have_value("9")
+    expect(_qty(page, 1)).to_have_value("5")
+
+
+def test_an_untouched_card_keeps_nothing_after_a_late_script(
+    page: Page, live_server: LiveServer, who: Seat, slow_js: HeldScript
+) -> None:
+    m, url = _card(page, live_server, who)
+    _save(who, m, note="문 앞\n후문")  # 글 칸은 줄바꿈을 버려 그린 값과 달라 보인다
+    _before_script(page, url, slow_js)
+    _qty(page, 0).click()  # 누르기만 한다
+    slow_js.release()
+    page.wait_for_load_state()
+    _menu(page)
+
+    kept = "Object.keys(sessionStorage).filter((k) => k.startsWith('ax-keep:'))"
+    assert page.evaluate(kept) == []

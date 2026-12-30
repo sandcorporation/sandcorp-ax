@@ -101,11 +101,20 @@ addEventListener("change", (event) => {
   if (!event.isTrusted) return;
   axEarly.committed.add(event.target);
   axEarly.touched.add(event.target);
-  // 후보를 고르면 「다른 거래처」를 비운다 — 서버와 ax.js 가 그 칸을 먼저 본다(이슈 487). 누른 순서대로 남도록 여기서 한다.
-  const { name, type, form } = event.target;
-  const other = name === "customer" && type === "radio" && form?.elements.customer_other;
-  if (other) other.value = "";
 }, true);
+// 후보를 고르면 「다른 거래처」를 비운다 — 서버와 ax.js 가 그 칸을 먼저 본다(이슈 487). 누른 순서대로 남도록 여기서 한다.
+// 눌린 후보를 다시 누르면 change 가 없어 click 에서 하고(이슈 490), Chrome 은 눌린 라디오의 Space 에 click 도 내지 않는다.
+const repick = (event) => {
+  const el = event.target;
+  if (!event.isTrusted || el.name !== "customer" || el.type !== "radio" || !el.checked) return;
+  const other = el.form?.elements.customer_other;
+  if (!other?.value) return;
+  other.value = "";
+  // 남겨 둔 값·「기존 주문」 후보가 따라간다. 사람이 낸 사건이 아니라 다시 읽지는 않는다.
+  other.dispatchEvent(new Event("change", { bubbles: true }));
+};
+addEventListener("click", repick, true);
+addEventListener("keyup", (event) => { if (event.key === " ") repick(event); }, true);
 addEventListener("input", (event) => {
   axEarly.committed.delete(event.target);
   if (event.isTrusted) axEarly.touched.add(event.target);
