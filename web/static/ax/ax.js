@@ -790,17 +790,31 @@ window.addEventListener("pageshow", () => {
       if (fields) wanted.push(...fields);
       else lost = true;
     }
-    const found = wanted.filter(([el, was]) => value(el) !== was);
+    // 뜨기 전에 손댄 칸은 남겨 둔 값보다 나중이다(이슈 486). 글·체크 칸은 건드리지 않는다. 고른 칸은 남긴 값을
+    // 거쳐 지금 값으로 돌아온다 — 그래야 남긴 품목을 따라 채운 단위가 새 품목을 따라간다.
+    const mine = Object.values(forms())
+      .flatMap(controls)
+      .filter((el) => window.axEarly?.touched.has(el))
+      .map((el) => [el, value(el)]);
+    const held = (el) => mine.some(([m]) => m.form === el.form && m.name === el.name); // 라디오는 묶음째
+    const found = wanted.filter(([el, was]) => value(el) !== was && (el.tagName === "SELECT" || !held(el)));
+    const put = (el, was) => (el[checkable(el) ? "checked" : "value"] = was);
+    const changes = (el) => el.dispatchEvent(new Event("change", { bubbles: true }));
     const set = () => {
-      for (const [el, was] of found) el[checkable(el) ? "checked" : "value"] = was;
+      for (const [el, was] of found) put(el, was);
     };
     set();
     // 처리·거래처·품목에 딸린 칸을 맞춘 뒤, 그 맞춤이 덮은 값을 다시 넣는다.
-    for (const [el] of found) el.dispatchEvent(new Event("change", { bubbles: true }));
+    for (const [el] of found) changes(el);
     set();
     for (const [el, was] of found) if (was && el.closest("details")) el.closest("details").open = true;
-    if (found.length) note("kept");
-    if (lost || wanted.some(([el, was]) => value(el) !== was)) note("lost");
+    if (found.some(([el]) => !held(el))) note("kept");
+    if (lost || wanted.some(([el, was]) => !held(el) && value(el) !== was)) note("lost");
+    for (const [el, was] of mine) {
+      if (value(el) === was) continue;
+      put(el, was);
+      if (el.tagName === "SELECT") changes(el);
+    }
     save();
   };
 

@@ -1,6 +1,8 @@
-"""ax.js 가 뜨기 전에 고른 품목·거래처(#484): 뜬 뒤 딸린 일이 한 번, 손대지 않은 화면은 그대로."""
+"""사람이 고른·고친 값: ax.js 가 뜨기 전에 한 것(#484·#486), 「다른 거래처」 뒤의 후보(#487)."""
 
 from __future__ import annotations
+
+from urllib.parse import parse_qs
 
 import pytest
 from playwright.sync_api import Locator, Page, expect
@@ -65,20 +67,35 @@ def _unit(page: Page, i: int) -> Locator:
     return page.locator(f'input[name="unit-{i}"]')
 
 
-def _pick_other(page: Page, code: str) -> None:
-    """「다른 거래처」를 사람처럼 고른다. select_option 의 change 는 isTrusted 가 아니다.
+def _choose(page: Page, select: Locator, code: str) -> None:
+    """목록에서 사람처럼 고른다. select_option 의 change 는 isTrusted 가 아니다.
 
     목록을 펼치고 그 안에서 고른다 — 마우스로 고를 때처럼 페이지에는 change 만 오고 keydown 은 없다.
     """
-    other = page.get_by_role("combobox", name="다른 거래처")
-    steps = other.evaluate(
+    steps = select.evaluate(
         "(el, code) => [...el.options].findIndex((o) => o.value === code) - el.selectedIndex", code
     )
-    other.click()
-    for _ in range(steps):
-        page.keyboard.press("ArrowDown")
+    select.click()
+    for _ in range(abs(steps)):
+        page.keyboard.press("ArrowDown" if steps > 0 else "ArrowUp")
     page.keyboard.press("Enter")
-    expect(other).to_have_value(code)
+    expect(select).to_have_value(code)
+
+
+def _pick_other(page: Page, code: str) -> None:
+    _choose(page, page.get_by_role("combobox", name="다른 거래처"), code)
+
+
+def _away(page: Page, live_server: LiveServer, who: Seat) -> None:
+    page.goto(live_server.url + who.url("prices/"))
+
+
+def _qty(page: Page, i: int) -> Locator:
+    return page.locator(f'input[name="qty-{i}"]')
+
+
+def _radio(page: Page, code: str) -> Locator:
+    return page.locator(f'input[name="customer"][value="{code}"]')
 
 
 def test_products_picked_before_the_script_fill_the_price_and_units(
@@ -223,3 +240,97 @@ def test_a_redrawn_save_error_does_not_read_again(
     expect(page.get_by_role("combobox", name="거래처")).to_have_value("C001")
     [sent] = posts
     assert "action=confirm" in sent
+
+
+def test_edits_made_before_the_script_win_over_the_kept_ones(
+    page: Page, live_server: LiveServer, who: Seat, slow_js: HeldScript
+) -> None:
+    _, url = _card(page, live_server, who)
+    page.goto(url)
+    for i in (0, 1):
+        _qty(page, i).fill("7")
+    _unit(page, 0).fill("말")
+    _away(page, live_server, who)
+    _before_script(page, url, slow_js)
+    _unit(page, 0).fill("통")
+    _qty(page, 0).fill("9")  # 아직 치는 중이다(change 전)
+    slow_js.release()
+
+    expect(_qty(page, 1)).to_have_value("7")  # 손대지 않은 칸은 되살아난다
+    expect(_qty(page, 0)).to_have_value("9")
+    expect(_unit(page, 0)).to_have_value("통")
+
+    _away(page, live_server, who)
+    page.goto(url)
+    for field, was in ((_qty(page, 0), "9"), (_qty(page, 1), "7"), (_unit(page, 0), "통")):
+        expect(field).to_have_value(was)
+
+
+def test_a_product_picked_before_the_script_keeps_its_unit_and_price(
+    page: Page, live_server: LiveServer, who: Seat, slow_js: HeldScript
+) -> None:
+    m, url = _card(page, live_server, who)
+    _save(who, m, **{"unit-0": ""})
+    page.goto(url)
+    _code(page, 0).select_option("M01")  # 단위는 「롤」이 채워진다
+    _code(page, 1).select_option("M01")  # 읽은 「포」는 남는다
+    expect(_unit(page, 0)).to_have_value("롤")
+    _away(page, live_server, who)
+    _before_script(page, url, slow_js)
+    _choose(page, _code(page, 0), "F02")
+    _unit(page, 1).fill("")  # 지운 단위를 남긴 품목이 다시 채우지 않는다
+    slow_js.release()
+
+    expect(page.locator("[data-list-price]")).to_have_text(["21500", "38000"])
+    expect(_code(page, 0)).to_have_value("F02")
+    expect(_unit(page, 0)).to_have_value("포")  # 남긴 「롤」은 앞 품목의 것이다
+    expect(_code(page, 1)).to_have_value("M01")
+    expect(_unit(page, 1)).to_have_value("")
+
+
+def _sent(posts: list[str]) -> tuple[str, str]:
+    """한 번 나간 다시 읽기의 (후보 고르기, 「다른 거래처」)."""
+    [sent] = posts
+    data = parse_qs(sent, keep_blank_values=True)
+    assert data["action"] == ["reread"]
+    return data["customer"][0], data["customer_other"][0]
+
+
+@pytest.mark.parametrize("revisit", [False, True])
+def test_a_candidate_picked_over_the_other_customer_is_read_again_once(
+    page: Page, live_server: LiveServer, who: Seat, revisit: bool
+) -> None:
+    _, url = _card(page, live_server, who)
+    page.goto(url)
+    other = page.get_by_role("combobox", name="다른 거래처")
+    other.focus()
+    page.keyboard.press("ArrowDown")  # 글쇠로 고르는 중이라 아직 보내지 않는다
+    if revisit:  # 「다른 거래처」가 고른 채 다시 그려진다
+        _away(page, live_server, who)
+        page.goto(url)
+    expect(other).to_have_value("C001")
+    posts = _posts(page)
+    _radio(page, "C016").click()
+
+    expect(page.get_by_role("button", name="손으로 채우기")).to_be_visible()
+    assert _sent(posts) == ("C016", "")
+    _work(FakeProvider().script(_two_lines()))
+    page.reload()
+    expect(page.get_by_role("combobox", name="거래처")).to_have_value("C016")
+
+
+@pytest.mark.parametrize("last", ["candidate", "other"])
+def test_the_later_of_two_picks_wins_before_the_script(
+    page: Page, live_server: LiveServer, who: Seat, slow_js: HeldScript, last: str
+) -> None:
+    _, url = _card(page, live_server, who)
+    posts = _before_script(page, url, slow_js)
+    if last == "candidate":
+        _pick_other(page, "C001")
+    _radio(page, "C016").click()
+    if last == "other":
+        _pick_other(page, "C001")
+    slow_js.release()
+
+    expect(page.get_by_role("button", name="손으로 채우기")).to_be_visible()
+    assert _sent(posts) == (("C016", "") if last == "candidate" else ("C016", "C001"))
