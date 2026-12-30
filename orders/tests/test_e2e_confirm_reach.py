@@ -7,7 +7,7 @@ from playwright.sync_api import Browser, Locator, Page, expect
 from pytest_django.live_server_helper import LiveServer
 
 from accounts.testing import Seat
-from conftest import _new_context
+from conftest import PAGE_WAIT_MS, _new_context
 from orders.tests.test_e2e_inbox import BATCH, _login, staff
 
 __all__ = ["staff"]
@@ -94,7 +94,7 @@ def test_touch_at_390px_closes_the_toast_and_confirms_with_one_tap(
     context = _new_context(browser, live_server.url, touch=True)
     try:
         page = context.new_page()
-        page.set_default_timeout(2_500)
+        page.set_default_timeout(PAGE_WAIT_MS)
         _open(page, live_server, staff, 390, 844)
         page.get_by_role("button", name="알림 닫기").tap()
         expect(page.locator("[data-toast]")).to_have_count(0)

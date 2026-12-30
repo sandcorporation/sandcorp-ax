@@ -4,6 +4,8 @@
   junit 속성 `cpu_seconds` 를 남긴다. 넘으면 한도를 올리지 말고 원인을 줄인다.
 - 시험 마감: `TEST_DEADLINE`(에폭 초)이 지나면 남은 시험을 돌리지 않고 끝낸다 — 잡 한도에 잘리기
   전에 junit 을 남긴다.
+- 벽시계 한도 배수: `TEST_TIMEOUT_SCALE`(기본 1)이 `timeout` 표시와 브라우저 기본 기다림을 늘린다.
+  clock-ahead 만 준다(#494).
 - 시험은 바깥 네트워크에 나가지 않는다.
 """
 
@@ -27,6 +29,7 @@ from playwright.sync_api import (
     Page,
     Playwright,
     Route,
+    expect,
     sync_playwright,
 )
 from pytest_django import DjangoDbBlocker
@@ -39,6 +42,10 @@ if TYPE_CHECKING:
 
 _CPU_LIMIT_SECONDS = float(os.environ.get("TEST_CPU_LIMIT", "1.0"))
 _DEADLINE = float(os.environ.get("TEST_DEADLINE", "0"))
+TIMEOUT_SCALE = float(os.environ.get("TEST_TIMEOUT_SCALE") or "1")
+PAGE_WAIT_MS = 2_500 * TIMEOUT_SCALE
+if TIMEOUT_SCALE != 1:
+    expect.set_options(timeout=5_000 * TIMEOUT_SCALE)  # Playwright 기본 5초
 STATIC = Path(__file__).resolve().parent / "web" / "static"
 _spent_key = pytest.StashKey[float]()
 call_failed_key = pytest.StashKey[bool]()
@@ -53,6 +60,22 @@ def _cpu_seconds() -> float:
 def pytest_runtest_setup(item: pytest.Item) -> None:
     if _DEADLINE and time.time() > _DEADLINE:  # noqa: TID251 — 벽시계 마감
         pytest.exit("시험 마감(TEST_DEADLINE)을 넘겼다 — 느린 시험을 줄인다", returncode=1)
+
+
+def scale_timeouts(items: list[pytest.Item], scale: float) -> None:
+    """`timeout` 표시가 있는 시험의 한도를 늘린다. `func_only` 같은 나머지 인자는 그대로 둔다."""
+    for item in items:
+        marker = item.get_closest_marker("timeout")
+        if scale == 1 or marker is None:
+            continue
+        kwargs = dict(marker.kwargs)
+        seconds = marker.args[0] if marker.args else kwargs.pop("timeout")
+        scaled = pytest.mark.timeout(seconds * scale, *marker.args[1:], **kwargs)
+        item.add_marker(scaled, append=False)  # 가장 가까운 표시가 이긴다
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    scale_timeouts(items, TIMEOUT_SCALE)
 
 
 @pytest.hookimpl(wrapper=True)
@@ -333,7 +356,7 @@ def page(
 ) -> Generator[Page]:
     context = _new_context(browser, live_server.url)
     opened = context.new_page()
-    opened.set_default_timeout(2_500)
+    opened.set_default_timeout(PAGE_WAIT_MS)
     yield opened
     # 추적 파일은 실패한 시험만 남긴다.
     failed = request.node.stash.get(call_failed_key, False)
