@@ -753,13 +753,18 @@ window.addEventListener("pageshow", () => {
     return holds(panel, code) ? [[panel, code]] : null;
   };
 
+  // 뜨기 전에 손댄 칸은 input·change 가 이미 지나갔다 — 되살릴 것이 없어도 지금 남긴다(이슈 489).
+  const saveEarly = () => {
+    if (Object.values(forms()).flatMap(controls).some((el) => window.axEarly?.touched.has(el))) save();
+  };
+
   const restore = () => {
     const kept = JSON.parse(store((s) => s.getItem(key)) ?? "null");
-    if (!kept) return;
+    if (!kept) return saveEarly();
     if (kept.seen !== box.dataset.seen) {
       store((s) => s.removeItem(key));
       note("lost");
-      return;
+      return saveEarly();
     }
     // 그 사이 거래처를 맞췄으면 거래처 고르기만 버린다 — 나머지는 저장 막기(판)가 그대로 본다.
     const matched = kept.customer !== box.dataset.customer;
