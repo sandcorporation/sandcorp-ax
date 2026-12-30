@@ -264,6 +264,24 @@ def test_focus_lands_before_script_so_keys_typed_right_away_stay(
     ).to_be_focused()  # 늦은 스크립트가 덮지 않는다
 
 
+def test_connection_picked_before_the_script_redraws_folder(
+    page: Page, live_server: LiveServer, admin: Seat, slow_js: HeldScript
+) -> None:
+    gmail = stored(admin, CS.mail, "google")
+    page.context.add_cookies(
+        [{"name": "sessionid", "value": admin.client.cookies["sessionid"].value,
+          "url": live_server.url}]
+    )  # fmt: skip
+    slow_js.hold()
+    page.goto(admin.url("settings/flow/"), wait_until="commit")
+    form = page.get_by_role("form", name="견적 문의 경로·주소")
+    connection = form.get_by_role("combobox", name="연결")
+    connection.select_option(gmail.pk)
+    slow_js.release()
+    page.wait_for_load_state()
+    expect(connection).to_have_accessible_description("보내기")
+
+
 def test_connection_change_after_save_error_redraws_folder(
     page: Page, live_server: LiveServer, admin: Seat
 ) -> None:
