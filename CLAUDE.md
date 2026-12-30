@@ -32,6 +32,7 @@ AX 서비스(업무 AI 전환, 멀티테넌트). Django + PostgreSQL + `sandcorp
 - PR → `pr-check`(plan → lint·test·e2e → 판정 잡 `pr-check`, main 으로 가는 PR 만) → 병합 → `release`(검사 ∥ 이미지 amd64·arm64 → `production` fast-forward) → Jenkins 가 `production` push 로 배포(`Jenkinsfile` + `deploy/deploy.sh`, compose 는 `docker-compose.prod.yml`).
 - 문서만 바꾼 PR 은 무거운 잡을 건너뛴다(`scripts/ci/changed.sh`). PR 검사가 전체를 통과한 트리는 release 가 다시 시험하지 않는다(`scripts/ci/tested.sh`).
 - 캐시는 release 의 `cache` 잡만 저장하고 PR 은 복원만 한다.
+- `clock-ahead`(매월·수동)는 러너 시계를 60일 앞당겨 전체 시험·e2e 를 돈다(#492). 필수 검사·배포와 무관하다.
 - 새 환경 변수는 `.env.example` 에 이름만 더한다(`config/tests/test_deploy.py` 가 대조한다).
 
 ## 규칙
