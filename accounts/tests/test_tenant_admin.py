@@ -14,6 +14,7 @@ from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.core.models import Membership, Tenant
 from sandcorp_kit.jobs import registry, runner
 from sandcorp_kit.jobs.models import JobRun
+from sandcorp_kit.perm.models import Invite as LinkInvite
 from sandcorp_kit.perm.roles import role_keys
 
 from accounts import members, tenants
@@ -45,7 +46,8 @@ _LABELS = """
     kit_auth.GrantVersion kit_auth.RefreshTokenFamily
     kit_core.Membership kit_core.OpsSettingChange kit_core.OpsSettings kit_core.Outbox
     kit_core.ProcessedEvent kit_core.SlotBinding
-    kit_jobs.JobRun kit_mailbox.MailConnectState kit_mailbox.MailConnection kit_perm.Role
+    kit_jobs.JobRun kit_mailbox.MailConnectState kit_mailbox.MailConnection kit_perm.Invite
+    kit_perm.Role
     kit_slack.SlackCard kit_slack.SlackInstallState kit_slack.SlackInstallation
     kit_storage.StoredFile
     kit_usage.UsageBucket kit_usage.UsageCounter kit_usage.UsageLimit kit_usage.UsageMigration
@@ -58,11 +60,12 @@ _LABELS = """
 REFUSED = _LABELS.split()
 # 아무 값으로는 DB 제약에 걸리는 칸.
 VALID = {"connector.Write": {"target": "mail_reply"}}  # 엑셀 쓰기는 일감이 있어야 한다
-# 거절하지 않는 셋: 초대는 함께 지우고, 감사는 남기고, `JobRun` 은 가만히 있는 고객사에도 워커가
-# 남기는 주기 작업 회차라 자료가 아니다(함께 지운다).
+# 거절하지 않는 셋: 초대(앱의 것과 키트의 링크 초대)는 함께 지우고, 감사는 남기고, `JobRun` 은
+# 가만히 있는 고객사에도 워커가 남기는 주기 작업 회차라 자료가 아니다(함께 지운다).
 # 칸 맞춤(설정)도 거절하지 않는다 — 빈 고객사와 함께 지운다(#387).
 ALLOWED = (
     "accounts.Invite",
+    "kit_perm.Invite",
     "kit_audit.AuditEvent",
     "kit_jobs.JobRun",
     "connector.SheetBinding",
@@ -338,3 +341,15 @@ def test_tenant_the_workers_periodic_jobs_ran_on_can_still_be_deleted(client: Cl
     _delete(client)
     assert not Tenant.objects.filter(slug="garam").exists()
     assert not JobRun.objects.filter(tenant_id=tenant.pk).exists()
+
+
+@pytest.mark.django_db
+def test_tenant_with_a_link_invite_is_deleted(client: Client) -> None:
+    """키트의 링크 초대는 테넌트를 `PROTECT` 로 가리킨다 — 테넌트보다 먼저 지운다."""
+    _operator(client)
+    _create(client, admin_email=BOSS)
+    tenant = Tenant.objects.get(slug="garam")
+    _one_row(LinkInvite, tenant)
+    assert _delete(client).status_code == 303
+    assert not Tenant.objects.filter(slug="garam").exists()
+    assert not LinkInvite._base_manager.filter(tenant_id=tenant.pk).exists()
