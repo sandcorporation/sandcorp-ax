@@ -25,6 +25,7 @@ from sandcorp_kit.core.context import with_tenant
 from sandcorp_kit.core.errors import Conflict, NotFound
 from sandcorp_kit.core.models import Membership, Outbox, Tenant
 from sandcorp_kit.jobs.models import JobRun
+from sandcorp_kit.perm.models import Invite as LinkInvite
 from sandcorp_kit.perm.models import Role, RoleAssignment
 from sandcorp_kit.slack.handlers import TOPIC_INTERACTION
 from sandcorp_kit.slack.posting import TOPIC_POST
@@ -146,7 +147,7 @@ def occupied(tenants: Sequence[Tenant]) -> set[str]:
     found = Q()
     spare = _disposables()
     for model, field in _references():
-        if model in (AuditEvent, Invite, JobRun):  # 감사는 남기고, 나머지는 지울 때 함께
+        if model in (AuditEvent, Invite, LinkInvite, JobRun):  # 감사는 남기고 나머지는 함께 지운다
             continue
         rows = model._base_manager.filter(**{field: OuterRef("pk")})
         if model in spare:
@@ -189,6 +190,7 @@ def delete_empty(tenant: Tenant, by: AbstractBaseUser | None) -> None:
         if occupied([row]):
             raise NotEmpty("자료가 있어 지울 수 없습니다.")
         Invite.objects.all().delete()
+        LinkInvite.objects.all().delete()  # `tenant` FK 가 PROTECT 다
         Membership.objects.filter(tenant=row).delete()
         JobRun.objects.filter(tenant=row).delete()
         for model, only in _disposables().items():
